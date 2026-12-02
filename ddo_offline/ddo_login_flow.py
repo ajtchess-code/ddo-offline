@@ -57,6 +57,15 @@ _BILLING_SKIP_SUBSTRINGS = (
 )
 
 
+# Complete verified 86-byte `Account_BillingRoles` (0x06F6) wire bitfield unlocking all 507
+# DDO 2026 races, classes, archetypes, iconics, 32-pt builds, VIP perks, banks & adventure packs
+# so fresh player installs get full unlocks immediately even before importing `ddo_enums`.
+DEFAULT_ALL_UNLOCKED_BILLING_ROLES_WIRE = bytes.fromhex(
+    "82a000007ffffffffffff7ffffffffffffffffffffffffff1f00f8fffffffffefffffffffffffffe"
+    "ffffc33f2778e07ffcff07fefc2700ff0ac4ffffffff071c7ef80380bffbf8e0adbfff87fdc1dffb03007fee7cf0"
+)
+
+
 def build_all_unlocked_billing_roles(db_path: Path = DEFAULT_DB_PATH) -> bytes:
     """Build the Turbine wire bitfield for `Account_BillingRoles` (`0x06F6`) unlocking
     all DDO 2026 races, classes, archetypes, iconics, 32-pt build, VIP, banks & packs.
@@ -91,8 +100,8 @@ def build_all_unlocked_billing_roles(db_path: Path = DEFAULT_DB_PATH) -> bytes:
             pass
 
     if not enabled_bits:
-        # Fallback if DB hasn't been imported yet: StormreachStandard (22) + core features
-        enabled_bits = [22, 26, 33, 66, 67, 85, 92, 104, 105, 111, 123, 125, 247, 283, 284, 291, 298, 300, 319, 327, 328, 334]
+        _BILLING_ROLES_CACHE[key] = DEFAULT_ALL_UNLOCKED_BILLING_ROLES_WIRE
+        return DEFAULT_ALL_UNLOCKED_BILLING_ROLES_WIRE
 
     max_bit = max(enabled_bits)
     buf = bytearray((max_bit + 7) // 8)
@@ -382,7 +391,7 @@ def build_ddo_phase1_packets(session: TurbineSession) -> list[bytes]:
             [
                 _prop_810e(b"\x00\x06\xF6" + billing_roles_wire),
                 _prop_810e(billing_prop),
-                _prop_810e(bytes.fromhex("0080a54100100004")),
+                _prop_810e(bytes.fromhex("0080a54100100001")),  # Billing@Player.AccountType = 1 (VIP Subscription)
                 _prop_810e(bytes.fromhex("0007f90100000007fa0207f70007f80002")),
                 _prop_810e(bytes.fromhex("0007f90100000007fa0207f73207f80002")),
                 f000_obj,
@@ -509,7 +518,7 @@ def build_ddo_phase3_charselect(
         + struct.pack("<I", len(saved))
         + bytes(char_entries_bytes)
         + encode_packed_uint(acct_prop_count)
-        + bytes.fromhex("80a54100100004")  # 0x100041A5
+        + bytes.fromhex("80a54100100001")  # 0x100041A5 Billing@Player.AccountType = 1 (VIP Subscription)
         + b"\x06\xF6" + billing_roles_wire  # Account_BillingRoles (ALL races/classes/archetypes/iconics/packs!)
         + last_played_prop                 # 0x7F6A LastPlayedCharacterIID (when saved chars exist)
         + b"\x08\x02\x01" + _encode_turbine_utf16(acct) + b"\x01\x00\x00\x00\x00"  # Account_GameAccountName
