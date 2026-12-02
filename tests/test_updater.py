@@ -97,9 +97,9 @@ class TestUpdaterAndSeed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             cfg_p = root / "config.json"
-            cfg_p.write_bytes(b'\xef\xbb\xbf{"world_name": "BOM Eberron"}')
+            cfg_p.write_bytes(b'\xef\xbb\xbf{"world_name": "Test Eberron"}')
             cfg = OfflineConfig.load(cfg_p)
-            self.assertEqual(cfg.world_name, "BOM Eberron")
+            self.assertEqual(cfg.world_name, "Test Eberron")
 
             meta_p = root / "data" / "install_meta.json"
             meta_p.parent.mkdir(parents=True)
