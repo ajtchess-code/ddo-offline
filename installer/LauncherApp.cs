@@ -521,6 +521,12 @@ namespace DdoOfflineLauncher
             ctx.Items.Add("Open Web Dashboard (127.0.0.1:" + glsPort + "/ui)", null, (s, e) => OpenUrl("http://" + bindHost + ":" + glsPort + "/ui"));
             ctx.Items.Add("Open Offline DDO Store (0 DP)", null, (s, e) => OpenUrl("http://" + bindHost + ":" + glsPort + "/store/"));
             ctx.Items.Add("Check GitHub for Updates Now", null, async (s, e) => await RunPatchCheckAsync(false));
+            ctx.Items.Add("Record a Capture Session (for bug reports)...", null, (s, e) =>
+            {
+                string cmd = Path.Combine(appRoot, @"installer\Capture-DDO-Offline.cmd");
+                if (File.Exists(cmd))
+                    Process.Start(new ProcessStartInfo(cmd) { WorkingDirectory = appRoot, UseShellExecute = true });
+            });
             ctx.Items.Add("Open DDO Offline Folder", null, (s, e) => Process.Start("explorer.exe", appRoot));
             btnMenu.Click += (s, e) => ctx.Show(btnMenu, new Point(0, btnMenu.Height));
 

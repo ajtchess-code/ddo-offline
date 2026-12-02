@@ -1,0 +1,484 @@
+"""DDO Capture Tool: record a play session, decode it, scrub personal data, upload it for review.
+
+Run it from the Start Menu ("Record DDO Capture"), the launcher menu, or:
+    python -m ddo_offline capture            (interactive)
+    python -m ddo_offline capture --offline  (record a session on the local server)
+    python -m ddo_offline capture --live     (record the official game; needs admin, uses Windows pktmon)
+    python -m ddo_offline capture --decode FILE   (decode an existing .pcapng / .jsonl, then upload)
+
+Each session becomes a folder `captures/sessions/<date>_<label>/` with:
+    README.md                 what was tested, notes/markers with timestamps, zones, packet counts
+    packets.partNN.jsonl.gz   every packet decoded and split into sub-objects (see capture_decode.py)
+and is uploaded to a *private* GitHub repo (default `<your-user>/ddo-captures`) so any AI or person
+you give access can review it. Account names, subscription names and login tickets are scrubbed.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .capture_decode import DecodeStats, Scrubber, decode_capture, load_codebooks, write_records
+from .config import OfflineConfig
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_REPO_NAME = "ddo-captures"
+TOKEN_FILE = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "ddo-offline" / "github_token"
+USER_AGENT = "ddo-offline-capture"
+
+ZONE_PORT_NAMES = {
+    # Server ports seen in the official game (ddo_korthos.pcapng); purely informational.
+    9045: "The Grotto (dungeon)", 9025: "Shipwreck Shore", 9065: "Korthos Village / Heyton's Rest",
+    9015: "Stormreach Harbor", 9054: "Marketplace", 9041: "Storehouse's Secret", 9043: "Leaky Dinghy",
+    9000: "World (login)", 9001: "Zone (offline server)", 2900: "Chat",
+}
+
+
+# --------------------------------------------------------------------------- recording
+
+
+class NoteTaker:
+    """Collects notes typed in the console while recording, with timestamps from the start."""
+
+    def __init__(self) -> None:
+        self.t0 = time.time()
+        self.notes: list[tuple[float, str]] = []
+        self.stop = threading.Event()
+
+    def run(self, prompt: str = "") -> None:
+        while not self.stop.is_set():
+            try:
+                line = input(prompt)
+            except (EOFError, KeyboardInterrupt):
+                self.stop.set()
+                return
+            text = line.strip()
+            if text.lower() in ("q", "quit", "stop", "done"):
+                self.stop.set()
+                return
+            if text:
+                self.notes.append((time.time() - self.t0, text))
+                print(f"   noted at {time.time() - self.t0:6.1f}s: {text}")
+
+
+def _is_windows_admin() -> bool:
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+    except Exception:
+        return False
+
+
+def _relaunch_as_admin(args: list[str]) -> bool:
+    try:
+        import ctypes
+
+        params = " ".join(f'"{a}"' for a in ["-m", "ddo_offline", *args])
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(APP_ROOT), 1)  # type: ignore[attr-defined]
+        return int(rc) > 32
+    except Exception:
+        return False
+
+
+def _game_running() -> bool:
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10).stdout.lower()
+    except Exception:
+        return False
+    return "dndclient" in out
+
+
+def record_offline(cfg: OfflineConfig, start_zone: str, notes: NoteTaker) -> Optional[Path]:
+    """Start the offline server + game with packet logging, wait for the game to close."""
+    cap_dir = cfg.resolve_path(cfg.capture_dir)
+    cap_dir.mkdir(parents=True, exist_ok=True)
+    before = {p.name for p in cap_dir.glob("ddo_udp_*.jsonl")}
+    cmd = [sys.executable, "-m", "ddo_offline", "play", "--no-update", "--capture", "--start-zone", start_zone]
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    print("\nStarting DDO Offline with packet capture in a new window ...")
+    proc = subprocess.Popen(cmd, cwd=str(APP_ROOT), creationflags=flags)
+    print("Play normally. Type a note here and press Enter at any moment to timestamp it")
+    print("(e.g. 'about to jump', 'fell through floor', 'Cellimas dialogue wrong'). Type 'q' to stop early.\n")
+    t = threading.Thread(target=notes.run, args=("note> ",), daemon=True)
+    t.start()
+    while proc.poll() is None and not notes.stop.is_set():
+        time.sleep(0.5)
+    if proc.poll() is None:
+        proc.terminate()
+    notes.stop.set()
+    new = sorted((p for p in cap_dir.glob("ddo_udp_*.jsonl") if p.name not in before), key=lambda p: p.stat().st_mtime)
+    return new[-1] if new else None
+
+
+def _pktmon(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(["pktmon", *args], capture_output=True, text=True, check=check)
+
+
+def record_live(out_dir: Path, notes: NoteTaker, launch_official: Optional[Path] = None) -> Optional[Path]:
+    """Record the official game with Windows' built-in packet monitor (pktmon, Windows 10 2004+).
+
+    Captures UDP only, then converts to .pcapng. Turbine ports are filtered out later when decoding.
+    Falls back to Wireshark's dumpcap if pktmon is unavailable.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    etl = out_dir / f"live_{stamp}.etl"
+    pcapng = out_dir / f"live_{stamp}.pcapng"
+    dumpcap = shutil.which("dumpcap") or (r"C:\Program Files\Wireshark\dumpcap.exe" if Path(r"C:\Program Files\Wireshark\dumpcap.exe").exists() else None)
+    use_pktmon = shutil.which("pktmon") is not None
+    if not use_pktmon and not dumpcap:
+        print("Neither pktmon (Windows 10 2004+) nor Wireshark's dumpcap was found; can't record the live game.")
+        return None
+
+    proc = None
+    if use_pktmon:
+        _pktmon("stop", check=False)
+        _pktmon("filter", "remove", check=False)
+        _pktmon("filter", "add", "DDO-UDP", "-t", "UDP")
+        _pktmon("start", "--capture", "--comp", "nics", "--pkt-size", "0", "--file-name", str(etl))
+    else:
+        proc = subprocess.Popen([dumpcap, "-q", "-f", "udp portrange 9000-9100 or udp portrange 2900-2910", "-w", str(pcapng)])
+
+    try:
+        if launch_official and launch_official.exists():
+            print(f"Starting the official launcher: {launch_official}")
+            subprocess.Popen([str(launch_official)], cwd=str(launch_official.parent))
+        print("Recording. Log in and play. Type a note and press Enter to timestamp it; type 'q' when done.")
+        print("(Recording also stops a few seconds after the game closes.)\n")
+        t = threading.Thread(target=notes.run, args=("note> ",), daemon=True)
+        t.start()
+        seen_game = False
+        while not notes.stop.is_set():
+            time.sleep(2.0)
+            running = _game_running()
+            seen_game = seen_game or running
+            if seen_game and not running:
+                print("Game closed; stopping the recording.")
+                break
+    finally:
+        notes.stop.set()
+        if use_pktmon:
+            _pktmon("stop", check=False)
+            _pktmon("filter", "remove", check=False)
+            # Windows 11 renamed `etl2pcap` to `pcapng`; try both.
+            conv = _pktmon("etl2pcap", str(etl), "--out", str(pcapng), check=False)
+            if not pcapng.exists():
+                conv = _pktmon("pcapng", str(etl), "-o", str(pcapng), check=False)
+            if not pcapng.exists():
+                print("Could not convert the pktmon recording:", (conv.stdout or conv.stderr).strip())
+                return None
+            try:
+                etl.unlink()
+            except OSError:
+                pass
+        elif proc is not None:
+            proc.terminate()
+            proc.wait(timeout=10)
+    return pcapng if pcapng.exists() else None
+
+
+# --------------------------------------------------------------------------- session summary
+
+
+def summarize(label: str, source: Path, stats: DecodeStats, records: list[dict[str, Any]], description: str) -> str:
+    rooms: dict[str, set] = {}
+    for r in records:
+        for ph in r.get("physics", []) or []:
+            if ph.get("room") is not None:
+                rooms.setdefault(str(r["port"]), set()).add(ph["room"])
+    texts: list[str] = []
+    for r in records:
+        for s in r.get("texts", []) or []:
+            if len(s) >= 6 and s not in texts:
+                texts.append(s)
+    duration = records[-1]["t"] if records else 0
+    lines = [
+        f"# DDO capture: {label}",
+        "",
+        f"- **What was tested:** {description or '(not given)'}",
+        f"- **Source:** `{source.name}` ({'live official game' if source.suffix != '.jsonl' else 'DDO Offline server'})",
+        f"- **Recorded:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')} local, {duration/60:.1f} minutes",
+        f"- **Packets:** {stats.datagrams:,} ({stats.decoded:,} decoded; framing {stats.by_framing})",
+        "",
+        "## Notes and markers (seconds from start)",
+        "",
+    ]
+    lines += [f"- `{m['t']:8.1f}s` {m['marker']}" for m in sorted(stats.markers, key=lambda m: m["t"])] or ["- (none)"]
+    lines += ["", "## Server ports (zones) in this session", "", "| Port | Zone | Packets | Dungeon rooms seen |", "|---|---|---|---|"]
+    for port, n in sorted(stats.zones.items(), key=lambda kv: -kv[1]):
+        lines.append(f"| {port} | {ZONE_PORT_NAMES.get(port, '')} | {n:,} | {', '.join(str(x) for x in sorted(rooms.get(str(port), [])))} |")
+    lines += ["", "## Readable text seen (first 40)", ""] + [f"- {t}" for t in texts[:40]]
+    lines += [
+        "",
+        "## File format",
+        "",
+        "`packets.partNN.jsonl.gz`: one JSON object per UDP datagram, sorted by time:",
+        "",
+        "- `t` seconds from start, `dir` `C->S` (client to server) or `S->C`, `port` server port, `ch` world/zone/chat",
+        "- `framing` how it was sent (`huffman` = compressed, decoded here), `act`/`seq`/`ack` Turbine header fields",
+        "- `hex` the whole decompressed packet; `pieces` the body split into `[header_hex, data_hex]` sub-objects",
+        "- `physics` decoded server position replies (`room` = dungeon room; `vel_flags` bits 2/4 = vx/vy, others unknown)",
+        "- `move` decoded client movement frames (`move`/`yaw` per-tick ring buffer; `act`/`extra` not yet understood)",
+        "- `texts` readable strings; `raw` for packets that could not be decoded (session setup, chat)",
+        "",
+        "Personal data (account, subscription, login tickets, Windows user name) is replaced with `X`.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- GitHub upload
+
+
+class GitHubUploader:
+    """Uploads a session folder to a private repo with the GitHub REST API (contents endpoint)."""
+
+    def __init__(self, token: str, opener: Callable[..., Any] = urllib.request.urlopen) -> None:
+        self.token = token.strip()
+        self._open = opener
+
+    def _req(self, method: str, url: str, body: Optional[dict] = None) -> tuple[int, Any]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(
+            url if url.startswith("http") else "https://api.github.com" + url,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": USER_AGENT,
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        try:
+            with self._open(req, timeout=300) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read() if hasattr(exc, "read") else b""
+            try:
+                return exc.code, json.loads(raw) if raw else None
+            except ValueError:
+                return exc.code, None
+
+    def whoami(self) -> str:
+        code, data = self._req("GET", "/user")
+        if code != 200 or not data:
+            raise RuntimeError("GitHub didn't accept the token (check it has 'repo' / Contents read-write access).")
+        return str(data["login"])
+
+    def ensure_private_repo(self, owner: str, name: str) -> str:
+        code, data = self._req("GET", f"/repos/{owner}/{name}")
+        if code == 200:
+            if not data.get("private", False):
+                raise RuntimeError(f"{owner}/{name} is public; refusing to upload captures there.")
+            return data["html_url"]
+        code, data = self._req(
+            "POST",
+            "/user/repos",
+            {
+                "name": name,
+                "private": True,
+                "auto_init": True,
+                "description": "Private DDO Offline packet captures for protocol review (scrubbed of personal data).",
+            },
+        )
+        if code not in (200, 201):
+            raise RuntimeError(f"Could not create private repo {owner}/{name} (HTTP {code}): {data}")
+        self.put_file(owner, name, "README.md", REPO_README.encode("utf-8"), "Describe the capture repository")
+        return data["html_url"]
+
+    def put_file(self, owner: str, repo: str, path: str, content: bytes, message: str) -> None:
+        url = f"/repos/{owner}/{repo}/contents/{path}"
+        code, existing = self._req("GET", url)
+        body: dict[str, Any] = {"message": message, "content": base64.b64encode(content).decode("ascii")}
+        if code == 200 and isinstance(existing, dict) and existing.get("sha"):
+            body["sha"] = existing["sha"]
+        code, data = self._req("PUT", url, body)
+        if code not in (200, 201):
+            raise RuntimeError(f"Upload of {path} failed (HTTP {code}): {data}")
+
+    def upload_session(self, owner: str, repo: str, session_dir: Path, progress: Callable[[str], None] = print) -> str:
+        base = f"sessions/{session_dir.name}"
+        files = sorted(p for p in session_dir.iterdir() if p.is_file())
+        for f in files:
+            progress(f"  uploading {f.name} ({f.stat().st_size / 1e6:.1f} MB) ...")
+            self.put_file(owner, repo, f"{base}/{f.name}", f.read_bytes(), f"Add capture {session_dir.name}: {f.name}")
+        return f"https://github.com/{owner}/{repo}/tree/HEAD/{base}"
+
+
+REPO_README = """# DDO captures
+
+Packet captures of Dungeons & Dragons Online sessions, recorded with the DDO Offline capture tool
+(`python -m ddo_offline capture`) for reviewing and improving the
+[DDO Offline](https://github.com/ajtchess-code/ddo-offline) server.
+
+Each folder in `sessions/` is one recording:
+
+- `README.md`: what was being tested, timestamped notes, zones visited, packet counts
+- `packets.partNN.jsonl.gz`: every packet, already decompressed and split into sub-objects,
+  with decoded physics replies, movement frames and readable text. The format is described at the
+  bottom of each session README.
+
+Captures from the official game show how the real servers behave; captures from DDO Offline show
+what the offline server does. Comparing the two for the same action is the fastest way to find
+what's broken or missing. Personal data (account, subscription, login tickets) has been scrubbed.
+"""
+
+
+def _find_token() -> Optional[str]:
+    for env in ("DDO_CAPTURES_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        if os.environ.get(env):
+            return os.environ[env]
+    if shutil.which("gh"):
+        try:
+            out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=15)
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except Exception:
+            pass
+    if TOKEN_FILE.exists():
+        tok = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if tok:
+            return tok
+    return None
+
+
+def _ask_for_token() -> Optional[str]:
+    import getpass
+
+    print("\nTo upload, the tool needs a GitHub token (asked once, saved only on this PC):")
+    print("  1. Open https://github.com/settings/personal-access-tokens/new")
+    print("  2. Name it 'DDO captures', Repository access: All repositories (so it can create the private repo)")
+    print("  3. Permissions -> Repository -> Administration: Read and write, Contents: Read and write")
+    print("  4. Generate, copy, and paste it below (it won't be shown).")
+    tok = getpass.getpass("GitHub token (Enter to skip upload): ").strip()
+    if not tok:
+        return None
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.write_text(tok, encoding="utf-8")
+    try:
+        os.chmod(TOKEN_FILE, 0o600)
+    except OSError:
+        pass
+    return tok
+
+
+# --------------------------------------------------------------------------- main flow
+
+
+def _slug(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
+    return (s or "session")[:40]
+
+
+def process_and_upload(
+    source: Path,
+    cfg: OfflineConfig,
+    label: str,
+    description: str,
+    notes: Optional[NoteTaker] = None,
+    upload: bool = True,
+    repo_name: str = DEFAULT_REPO_NAME,
+) -> Optional[Path]:
+    install = cfg.find_ddo_install()
+    print("\nDecoding the capture (loading Huffman codebooks from your DDO install) ...")
+    c2s, s2c = load_codebooks(install)
+    if c2s is None or s2c is None:
+        print("  Couldn't load codebooks from client_general.dat; compressed packets will stay undecoded.")
+    scrub = Scrubber()
+    scrub.add(cfg.account_name, cfg.subscription_name, os.environ.get("USERNAME"), os.environ.get("USER"))
+    records, stats = decode_capture(source, c2s, s2c, scrub, extra_markers=(notes.notes if notes else []))
+    print(f"  {stats.datagrams:,} packets, {stats.decoded:,} decoded; {len(stats.markers)} notes/markers")
+
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
+    session_dir = cfg.resolve_path(cfg.capture_dir) / "sessions" / f"{stamp}_{_slug(label)}"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    write_records(records, session_dir)
+    (session_dir / "README.md").write_text(summarize(label, source, stats, records, description), encoding="utf-8")
+    print(f"  Saved: {session_dir}")
+
+    if not upload:
+        return session_dir
+    token = _find_token() or _ask_for_token()
+    if not token:
+        print("Upload skipped. You can upload later with: python -m ddo_offline capture --upload", session_dir)
+        return session_dir
+    up = GitHubUploader(token)
+    try:
+        owner = up.whoami()
+        repo_url = up.ensure_private_repo(owner, repo_name)
+        print(f"Uploading to {repo_url} (private) ...")
+        url = up.upload_session(owner, repo_name, session_dir)
+        print(f"\nDone! Share this link with whoever is reviewing:\n  {url}")
+    except Exception as exc:
+        print(f"Upload failed: {exc}\nThe decoded capture is still saved in {session_dir}")
+    return session_dir
+
+
+def main(args: Any, cfg: OfflineConfig) -> int:
+    mode = "live" if args.live else "offline" if args.offline else "decode" if args.decode else "upload" if args.upload else ""
+    if not mode:
+        print("DDO Capture Tool\n")
+        print("  1) Record a session on DDO Offline (your local server)")
+        print("  2) Record the official live game (for comparison; needs admin)")
+        print("  3) Decode + upload an existing capture file")
+        print("  4) Upload an already-decoded session folder")
+        choice = input("\nChoose 1-4: ").strip()
+        mode = {"1": "offline", "2": "live", "3": "decode", "4": "upload"}.get(choice, "")
+        if not mode:
+            return 1
+
+    if mode == "upload":
+        folder = Path(args.upload or input("Session folder: ").strip().strip('"'))
+        token = _find_token() or _ask_for_token()
+        if not token or not folder.is_dir():
+            return 1
+        up = GitHubUploader(token)
+        owner = up.whoami()
+        up.ensure_private_repo(owner, args.repo)
+        print(up.upload_session(owner, args.repo, folder))
+        return 0
+
+    if mode == "live" and os.name == "nt" and not _is_windows_admin():
+        print("Recording the live game needs administrator rights; asking Windows to restart this tool as admin ...")
+        if _relaunch_as_admin(["capture", "--live", "--pause", "--repo", args.repo]):
+            return 0
+        print("Couldn't get admin rights. Right-click 'Record DDO Capture' and choose 'Run as administrator'.")
+        return 1
+
+    label = args.label or input("Short name for this session (e.g. 'grotto jump test'): ").strip() or mode
+    description = args.description or input("What are you testing or what went wrong? ").strip()
+    notes = NoteTaker()
+
+    if mode == "decode":
+        source = Path(args.decode or input("Capture file (.pcapng / .jsonl): ").strip().strip('"'))
+    elif mode == "offline":
+        source = record_offline(cfg, args.start_zone, notes)
+    else:
+        install = cfg.find_ddo_install()
+        official = (install / "DNDLauncher.exe") if install else None
+        source = record_live(cfg.resolve_path(cfg.capture_dir), notes, launch_official=official)
+    if not source or not Path(source).exists():
+        print("No capture was recorded.")
+        return 1
+    process_and_upload(Path(source), cfg, label, description, notes, upload=not args.no_upload, repo_name=args.repo)
+    if args.pause:  # the elevated (admin) window would otherwise close before the link can be read
+        print("\nPress Enter to close this window.")
+        try:
+            input()
+        except EOFError:
+            pass
+    return 0

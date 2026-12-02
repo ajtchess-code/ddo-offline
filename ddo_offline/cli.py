@@ -689,6 +689,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--capture", action="store_true", help="Log every packet to captures/ (for bug reports)")
 
     # update
+    p_capt = sub.add_parser("capture", help="Record a play session, decode it, scrub personal data and upload it for review")
+    p_capt.add_argument("--offline", action="store_true", help="Record a session on the DDO Offline server")
+    p_capt.add_argument("--live", action="store_true", help="Record the official live game (Windows pktmon; needs admin)")
+    p_capt.add_argument("--decode", default=None, help="Decode (and upload) an existing .pcapng / .jsonl capture")
+    p_capt.add_argument("--upload", default=None, help="Upload an already-decoded session folder")
+    p_capt.add_argument("--label", default="", help="Short name for the session")
+    p_capt.add_argument("--description", default="", help="What you're testing / what went wrong")
+    p_capt.add_argument("--start-zone", default="the_grotto", help="Start zone for --offline (default: the_grotto)")
+    p_capt.add_argument("--no-upload", action="store_true", help="Only decode and save locally")
+    p_capt.add_argument("--repo", default="ddo-captures", help="Private repo name to upload to (default: ddo-captures)")
+    p_capt.add_argument("--pause", action="store_true", help=argparse.SUPPRESS)
+
     p_upd = sub.add_parser("update", help="Check for and install updates from GitHub")
     p_upd.add_argument("--check", action="store_true", help="Only check for updates without installing")
     p_upd.add_argument("--force", action="store_true", help="Force re-install even if already up to date or in a git repo")
@@ -902,6 +914,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_launch(args, cfg)
     if args.command == "play":
         return _cmd_play(args, cfg)
+    if args.command == "capture":
+        from .capture_tool import main as capture_main
+
+        return capture_main(args, cfg)
     if args.command == "update":
         return _cmd_update(args, cfg)
     if args.command == "dat":

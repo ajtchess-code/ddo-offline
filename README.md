@@ -142,6 +142,22 @@ DDO Offline is actively developed in the open. Contributions, packet analyses, a
 
 ---
 
+## Recording captures for bug reports
+
+Found something broken (a jump, a dialogue, falling through the floor)? Record it and share it:
+
+1. Start **Record DDO Capture** (Start Menu, the launcher's **▼** menu, or `installer\Capture-DDO-Offline.cmd`).
+2. Choose **1** to record a session on DDO Offline, or **2** to record the official game for comparison
+   (uses Windows' built-in `pktmon`; Windows asks for admin rights).
+3. Give it a short name and say what you're testing, then play. Type a note and press **Enter** at any
+   moment (e.g. `about to jump`) to timestamp it.
+4. When the game closes, the tool decodes every packet with your own game files, removes your account
+   name and login tickets, and uploads the result to a **private** `ddo-captures` repo on your GitHub
+   (it creates the repo the first time and asks once for a token). Share the printed link with whoever
+   is helping, person or AI.
+
+From a terminal: `python -m ddo_offline capture --offline|--live|--decode FILE|--upload FOLDER`.
+
 ## For developers
 
 ```powershell

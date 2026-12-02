@@ -1,0 +1,146 @@
+"""Capture tool: decoding, scrubbing, part splitting, summaries and the GitHub upload flow."""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import gzip
+import io
+import json
+import struct
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+
+from ddo_offline.capture_decode import Scrubber, decode_capture, write_records
+from ddo_offline.capture_tool import GitHubUploader, summarize
+from ddo_offline.turbine_protocol import ACTION_DATA, TurbineHeader
+
+
+def _raw20(payload: bytes, seq: int = 2) -> bytes:
+    return TurbineHeader(0x00F1, len(payload), ACTION_DATA, seq, 0, 0).pack_raw20(payload)
+
+
+def _physics_piece(room: int) -> bytes:
+    body = (
+        b"\x00\x00" + struct.pack("<II", 7, 0x01E3A45F) + b"\x08" + struct.pack("<H", room)
+        + struct.pack("<fff", 0.3, -30.6, -198.4) + b"\x00\x02" + bytes.fromhex("10010000000800000001040504000000ffff7fff")
+    )
+    return b"\x03\x40\x05\x01\x00\x75" + struct.pack("<H", len(body)) + body
+
+
+def _jsonl(path: Path, rows: list[dict]) -> None:
+    t0 = datetime.datetime(2026, 12, 2, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    with path.open("w", encoding="utf-8") as fh:
+        for i, r in enumerate(rows):
+            r.setdefault("timestamp", (t0 + datetime.timedelta(seconds=i)).isoformat())
+            fh.write(json.dumps(r) + "\n")
+
+
+class TestCaptureDecode(unittest.TestCase):
+    def test_offline_log_is_decoded_annotated_and_scrubbed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "ddo_udp_x.jsonl"
+            secret_name = "MyAccountName"
+            chat = _raw20(b"\x01\x00\x03\x04" + secret_name.encode("utf-16-le") + b"\x00\x00")
+            _jsonl(log, [
+                {"channel": "zone", "direction": "S->C", "remote_port": 50000, "raw_hex": _raw20(_physics_piece(4)).hex()},
+                {"channel": "marker", "direction": "--", "marker": f"fell through floor ({secret_name})", "raw_hex": ""},
+                {"channel": "world", "direction": "S->C", "remote_port": 50000, "raw_hex": chat.hex()},
+            ])
+            sc = Scrubber()
+            sc.add(secret_name)
+            recs, stats = decode_capture(log, None, None, sc)
+            self.assertEqual(stats.datagrams, 2)
+            phys = [r for r in recs if r.get("physics")]
+            self.assertEqual(phys[0]["physics"][0]["room"], 4)
+            self.assertEqual(phys[0]["port"], 9001)
+            self.assertEqual(stats.markers[0]["marker"], "fell through floor (" + "X" * len(secret_name) + ")")
+            dump = json.dumps(recs)
+            self.assertNotIn(secret_name.encode("utf-16-le").hex(), dump)
+            self.assertNotIn(secret_name, dump)
+
+    def test_parts_are_split_and_readable(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            import os
+
+            recs = [{"i": i, "t": i, "hex": os.urandom(400).hex()} for i in range(3000)]
+            parts = write_records(recs, Path(td), max_part_bytes=200_000)
+            self.assertGreater(len(parts), 1)
+            back = [json.loads(line) for p in parts for line in gzip.open(p, "rt")]
+            self.assertEqual([r["i"] for r in back], list(range(3000)))
+
+    def test_summary_lists_notes_and_rooms(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "ddo_udp_x.jsonl"
+            _jsonl(log, [{"channel": "zone", "direction": "S->C", "remote_port": 1, "raw_hex": _raw20(_physics_piece(6)).hex()}])
+            recs, stats = decode_capture(log, None, None, Scrubber(), extra_markers=[(12.5, "about to jump")])
+            md = summarize("grotto jump", log, stats, recs, "jumping in the grotto")
+            self.assertIn("about to jump", md)
+            self.assertIn("| 9001 |", md)
+            self.assertIn("6", md.split("| 9001 |")[1].splitlines()[0])
+
+
+class _FakeResp(io.BytesIO):
+    def __init__(self, status: int, payload) -> None:
+        super().__init__(json.dumps(payload).encode() if payload is not None else b"")
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class TestGitHubUpload(unittest.TestCase):
+    def test_creates_private_repo_and_uploads_session(self) -> None:
+        calls: list[tuple[str, str, dict]] = []
+        files: dict[str, str] = {}
+
+        def opener(req, timeout=0):
+            body = json.loads(req.data) if req.data else {}
+            url = req.full_url.replace("https://api.github.com", "")
+            calls.append((req.get_method(), url, body))
+            if url == "/user":
+                return _FakeResp(200, {"login": "ajtchess-code"})
+            if url == "/repos/ajtchess-code/ddo-captures" and req.get_method() == "GET":
+                raise urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
+            if url == "/user/repos":
+                self.assertTrue(body["private"])
+                return _FakeResp(201, {"html_url": "https://github.com/ajtchess-code/ddo-captures", "private": True})
+            if "/contents/" in url:
+                path = url.split("/contents/", 1)[1]
+                if req.get_method() == "GET":
+                    if path in files:
+                        return _FakeResp(200, {"sha": "abc"})
+                    raise urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
+                files[path] = base64.b64decode(body["content"]).decode("utf-8", "ignore")
+                return _FakeResp(201, {})
+            raise AssertionError(url)
+
+        with tempfile.TemporaryDirectory() as td:
+            sess = Path(td) / "2026-12-02_1200_grotto-jump"
+            sess.mkdir()
+            (sess / "README.md").write_text("# test", encoding="utf-8")
+            (sess / "packets.part01.jsonl.gz").write_bytes(b"x")
+            up = GitHubUploader("tok", opener=opener)
+            owner = up.whoami()
+            up.ensure_private_repo(owner, "ddo-captures")
+            url = up.upload_session(owner, "ddo-captures", sess, progress=lambda m: None)
+        self.assertIn("README.md", files)
+        self.assertIn("sessions/2026-12-02_1200_grotto-jump/README.md", files)
+        self.assertIn("sessions/2026-12-02_1200_grotto-jump/packets.part01.jsonl.gz", files)
+        self.assertTrue(url.endswith("sessions/2026-12-02_1200_grotto-jump"))
+
+    def test_refuses_public_repo(self) -> None:
+        def opener(req, timeout=0):
+            return _FakeResp(200, {"private": False, "html_url": "x"})
+
+        with self.assertRaises(RuntimeError):
+            GitHubUploader("tok", opener=opener).ensure_private_repo("me", "ddo-captures")
+
+
+if __name__ == "__main__":
+    unittest.main()

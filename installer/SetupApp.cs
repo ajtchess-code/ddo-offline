@@ -789,6 +789,7 @@ namespace DdoOfflineSetup
                 Directory.CreateDirectory(sm);
                 CreateShortcut(Path.Combine(sm, "Play DDO Offline.lnk"), launcherExe, "", targetDir, iconPath, "Launch DDO Offline");
                 CreateShortcut(Path.Combine(sm, "Update DDO Offline.lnk"), Path.Combine(targetDir, @"installer\Update-DDO-Offline.cmd"), "", targetDir, iconPath, "Update DDO Offline");
+                CreateShortcut(Path.Combine(sm, "Record DDO Capture.lnk"), Path.Combine(targetDir, @"installer\Capture-DDO-Offline.cmd"), "", targetDir, iconPath, "Record a DDO session and upload it for review");
                 CreateShortcut(Path.Combine(sm, "Uninstall DDO Offline.lnk"), psExe, uninstArgs, targetDir, iconPath, "Uninstall DDO Offline", 7);
             }
 
