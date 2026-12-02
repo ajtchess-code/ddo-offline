@@ -1370,6 +1370,8 @@ class TurbineHandshakeHandler:
                         if (shdr.action[3] & 0x04) and len(spayload) > cursor:
                             from .ddo_login_flow import update_roster_progress
                             from .ddo_world_flow import (
+                                GROTTO_DUNGEON_SLUG,
+                                catalog_zone_slug,
                                 JEETS_GRANT_AMMO_IID,
                                 JEETS_GRANT_WEAPON_IID,
                                 JEETS_SHIMIS_IID,
@@ -1392,6 +1394,9 @@ class TurbineHandshakeHandler:
                                 prev_t = session.zone_transfer
                                 if prev_t is None:
                                     return
+                                if dest_slug == "the_grotto":
+                                    # Portals/triggers into "the_grotto" mean the dungeon, not the start beach.
+                                    dest_slug = GROTTO_DUNGEON_SLUG
                                 new_token = secrets.token_bytes(8)
                                 new_transfer = PendingZoneTransfer(
                                     handoff_token=new_token,
@@ -1470,7 +1475,7 @@ class TurbineHandshakeHandler:
                             # 2b-portal) Interactive Stormreach/Korthos Gate, Tavern Door & Dungeon Portal Lookup!
                             portal_triggered = False
                             if used_iid and session.zone_transfer is not None and used_iid != JEETS_SHIMIS_IID:
-                                dest_slug = lookup_zone_portal(session.zone_transfer.zone_slug, used_iid.hex())
+                                dest_slug = lookup_zone_portal(catalog_zone_slug(session.zone_transfer.zone_slug), used_iid.hex())
                                 if dest_slug:
                                     portal_triggered = True
                                     _trigger_zone_handoff(dest_slug, f"Portal {used_iid.hex()}")
@@ -1647,7 +1652,7 @@ class TurbineHandshakeHandler:
 
                             # 2e) Dungeon Entrance Confirm (`00 10 00 ad 86`) -> Live Zone Handoff into The Grotto!
                             if b"\x00\x10\x00\xad\x86" in sub_body and session.zone_transfer is not None:
-                                _trigger_zone_handoff("the_grotto", "Enter Dungeon (0x86AD)")
+                                _trigger_zone_handoff(GROTTO_DUNGEON_SLUG, "Enter Dungeon (0x86AD)")
 
                             # 2f) Local `/say` chat commands (`!tp`, `!rest`, `!heal`, `!stats`, `!zones`)!
                             say_text = parse_say_chat_message(sub_body)

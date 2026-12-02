@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .ddo_world_flow import inspect_zone_stream_state, pack_world_packet
+from .ddo_world_flow import catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
 from .wire_properties import (
@@ -404,8 +404,17 @@ def build_physics_ack_75_sub_object(
     yaw_byte: int,
     vx: float = 0.0,
     vy: float = 0.0,
+    pos_flags: int = 0,
+    room: Optional[int] = None,
+    contact: Optional[int] = None,
+    ground_trailer: Optional[bytes] = None,
+    move_trailer: Optional[bytes] = None,
 ) -> bytes:
     """Build a live-verified `03 40 05 <seq> 75` Server Physics Reconciliation ACK!
+
+    `pos_flags`/`room`/`contact`/trailers come from the zone's own captured replies (see
+    `parse_physics_75`): dungeons set flag 0x08 and add the u16 room the player is in; outdoor
+    zones use flag 0x00 or 0x01. Defaults reproduce the outdoor Shipwreck Shore reply.
 
     Exact SSG bitmask flags verified from `ddo_korthos.pcapng`:
       - Standing (`vx == 0 and vy == 0`): 45B (`flags=0x0000`, `75 2d 00`, 0 floats, `#1318`)
@@ -415,6 +424,27 @@ def build_physics_ack_75_sub_object(
     """
     has_vx = abs(float(vx)) >= 1e-3
     has_vy = abs(float(vy)) >= 1e-3
+    pos_ref = struct.pack("<II", client_tick & 0xFFFFFFFF, cell_id & 0xFFFFFFFF) + bytes([pos_flags & 0xFF])
+    if pos_flags & 0x08:
+        pos_ref += struct.pack("<H", (room or 0) & 0xFFFF)
+    if contact is not None or ground_trailer is not None or move_trailer is not None:
+        c = bytes([(contact if contact is not None else 1) & 0xFF])
+        vel_flags = (0x02 if has_vx else 0x00) | (0x04 if has_vy else 0x00)
+        vel_bytes = (struct.pack("<f", float(vx)) if has_vx else b"") + (struct.pack("<f", float(vy)) if has_vy else b"")
+        trailer = (move_trailer if (has_vx or has_vy) else ground_trailer)
+        if trailer is None:
+            trailer = _PHYSICS_75_MOVING_TRAILER if (has_vx or has_vy) else _PHYSICS_75_GROUND_TRAILER[1:]
+        body = (
+            bytes([0x00, vel_flags])
+            + pos_ref
+            + struct.pack("<fff", float(x), float(y), float(z))
+            + bytes([yaw_byte & 0xFF])
+            + c
+            + vel_bytes
+            + trailer
+        )
+        hdr = b"\x03\x40\x05" + struct.pack("<H", seq_0340_05 & 0xFFFF) + b"\x75" + struct.pack("<H", len(body))
+        return hdr + body
     if has_vx or has_vy:
         fl_hi = (0x02 if has_vx else 0x00) | (0x04 if has_vy else 0x00)
         vel_bytes = b""
@@ -424,8 +454,7 @@ def build_physics_ack_75_sub_object(
             vel_bytes += struct.pack("<f", float(vy))
         body = (
             bytes([0x00, fl_hi])
-            + struct.pack("<II", client_tick & 0xFFFFFFFF, cell_id & 0xFFFFFFFF)
-            + b"\x00"
+            + pos_ref
             + struct.pack("<fff", float(x), float(y), float(z))
             + bytes([yaw_byte & 0xFF])
             + b"\x01"
@@ -435,8 +464,7 @@ def build_physics_ack_75_sub_object(
     else:
         body = (
             b"\x00\x00"
-            + struct.pack("<II", client_tick & 0xFFFFFFFF, cell_id & 0xFFFFFFFF)
-            + b"\x00"
+            + pos_ref
             + struct.pack("<fff", float(x), float(y), float(z))
             + bytes([yaw_byte & 0xFF])
             + _PHYSICS_75_GROUND_TRAILER
@@ -522,6 +550,13 @@ class LiveZoneCombatState:
     spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
     weapon_did: int = 0
     deaths: int = 0
+    # Zone physics-reply template + the real server's recorded (room, x, y, z) path for this zone
+    pos_flags: int = 0
+    room: Optional[int] = None
+    ack_contact: Optional[int] = None
+    ack_ground_trailer: Optional[bytes] = None
+    ack_move_trailer: Optional[bytes] = None
+    path_samples: list = field(default_factory=list)
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -573,6 +608,49 @@ class LiveZoneCombatState:
         slot_num = self.next_backpack_slot
         self.next_backpack_slot = 5 + ((self.next_backpack_slot - 4) % 16)
         return SLOT_BACKPACK_BASE | slot_num
+
+    # ------------------------------------------------------------------ physics replies & rooms
+
+    def _ack75(self, client_tick: int, vx: float = 0.0, vy: float = 0.0) -> bytes:
+        """Physics reply for the current position, in this zone's own format (room for dungeons)."""
+        return build_physics_ack_75_sub_object(
+            seq_0340_05=self.next_physics_seq(),
+            client_tick=client_tick,
+            cell_id=self.cell_id,
+            x=self.pos_x,
+            y=self.pos_y,
+            z=self.pos_z,
+            yaw_byte=self.yaw_byte,
+            vx=vx,
+            vy=vy,
+            pos_flags=self.pos_flags,
+            room=self.room,
+            contact=self.ack_contact,
+            ground_trailer=self.ack_ground_trailer,
+            move_trailer=self.ack_move_trailer,
+        )
+
+    def _update_room_and_floor(self) -> None:
+        """Use the real server's recorded path through this zone to pick the dungeon room the player
+        is in (rooms change as you walk; a wrong room drops you out of the level geometry) and to
+        snap to a known floor height nearby."""
+        if not self.path_samples:
+            return
+        best = None
+        best_d2 = 1e18
+        for rm, sx, sy, sz in self.path_samples:
+            if abs(sz - self.pos_z) > 4.0:
+                continue
+            d2 = (sx - self.pos_x) ** 2 + (sy - self.pos_y) ** 2
+            if d2 < best_d2:
+                best_d2, best = d2, (rm, sz)
+        if best is None:
+            return
+        if best_d2 <= 12.0 ** 2 and best[0] is not None and (self.pos_flags & 0x08):
+            self.room = best[0]
+        if best_d2 <= 3.0 ** 2:
+            # Real floor height where the real server had the player standing.
+            self.pos_z += max(-0.5, min(0.5, best[1] - self.pos_z))
 
     # ------------------------------------------------------------------ levels & saved progress
 
@@ -657,6 +735,12 @@ class LiveZoneCombatState:
             pos_y=float(zinfo["y"]),
             pos_z=float(zinfo["z"]),
             yaw_byte=int(zinfo["yaw"]),
+            pos_flags=int(zinfo.get("pos_flags") or 0),
+            room=zinfo.get("room"),
+            ack_contact=zinfo.get("contact"),
+            ack_ground_trailer=zinfo.get("ground_trailer"),
+            ack_move_trailer=zinfo.get("move_trailer"),
+            path_samples=list(zinfo.get("path_samples") or []),
         )
         st.load_zone_spawns(db_path=db_path)
         return st
@@ -705,17 +789,7 @@ class LiveZoneCombatState:
                 if (now_wall - self.last_ack_wall) >= 0.8:
                     self.last_ack_tick = client_tick
                     self.last_ack_wall = now_wall
-                    sub75 = build_physics_ack_75_sub_object(
-                        seq_0340_05=self.next_physics_seq(),
-                        client_tick=client_tick,
-                        cell_id=self.cell_id,
-                        x=self.pos_x,
-                        y=self.pos_y,
-                        z=self.pos_z,
-                        yaw_byte=self.yaw_byte,
-                        vx=0.0,
-                        vy=0.0,
-                    )
+                    sub75 = self._ack75(client_tick, vx=0.0, vy=0.0)
                     return pack_combat_sub_objects(session, [sub75])
                 return None
             if 0 < diff <= 16:
@@ -776,6 +850,8 @@ class LiveZoneCombatState:
                 self.pos_z = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
                 moved = True
         self.yaw_byte = last_yaw
+        if moved:
+            self._update_room_and_floor()
 
         # Velocity reported in the ACK reflects current local velocity (snapped cleanly to exact SSG axis flags).
         fwd, strafe = decode_c2s_move_byte(ticks[-1][0])
@@ -807,17 +883,7 @@ class LiveZoneCombatState:
             return None
         self.last_ack_tick = client_tick
         self.last_ack_wall = now_wall
-        sub75 = build_physics_ack_75_sub_object(
-            seq_0340_05=self.next_physics_seq(),
-            client_tick=client_tick,
-            cell_id=self.cell_id,
-            x=self.pos_x,
-            y=self.pos_y,
-            z=self.pos_z,
-            yaw_byte=self.yaw_byte,
-            vx=local_vx,
-            vy=local_vy,
-        )
+        sub75 = self._ack75(client_tick, vx=local_vx, vy=local_vy)
         return pack_combat_sub_objects(session, [sub75])
 
     def handle_equip_actions(
@@ -1101,17 +1167,7 @@ class LiveZoneCombatState:
             return None
         self.last_ack_tick = self.last_physics_tick
         self.last_ack_wall = now
-        sub75 = build_physics_ack_75_sub_object(
-            seq_0340_05=self.next_physics_seq(),
-            client_tick=self.last_physics_tick,
-            cell_id=self.cell_id,
-            x=self.pos_x,
-            y=self.pos_y,
-            z=self.pos_z,
-            yaw_byte=self.yaw_byte,
-            vx=0.0,
-            vy=0.0,
-        )
+        sub75 = self._ack75(self.last_physics_tick, vx=0.0, vy=0.0)
         return pack_combat_sub_objects(session, [sub75])
 
     def load_zone_spawns(self, db_path: Path = DEFAULT_DB_PATH) -> None:
@@ -1121,7 +1177,7 @@ class LiveZoneCombatState:
         try:
             rows = conn.execute(
                 "SELECT entity_iid, entity_did, name, x, y, z FROM zone_spawns WHERE zone_slug = ?",
-                (self.zone_slug,),
+                (catalog_zone_slug(self.zone_slug),),
             ).fetchall()
             for iid_hex, did, nm, sx, sy, sz in rows:
                 try:
