@@ -165,3 +165,23 @@ class TestWifiCaptures(unittest.TestCase):
             got = list(iter_pcap_udp(f))
         self.assertEqual(len(got), 1)
         self.assertEqual((got[0].src_port, got[0].dst_port, got[0].payload), (9036, 54000, payload))
+
+
+class TestLiveSessionScrub(unittest.TestCase):
+    def test_account_name_and_ip_from_session_info_are_scrubbed(self) -> None:
+        """Live servers send the account name and public IP in `06 81 0e` messages (seen 2026-12-02)."""
+        acct = bytes.fromhex("0006810e24000006f3010d") + "someaccount12".encode("utf-16-le") + b"\x01\x00\x00\x00\x00"
+        ip = bytes.fromhex("0006810e22000009 19010c".replace(" ", "")) + "203.0.113.45".encode("utf-16-le") + b"\x01\x00"
+        later_chat = b"\x00\x00hello " + "someaccount12".encode("utf-16-le")
+        sc = Scrubber()
+        sc.learn_from_session_info(acct)
+        sc.learn_from_session_info(ip)
+        self.assertIn("someaccount12", sc.secrets)
+        for blob in (acct, ip, later_chat):
+            out = sc.scrub(blob)
+            self.assertNotIn("someaccount12".encode("utf-16-le"), out)
+            self.assertNotIn("203.0.113.45".encode("utf-16-le"), out)
+            self.assertEqual(len(out), len(blob))
+        self.assertEqual(sc.scrub(b"ver 10.0.19045.1 ok"), b"ver 10.0.19045.1 ok")  # 5-part versions untouched
+        self.assertEqual(sc.scrub(b"ip=8.8.4.4;"), b"ip=XXXXXXX;")
+        self.assertEqual(sc.scrub_text("from 192.168.1.20 now"), "from XXXXXXXXXXXX now")

@@ -38,6 +38,10 @@ def is_turbine_port(port: int) -> bool:
 
 # --------------------------------------------------------------------------- privacy
 
+_SESSION_INFO_STR = re.compile(rb"\x01([\x03-\x40])((?:[\x20-\x7e]\x00){3,64})")
+_IPV4_ASCII = re.compile(rb"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
+_IPV4_U16 = re.compile(rb"(?<![0-9.]\x00)(?:[0-9]\x00){1,3}(?:\.\x00(?:[0-9]\x00){1,3}){3}(?![0-9.]\x00)")
+
 
 @dataclass
 class Scrubber:
@@ -61,6 +65,19 @@ class Scrubber:
         if info is not None:
             self.add(info.subscription, info.gls_ticket)
 
+    def learn_from_session_info(self, framed: bytes) -> None:
+        """Learn every string in the server's `06 81 0e` session-info messages.
+
+        Seen in live captures: account name (key 0x06f3), the player's public IP (0x0919) and the
+        world name (0x07f9), each as `<u16 key> 01 <u8 len> <UTF-16 text>`.
+        """
+        i = framed.find(b"\x06\x81\x0e")
+        while i >= 0:
+            m = _SESSION_INFO_STR.search(framed, i + 3, i + 3 + 160)
+            if m:
+                self.add(m.group(2).decode("utf-16-le", "ignore"))
+            i = framed.find(b"\x06\x81\x0e", i + 3)
+
     def scrub(self, data: bytes) -> bytes:
         for s in sorted(self.secrets, key=len, reverse=True):
             u8 = s.encode("utf-8", "ignore")
@@ -69,12 +86,15 @@ class Scrubber:
                 data = data.replace(u8, b"X" * len(u8))
             if u16 and u16 in data:
                 data = data.replace(u16, b"X\x00" * (len(u16) // 2))
+        # Any IPv4 address (the player's public IP is sent at login), ASCII or UTF-16.
+        data = _IPV4_ASCII.sub(lambda m: b"X" * len(m.group()), data)
+        data = _IPV4_U16.sub(lambda m: b"X\x00" * (len(m.group()) // 2), data)
         return data
 
     def scrub_text(self, text: str) -> str:
         for s in sorted(self.secrets, key=len, reverse=True):
             text = text.replace(s, "X" * len(s))
-        return text
+        return re.sub(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", lambda m: "X" * len(m.group()), text)
 
 
 # --------------------------------------------------------------------------- annotations
@@ -241,9 +261,25 @@ def decode_capture(
         if len(payload) > 22 and payload[6:8] == b"\x00\x01":
             scrubber.learn_from_connect_request(payload)
 
+    # Pass 1: unframe everything and learn secrets the server sends later in the session.
+    framed_rows: list[tuple[Optional[bytes], str]] = []
+    for _i, _t, _sip, sport, _dip, dport, payload, marker in rows:
+        if marker is not None:
+            framed_rows.append((None, "marker"))
+            continue
+        server_is_src = is_turbine_port(sport) and not is_turbine_port(dport) or _sip == "server"
+        srv_port = sport if server_is_src else dport
+        if srv_port in CHAT_PORTS:
+            fr, how = _unframe(payload, None)
+        else:
+            fr, how = _unframe(payload, s2c if server_is_src else c2s)
+        if fr is not None and server_is_src:
+            scrubber.learn_from_session_info(fr)
+        framed_rows.append((fr, how))
+
     for t, text in extra_markers:
         stats.markers.append({"t": round(float(t), 3), "marker": scrubber.scrub_text(text)})
-    for idx, t, sip, sport, dip, dport, payload, marker in rows:
+    for (idx, t, sip, sport, dip, dport, payload, marker), (framed, framing) in zip(rows, framed_rows):
         if marker is not None:
             stats.markers.append({"t": round(t, 3), "marker": scrubber.scrub_text(marker)})
             continue
@@ -255,10 +291,6 @@ def decode_capture(
         stats.zones[srv_port] = stats.zones.get(srv_port, 0) + 1
         rec: dict[str, Any] = {"i": idx, "t": round(t, 3), "dir": direction, "port": srv_port, "ch": channel}
 
-        if channel == "chat":
-            framed, framing = _unframe(payload, None)
-        else:
-            framed, framing = _unframe(payload, c2s if direction == "C->S" else s2c)
         stats.by_framing[framing] = stats.by_framing.get(framing, 0) + 1
         rec["framing"] = framing
         if framed is None:
