@@ -308,7 +308,7 @@ def pack_world_packet(
         data_checksum_override=data_chk,
     )
     if store:
-        session.sent_packets[seq] = pkt
+        session.cache_sent(seq, pkt)
     session.packets_tx += 1
     return pkt
 
@@ -667,9 +667,29 @@ def build_enter_world_logon_packets(
     return packets
 
 
+# "the_grotto" has always meant the *starting beach* (Shipwreck Shore wake-up, grotto_zone_spawn.json.gz)
+# and is the launcher's default start zone. The Grotto *dungeon* (data/zones/the_grotto.json.gz, imported
+# from the real capture) needs its own name, otherwise entering the dungeon reloaded the beach.
+GROTTO_DUNGEON_SLUG = "the_grotto_dungeon"
+
+
+def catalog_zone_slug(stream_slug: str) -> str:
+    """Zone name used by the zone catalog (spawns, portals) for a server stream slug."""
+    slug = (stream_slug or "").strip().lower()
+    if slug == GROTTO_DUNGEON_SLUG:
+        return "the_grotto"          # the catalog's "the_grotto" rows are the dungeon
+    if slug in ("", "the_grotto"):
+        return "shipwreck_shore"     # the starting beach
+    return slug
+
+
 def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> Path:
     """Resolve the `.json.gz` world-stream path for `zone_slug` (defaulting to The Grotto starter)."""
     slug = (zone_slug or "the_grotto").strip().lower()
+    if slug == GROTTO_DUNGEON_SLUG:
+        dungeon = data_dir / "zones" / "the_grotto.json.gz"
+        if dungeon.exists():
+            return dungeon
     if slug in ("", "the_grotto", "grotto"):
         return data_dir / "grotto_zone_spawn.json.gz"
     candidate = data_dir / "zones" / f"{slug}.json.gz"
@@ -678,8 +698,56 @@ def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) 
     return data_dir / "grotto_zone_spawn.json.gz"
 
 
+def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
+    """Decode the body of a server `03 40 05 <seq> 75` physics reply.
+
+    Layout (verified against ddo_korthos.pcapng in outdoor zones and dungeons):
+      `<u8 0><u8 vel_flags> <u32 tick> <u32 landblock> <u8 pos_flags> [<u16 room> if pos_flags & 0x08]`
+      `<f32 x> <f32 y> <f32 z> <u8 yaw> <u8 contact> [<f32 vx> if vel_flags & 2] [<f32 vy> if vel_flags & 4] <trailer>`
+    Outdoors `pos_flags` is 0; in dungeons/interiors it is 0x08 and the u16 is the room (EnvCell)
+    the player is standing in, which changes as they move from room to room.
+    """
+    if len(data) < 26:
+        return None
+    vel_flags = data[1]
+    tick, landblock = struct.unpack_from("<II", data, 2)
+    pos_flags = data[10]
+    p = 11
+    room: Optional[int] = None
+    if pos_flags & 0x08:
+        if len(data) < p + 2 + 14:
+            return None
+        room = struct.unpack_from("<H", data, p)[0]
+        p += 2
+    x, y, z = struct.unpack_from("<fff", data, p)
+    p += 12
+    yaw = data[p]
+    contact = data[p + 1]
+    p += 2
+    nvel = (1 if vel_flags & 0x02 else 0) + (1 if vel_flags & 0x04 else 0)
+    p += 4 * nvel
+    return {
+        "vel_flags": vel_flags,
+        "tick": tick,
+        "landblock": landblock,
+        "pos_flags": pos_flags,
+        "room": room,
+        "x": float(x),
+        "y": float(y),
+        "z": float(z),
+        "yaw": yaw,
+        "contact": contact,
+        "trailer": bytes(data[p:]),
+    }
+
+
 def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, object]:
-    """Scan a zone stream to extract exact ending sub-channel sequence counters and player spawn pose."""
+    """Scan a zone stream to extract exact ending sub-channel sequence counters and player spawn pose.
+
+    Also returns the zone's physics-reply template (position flags, room, contact byte, trailers)
+    and every (room, x, y, z) the real server reported along the captured walkthrough, which the
+    server uses to know which dungeon room the player is in and how high the floor is.
+    """
     stream = _load_stream(resolve_zone_stream_path(zone_slug, data_dir=data_dir))
     max_0440 = 0
     max_0240 = 0
@@ -688,6 +756,13 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
     cell_id = 0x578C65DF
     x, y, z = 48.0, 121.0, 208.5
     yaw = 0xEA
+    pos_flags = 0
+    room: Optional[int] = None
+    contact: Optional[int] = None
+    ground_trailer: Optional[bytes] = None
+    move_trailer: Optional[bytes] = None
+    path_samples: list[tuple[Optional[int], float, float, float]] = []
+    have_pose = False
     for entry in stream:
         for hh, dh in entry.get("pieces", []):
             h = bytes.fromhex(hh)
@@ -699,17 +774,30 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
             elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
                 eiid = h[6:14]
                 eseq = struct.unpack_from("<H", h, 4)[0]
-                if eseq > entity_max.get(eiid, 0):
+                # `-1` default: an entity whose only update is #0 must still be recorded (next = 1).
+                if eseq > entity_max.get(eiid, -1):
                     entity_max[eiid] = eseq
             elif len(h) >= 6 and h[:3] == b"\x03\x40\x05":
                 max_0340_05 = max(max_0340_05, struct.unpack_from("<H", h, 3)[0])
-                if h[5] == 0x75 and len(d) >= 24:
-                    cell_id = struct.unpack_from("<I", d, 6)[0]
-                    x, y, z = struct.unpack_from("<fff", d, 11)
-                    yaw = d[23]
+                if h[5] == 0x75:
+                    ph = parse_physics_75(d)
+                    if ph is not None and all(abs(float(ph[k])) < 1e5 for k in ("x", "y", "z")):
+                        path_samples.append((ph["room"], ph["x"], ph["y"], ph["z"]))  # type: ignore[arg-type]
+                        if not have_pose:
+                            have_pose = True
+                            cell_id = int(ph["landblock"])  # type: ignore[arg-type]
+                            x, y, z = float(ph["x"]), float(ph["y"]), float(ph["z"])  # type: ignore[arg-type]
+                            yaw = int(ph["yaw"])  # type: ignore[arg-type]
+                            pos_flags = int(ph["pos_flags"])  # type: ignore[arg-type]
+                            room = ph["room"]  # type: ignore[assignment]
+                            contact = int(ph["contact"])  # type: ignore[arg-type]
+                        if ph["vel_flags"] == 0 and ground_trailer is None:
+                            ground_trailer = ph["trailer"]  # type: ignore[assignment]
+                        elif ph["vel_flags"] and move_trailer is None:
+                            move_trailer = ph["trailer"]  # type: ignore[assignment]
             elif len(h) >= 6 and h[:3] == b"\x03\x40\x02" and h[5] == 0x53 and len(d) >= 27:
                 # Fallback player spawn pose from `03 40 02 ... 53`
-                if max_0340_05 == 0:
+                if not have_pose:
                     cell_id = struct.unpack_from("<I", d, 11)[0]
                     x, y, z = struct.unpack_from("<fff", d, 16)
     return {
@@ -722,6 +810,12 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
         "y": float(y),
         "z": float(z),
         "yaw": int(yaw),
+        "pos_flags": pos_flags,
+        "room": room,
+        "contact": contact,
+        "ground_trailer": ground_trailer,
+        "move_trailer": move_trailer,
+        "path_samples": path_samples,
     }
 
 
@@ -1080,8 +1174,10 @@ def parse_say_chat_message(sub_body: bytes) -> Optional[str]:
 
 
 _ZONE_SHORT_ALIASES: dict[str, str] = {
-    "grotto": "the_grotto",
-    "grotto_dungeon": "the_grotto",
+    "grotto": GROTTO_DUNGEON_SLUG,
+    "grotto_dungeon": GROTTO_DUNGEON_SLUG,
+    "the_grotto_dungeon": GROTTO_DUNGEON_SLUG,
+    "start": "the_grotto",
     "shore": "shipwreck_shore",
     "beach": "shipwreck_shore",
     "korthos": "korthos_village",

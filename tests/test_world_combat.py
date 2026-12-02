@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from ddo_offline.ddo_login_flow import (
@@ -93,7 +94,8 @@ class TestWorldCombatAndPortals(unittest.TestCase):
         self.assertLess(st.monsters[mob_iid].hp, st.monsters[mob_iid].max_hp)
 
         # Keep attacking until monster dies -> verifies Death_LifeState + XP + Gold award!
-        for _ in range(15):
+        # (A Sorcerer meleeing with STR 8 deals 1d6-1 now, so allow plenty of swings.)
+        for _ in range(60):
             if not st.monsters[mob_iid].alive:
                 break
             pkts = st.handle_attack(s, player_iid, mob_iid, rng=rng)
@@ -513,3 +515,163 @@ class TestWorldCombatAndPortals(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEquipResends(unittest.TestCase):
+    def test_reequip_same_weapon_without_timestamp(self) -> None:
+        import struct as _st
+        from unittest import mock
+
+        from ddo_offline.turbine_protocol import TurbineSession
+        from ddo_offline.world_combat import LiveZoneCombatState
+
+        iid = bytes.fromhex("1122334455667788")
+
+        def act(did: int) -> bytes:
+            return b"\x00" * 4 + b"\x5a\x75" + _st.pack("<I", did) + b"\x5f\xc1" + iid + b"\x00" * 20
+
+        st = LiveZoneCombatState(zone_slug="the_grotto", player_name="X")
+        sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
+        clock = [1000.0]
+        with mock.patch("ddo_offline.world_combat.time.time", lambda: clock[0]):
+            out = []
+            for did, dt in ((0x70002530, 0.0), (0x70002530, 0.3), (0x70002544, 1.0), (0x70002530, 1.5)):
+                clock[0] += dt
+                out.append(len(st.handle_equip_actions(sess, bytes(8), act(did))))
+        self.assertGreater(out[0], 0)   # equip
+        self.assertEqual(out[1], 0)     # ring-buffer resend ignored
+        self.assertGreater(out[2], 0)   # unequip
+        self.assertGreater(out[3], 0)   # equipping the same weapon again works
+
+
+class TestCombatChannelSequences(unittest.TestCase):
+    def test_monster_updates_use_their_own_channel_starting_at_zero(self) -> None:
+        import random as _random
+        import struct as _st
+
+        from ddo_offline.turbine_protocol import TurbineSession
+        from ddo_offline.world_combat import LiveZoneCombatState
+
+        st = LiveZoneCombatState(zone_slug="the_grotto", player_name="X", player_ac=1)
+        mob_iid = bytes.fromhex("aabbccdd00112233")
+        st.spawn_names[mob_iid] = (0x70001234, "Sahuagin Warrior")
+        sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
+        sess.seq_server = 2
+        chat0, sub0 = st.sub_seq_0240, st.sub_seq_0440
+        st.handle_attack(sess, bytes(8), mob_iid, rng=_random.Random(3))
+        # `04 00 <seq> <iid>` updates for a never-before-updated entity start at #0 and stay contiguous
+        self.assertGreaterEqual(st.entity_seqs[mob_iid], 1)
+        # Chat messages advance the `02 40` chat channel, not the player's `04 40` property channel
+        self.assertGreater(st.sub_seq_0240, chat0)
+        self.assertLessEqual(st.sub_seq_0440 - sub0, 2)
+
+    def test_entity_with_only_update_zero_continues_at_one(self) -> None:
+        from ddo_offline.ddo_world_flow import inspect_zone_stream_state
+
+        info = inspect_zone_stream_state("the_grotto")
+        nxt = info["entity_next"]
+        self.assertTrue(any(v == 1 for v in nxt.values()))
+
+
+class TestMonsterBehaviour(unittest.TestCase):
+    def _setup(self):
+        from ddo_offline.turbine_protocol import TurbineSession
+        from ddo_offline.world_combat import LiveZoneCombatState
+
+        st = LiveZoneCombatState(zone_slug="the_grotto", player_name="X", player_ac=10)
+        sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
+        sess.seq_server = 2
+        mob_iid = bytes.fromhex("aabbccdd00112299")
+        st.spawn_names[mob_iid] = (0x70001234, "Kobold")
+        st.spawn_pos[mob_iid] = (st.pos_x, st.pos_y, st.pos_z)
+        return st, sess, mob_iid
+
+    def test_engaged_monster_attacks_on_its_own_timer(self) -> None:
+        import random as _random
+
+        from ddo_offline.world_combat import MONSTER_FIRST_SWING_SEC, MONSTER_SWING_SEC
+
+        st, sess, mob_iid = self._setup()
+        with unittest.mock.patch("ddo_offline.world_combat.time.time", return_value=1000.0):
+            st.handle_attack(sess, bytes(8), mob_iid, rng=_random.Random(1))
+        mob = st.monsters[mob_iid]
+        if not mob.alive:
+            self.skipTest("one-shot kill with this seed")
+        self.assertTrue(mob.engaged)
+        r = _random.Random(5)
+        self.assertEqual(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC - 0.1, rng=r), [])
+        self.assertTrue(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC + 0.01, rng=r))
+        self.assertEqual(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC + 0.5, rng=r), [])
+        self.assertTrue(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC + MONSTER_SWING_SEC + 0.02, rng=r))
+
+    def test_monster_leashes_and_heals_when_ignored_or_left_behind(self) -> None:
+        import random as _random
+
+        from ddo_offline.world_combat import MONSTER_LEASH_DIST, MONSTER_LEASH_SEC
+
+        st, sess, mob_iid = self._setup()
+        with unittest.mock.patch("ddo_offline.world_combat.time.time", return_value=1000.0):
+            st.handle_attack(sess, bytes(8), mob_iid, rng=_random.Random(1))
+        mob = st.monsters[mob_iid]
+        if not mob.alive:
+            self.skipTest("one-shot kill with this seed")
+        mob.hp = 1
+        st.tick(sess, now=1000.0 + MONSTER_LEASH_SEC + 1, rng=_random.Random(2))
+        self.assertFalse(mob.engaged)
+        self.assertEqual(mob.hp, mob.max_hp)
+
+        # Running away also makes it give up
+        with unittest.mock.patch("ddo_offline.world_combat.time.time", return_value=2000.0):
+            st.handle_attack(sess, bytes(8), mob_iid, rng=_random.Random(1))
+        st.pos_x += MONSTER_LEASH_DIST + 5
+        st.tick(sess, now=2000.5, rng=_random.Random(2))
+        self.assertFalse(mob.engaged)
+
+    def test_level_up_uses_real_xp_table(self) -> None:
+        from ddo_offline.character_service import HEROIC_XP_TABLE
+
+        st, sess, mob_iid = self._setup()
+        st.xp = HEROIC_XP_TABLE[1] - 1
+        mob = st._get_or_create_monster(mob_iid)
+        mob.xp_reward = 1
+        hp_before = st.max_hp
+        st._finish_monster_kill(mob)
+        self.assertEqual(st.level, 2)
+        self.assertGreater(st.max_hp, hp_before)
+
+
+class TestSavedProgress(unittest.TestCase):
+    def test_progress_survives_zone_change_and_is_never_lowered(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from ddo_offline.character_service import HEROIC_XP_TABLE
+        from ddo_offline.ddo_login_flow import (
+            load_roster_progress,
+            save_roster_character,
+            update_roster_progress,
+        )
+        from ddo_offline.wire_properties import CreatedCharacterSpec
+        from ddo_offline.world_combat import LiveZoneCombatState
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "ddo_offline.db"
+            db.touch()
+            iid = bytes.fromhex("e114080000002a02")
+            save_roster_character("SUB", iid, CreatedCharacterSpec(name="Hero"), b"\x00", db_path=db)
+
+            # Earn level 3 in one zone
+            xp = HEROIC_XP_TABLE[2] + 50
+            update_roster_progress(iid, 3, xp, 77, db_path=db)
+
+            # Enter a new zone: fresh combat state is restored from the save
+            st = LiveZoneCombatState(zone_slug="the_grotto", player_name="Hero", class_name="Fighter", max_hp=40, hp=40)
+            st.apply_saved_progress(**load_roster_progress(iid, db_path=db))
+            self.assertEqual((st.level, st.xp, st.gold), (3, xp, 77))
+            self.assertGreater(st.max_hp, 40)
+            self.assertEqual(st.hp, st.max_hp)
+
+            # A stale level-1 state can no longer wipe the save
+            update_roster_progress(iid, 1, 0, 77, db_path=db)
+            prog = load_roster_progress(iid, db_path=db)
+            self.assertEqual((prog["level"], prog["xp"]), (3, xp))

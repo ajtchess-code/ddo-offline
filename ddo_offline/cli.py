@@ -77,6 +77,9 @@ def _cmd_serve(args: argparse.Namespace, cfg: OfflineConfig) -> int:
     from .zone_importer import seed_zone_catalog_if_empty
 
     seed_zone_catalog_if_empty(db_path=cfg.resolve_path(cfg.database_path))
+    from .wire_properties import PropertySchemaCache
+
+    PropertySchemaCache.configure(cfg.find_ddo_install())
     udp = LocalUDPServer(cfg, quiet=args.quiet, verbose=getattr(args, "verbose", False))
     trailer = _resolve_synack_trailer(args.synack_trailer)
     huffman = None
@@ -222,7 +225,10 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         from .updater import perform_update
 
         print("[Updater] Checking GitHub for updates...")
-        upd = perform_update(channel=args.channel, progress=lambda m: print(f"[Updater] {m}"))
+        try:
+            upd = perform_update(channel=args.channel, progress=lambda m: print(f"[Updater] {m}"))
+        except Exception as exc:  # never let a failed update stop the player from launching
+            upd = {"ok": False, "updated": False, "error": f"{type(exc).__name__}: {exc}"}
         if upd.get("updated"):
             print("[Updater] Update installed! Restarting launcher with latest code...")
             relaunch_cmd = [sys.executable, "-m", "ddo_offline", "play", "--no-update", "--start-zone", args.start_zone]
@@ -230,6 +236,8 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
                 relaunch_cmd.append("--x86")
             if args.quiet:
                 relaunch_cmd.append("--quiet")
+            if getattr(args, "capture", False):
+                relaunch_cmd.append("--capture")
             return subprocess.call(relaunch_cmd)
         elif upd.get("message"):
             print(f"[Updater] {upd['message']}")
@@ -240,13 +248,14 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
 
     seed_zone_catalog_if_empty(db_path=cfg.resolve_path(cfg.database_path))
 
-    # Start local servers in background unless another instance is already healthy on this port
+    # Start local servers in background unless another DDO Offline instance is already healthy on this port
     health_url = f"http://{cfg.bind_host}:{cfg.gls_http_port}/health"
     server_already_up = False
     try:
         with urllib.request.urlopen(health_url, timeout=1.0) as resp:
             if resp.status == 200:
-                server_already_up = True
+                health = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+                server_already_up = isinstance(health, dict) and "world_udp" in health
     except Exception:
         pass
 
@@ -257,7 +266,14 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         huffman = None
         if install_dir is not None and (install_dir / "client_general.dat").exists():
             huffman = TurbineHuffmanDecoder.from_client_general_dat(install_dir / "client_general.dat")
-        udp = LocalUDPServer(cfg, quiet=args.quiet, verbose=False)
+        # Load the full DDO property schema now (from the DB, or once from client_gamelogic.dat) instead of
+        # on the game thread the first time the player clicks Create.
+        from .wire_properties import PropertySchemaCache
+
+        PropertySchemaCache.configure(install_dir)
+        n_props = len(PropertySchemaCache.get(cfg.resolve_path(cfg.database_path)))
+        print(f"[Server] Property schema ready ({n_props:,} properties)")
+        udp = LocalUDPServer(cfg, quiet=args.quiet, verbose=False, capture=getattr(args, "capture", False))
         store_url = f"http://{cfg.bind_host}:{cfg.gls_http_port}/store/"
         handshake = TurbineHandshakeHandler(
             server_id=0x00F1,
@@ -284,8 +300,22 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             ddo_install_dir=install_dir,
         )
         gls = LocalGLSServer(cfg, quiet=args.quiet, web_router=web_router)
-        gls.start(background=True)
-        udp.start(background=True)
+        try:
+            gls.start(background=True)
+            udp.start(background=True)
+        except OSError as exc:
+            print(
+                f"Error: could not open the local server ports ({exc}). Another program (or another "
+                f"DDO Offline window) is using them. Close it and try again.",
+                file=sys.stderr,
+            )
+            udp.stop()
+            gls.stop()
+            try:
+                input("Press Enter to close...")
+            except EOFError:
+                pass
+            return 1
         print(f"[Server] Local server running on http://{cfg.bind_host}:{gls.port}/ui (Start Zone: {args.start_zone})")
     else:
         print(f"[Server] Reusing already-running DDO Offline server at {health_url}")
@@ -656,8 +686,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--start-zone", default="the_grotto", help="Starting zone slug (default: the_grotto)")
     p_play.add_argument("--x86", action="store_true", help="Prefer 32-bit dndclient.exe")
     p_play.add_argument("--quiet", action="store_true", help="Suppress server event logs")
+    p_play.add_argument("--capture", action="store_true", help="Log every packet to captures/ (for bug reports)")
 
     # update
+    p_capt = sub.add_parser("capture", help="Record a play session, decode it, scrub personal data and upload it for review")
+    p_capt.add_argument("--offline", action="store_true", help="Record a session on the DDO Offline server")
+    p_capt.add_argument("--live", action="store_true", help="Record the official live game (Windows pktmon; needs admin)")
+    p_capt.add_argument("--decode", default=None, help="Decode (and upload) an existing .pcapng / .jsonl capture")
+    p_capt.add_argument("--upload", default=None, help="Upload an already-decoded session folder")
+    p_capt.add_argument("--label", default="", help="Short name for the session")
+    p_capt.add_argument("--description", default="", help="What you're testing / what went wrong")
+    p_capt.add_argument("--start-zone", default="the_grotto", help="Start zone for --offline (default: the_grotto)")
+    p_capt.add_argument("--no-upload", action="store_true", help="Only decode and save locally")
+    p_capt.add_argument("--repo", default="ddo-captures", help="Private repo name to upload to (default: ddo-captures)")
+    p_capt.add_argument("--pause", action="store_true", help=argparse.SUPPRESS)
+
     p_upd = sub.add_parser("update", help="Check for and install updates from GitHub")
     p_upd.add_argument("--check", action="store_true", help="Only check for updates without installing")
     p_upd.add_argument("--force", action="store_true", help="Force re-install even if already up to date or in a git repo")
@@ -871,6 +914,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_launch(args, cfg)
     if args.command == "play":
         return _cmd_play(args, cfg)
+    if args.command == "capture":
+        from .capture_tool import main as capture_main
+
+        return capture_main(args, cfg)
     if args.command == "update":
         return _cmd_update(args, cfg)
     if args.command == "dat":

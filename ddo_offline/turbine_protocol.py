@@ -405,6 +405,17 @@ class TurbineSession:
         self.isaac_server = IsaacGenerator(self.checksum_seed_server)
         self.isaac_client = IsaacGenerator(self.checksum_seed_client)
 
+    # Packets kept for client resend requests. The client only re-requests recent sequence numbers,
+    # so keep the newest SENT_CACHE_MAX (the cache used to grow for the whole session).
+    SENT_CACHE_MAX = 4096
+
+    def cache_sent(self, seq: int, raw: bytes) -> None:
+        cache = self.sent_packets
+        cache.pop(seq, None)
+        cache[seq] = raw
+        while len(cache) > self.SENT_CACHE_MAX:
+            del cache[next(iter(cache))]
+
     def next_server_xor(self, seq: int) -> int:
         return self.isaac_server.xor_for_sequence(seq)
 
@@ -451,7 +462,7 @@ class TurbineSession:
         )
         raw = hdr.pack_raw20(payload, data_checksum_override=data_chk, xor_value=xor_val)
         if store:
-            self.sent_packets[seq] = raw
+            self.cache_sent(seq, raw)
         self.packets_tx += 1
         return raw
 
@@ -819,6 +830,13 @@ class TurbineHandshakeHandler:
                 stale_ack = session.combat_state.build_pending_physics_ack_if_stale(session, now)
                 if stale_ack is not None:
                     out.append((session.channel, session.endpoint, stale_ack))
+                # Monster AI: engaged monsters attack on their own timer / give up when left behind.
+                try:
+                    for mpkt in session.combat_state.tick(session, now):
+                        out.append((session.channel, session.endpoint, mpkt))
+                except Exception as exc:  # never let combat AI stall the server tick
+                    if not self.quiet:
+                        print(f"  [ZONE:COMBAT] Monster tick error: {exc!r}")
             if (
                 session.channel == "zone"
                 and session.pending_npc_script
@@ -949,7 +967,7 @@ class TurbineHandshakeHandler:
                         variants = session.sent_variants.get(missing_seq)
                         if variants and retry_idx < len(variants):
                             vname, vpkt = variants[retry_idx]
-                            session.sent_packets[missing_seq] = vpkt
+                            session.cache_sent(missing_seq, vpkt)
                             if not self.quiet:
                                 print(f"  [SESSION:{rec.channel.upper()}] Trying seq={missing_seq} variant #{retry_idx+1}: {vname}")
                             replies.append(vpkt)
@@ -1244,14 +1262,7 @@ class TurbineHandshakeHandler:
                                     replies.extend(cs.build_rest_packets(session))
                                 elif eff == "xp":
                                     cs.xp += max(100, val)
-                                    while cs.xp >= cs.level * 1000 and cs.level < 20:
-                                        cs.level += 1
-                                        cs.max_hp += 10
-                                        cs.hp = cs.max_hp
-                                        if cs.max_sp > 0:
-                                            cs.max_sp += 35
-                                            cs.sp = cs.max_sp
-                                        cs.attack_bonus += 1
+                                    cs.check_level_ups()
                                     if session.zone_transfer is not None:
                                         update_roster_progress(
                                             session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
@@ -1359,6 +1370,8 @@ class TurbineHandshakeHandler:
                         if (shdr.action[3] & 0x04) and len(spayload) > cursor:
                             from .ddo_login_flow import update_roster_progress
                             from .ddo_world_flow import (
+                                GROTTO_DUNGEON_SLUG,
+                                catalog_zone_slug,
                                 JEETS_GRANT_AMMO_IID,
                                 JEETS_GRANT_WEAPON_IID,
                                 JEETS_SHIMIS_IID,
@@ -1381,6 +1394,9 @@ class TurbineHandshakeHandler:
                                 prev_t = session.zone_transfer
                                 if prev_t is None:
                                     return
+                                if dest_slug == "the_grotto":
+                                    # Portals/triggers into "the_grotto" mean the dungeon, not the start beach.
+                                    dest_slug = GROTTO_DUNGEON_SLUG
                                 new_token = secrets.token_bytes(8)
                                 new_transfer = PendingZoneTransfer(
                                     handoff_token=new_token,
@@ -1459,7 +1475,7 @@ class TurbineHandshakeHandler:
                             # 2b-portal) Interactive Stormreach/Korthos Gate, Tavern Door & Dungeon Portal Lookup!
                             portal_triggered = False
                             if used_iid and session.zone_transfer is not None and used_iid != JEETS_SHIMIS_IID:
-                                dest_slug = lookup_zone_portal(session.zone_transfer.zone_slug, used_iid.hex())
+                                dest_slug = lookup_zone_portal(catalog_zone_slug(session.zone_transfer.zone_slug), used_iid.hex())
                                 if dest_slug:
                                     portal_triggered = True
                                     _trigger_zone_handoff(dest_slug, f"Portal {used_iid.hex()}")
@@ -1539,12 +1555,13 @@ class TurbineHandshakeHandler:
                             if (
                                 not portal_triggered
                                 and not jeets_triggered
-                                and not equip_triggered
                                 and combat_st is not None
                                 and session.zone_transfer is not None
                                 and b"\x5a\x75\xb7\x56\x00\x70" in sub_body
                             ):
-                                atk_target = used_iid or session.active_target_iid
+                                # An equip action in the same packet owns the first `64 8d` target, so use
+                                # the selected target for the attack instead of dropping the attack.
+                                atk_target = (session.active_target_iid if equip_triggered else used_iid) or session.active_target_iid
                                 if atk_target and atk_target != JEETS_SHIMIS_IID:
                                     atk_pkts = combat_st.handle_attack(
                                         session,
@@ -1635,7 +1652,7 @@ class TurbineHandshakeHandler:
 
                             # 2e) Dungeon Entrance Confirm (`00 10 00 ad 86`) -> Live Zone Handoff into The Grotto!
                             if b"\x00\x10\x00\xad\x86" in sub_body and session.zone_transfer is not None:
-                                _trigger_zone_handoff("the_grotto", "Enter Dungeon (0x86AD)")
+                                _trigger_zone_handoff(GROTTO_DUNGEON_SLUG, "Enter Dungeon (0x86AD)")
 
                             # 2f) Local `/say` chat commands (`!tp`, `!rest`, `!heal`, `!stats`, `!zones`)!
                             say_text = parse_say_chat_message(sub_body)
@@ -1892,6 +1909,17 @@ class TurbineHandshakeHandler:
                                 player_name=session.zone_transfer.char_name,
                                 class_did=getattr(session.zone_transfer, "class_did", 0x70000004),
                             )
+                            from .ddo_login_flow import load_roster_progress
+
+                            saved_prog = load_roster_progress(session.zone_transfer.char_iid)
+                            if saved_prog is not None:
+                                session.combat_state.apply_saved_progress(**saved_prog)
+                                if not self.quiet:
+                                    print(
+                                        f"  [ZONE:PROGRESS] Restored {session.zone_transfer.char_name!r}: "
+                                        f"Level {session.combat_state.level}, XP {session.combat_state.xp}, "
+                                        f"{session.combat_state.gold} gp"
+                                    )
                             session.stats_synced = False
                             z_pkts, z_done = build_zone_stage_packets(
                                 session, transfer=session.zone_transfer, stage=0

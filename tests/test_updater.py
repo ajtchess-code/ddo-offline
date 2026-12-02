@@ -110,3 +110,48 @@ class TestUpdaterAndSeed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestUpdateRollback(unittest.TestCase):
+    def test_failed_copy_restores_previous_version(self) -> None:
+        from unittest import mock
+
+        import ddo_offline.updater as upd
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ddo_offline").mkdir()
+            (root / "ddo_offline" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+            (root / "ddo_offline" / "a.py").write_text("OLD_A\n", encoding="utf-8")
+            (root / "ddo_offline" / "z.py").write_text("OLD_Z\n", encoding="utf-8")
+
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                pre = "owner-repo-sha/"
+                zf.writestr(pre + "ddo_offline/__init__.py", '__version__ = "0.2.0"\n')
+                zf.writestr(pre + "ddo_offline/a.py", "NEW_A\n")
+                zf.writestr(pre + "ddo_offline/new_file.py", "NEW\n")
+                zf.writestr(pre + "ddo_offline/z.py", "NEW_Z\n")
+
+            real_copy = upd.shutil.copy2
+
+            def flaky_copy(src, dst, *a, **kw):
+                if Path(dst).name == "z.py" and "backup_" not in str(dst):
+                    raise PermissionError("file is locked")
+                return real_copy(src, dst, *a, **kw)
+
+            with mock.patch.object(upd.shutil, "copy2", side_effect=flaky_copy):
+                res = apply_zip_update(buf.getvalue(), app_root=root, remote_commit="sha")
+
+            self.assertFalse(res["ok"])
+            self.assertIn("previous version restored", res["error"])
+            self.assertEqual((root / "ddo_offline" / "a.py").read_text(encoding="utf-8"), "OLD_A\n")
+            self.assertEqual((root / "ddo_offline" / "z.py").read_text(encoding="utf-8"), "OLD_Z\n")
+            self.assertIn("0.1.0", (root / "ddo_offline" / "__init__.py").read_text(encoding="utf-8"))
+            self.assertFalse((root / "ddo_offline" / "new_file.py").exists())
+            self.assertFalse((root / ".update_staging").exists())
+
+    def test_corrupt_archive_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            res = apply_zip_update(b"not a zip", app_root=Path(td))
+            self.assertFalse(res["ok"])

@@ -1,0 +1,84 @@
+"""Dungeon physics replies, room tracking, and the Grotto dungeon vs. starting-beach zones."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import struct
+import unittest
+
+from ddo_offline.ddo_world_flow import (
+    DEFAULT_DATA_DIR,
+    GROTTO_DUNGEON_SLUG,
+    catalog_zone_slug,
+    inspect_zone_stream_state,
+    parse_physics_75,
+    resolve_zone_stream_path,
+)
+from ddo_offline.world_combat import LiveZoneCombatState, build_physics_ack_75_sub_object
+
+
+def _real_replies(zone_file: str) -> list[tuple[bytes, bytes]]:
+    out = []
+    for entry in json.load(gzip.open(DEFAULT_DATA_DIR / "zones" / zone_file, "rt")):
+        for hh, dh in entry.get("pieces", []):
+            h = bytes.fromhex(hh)
+            if h[:3] == b"\x03\x40\x05" and h[5] == 0x75:
+                out.append((h, bytes.fromhex(dh)))
+    return out
+
+
+class TestZonePhysics(unittest.TestCase):
+    def test_grotto_dungeon_is_separate_from_the_start_beach(self) -> None:
+        self.assertEqual(resolve_zone_stream_path("the_grotto").name, "grotto_zone_spawn.json.gz")
+        self.assertEqual(resolve_zone_stream_path(GROTTO_DUNGEON_SLUG).as_posix().split("/")[-2:], ["zones", "the_grotto.json.gz"])
+        self.assertEqual(catalog_zone_slug(GROTTO_DUNGEON_SLUG), "the_grotto")
+        self.assertEqual(catalog_zone_slug("the_grotto"), "shipwreck_shore")
+
+    def test_dungeon_spawn_pose_and_rooms_are_decoded(self) -> None:
+        info = inspect_zone_stream_state(GROTTO_DUNGEON_SLUG)
+        self.assertEqual(info["pos_flags"] & 0x08, 0x08)
+        self.assertIsNotNone(info["room"])
+        # Real Grotto coordinates (the old parser produced ~-4e12 / 2e19 here and dropped you into the void)
+        self.assertLess(abs(info["x"]), 500)
+        self.assertLess(abs(info["z"] + 199), 10)
+        self.assertGreater(len({r for r, *_ in info["path_samples"]}), 2)
+
+    def test_replies_match_the_real_server_byte_for_byte(self) -> None:
+        for zone_file, slug in (("the_grotto.json.gz", GROTTO_DUNGEON_SLUG), ("korthos_village.json.gz", "korthos_village")):
+            info = inspect_zone_stream_state(slug)
+            checked = 0
+            for h, d in _real_replies(zone_file):
+                ph = parse_physics_75(d)
+                vx = vy = 0.0
+                p = 11 + (2 if ph["pos_flags"] & 0x08 else 0) + 14
+                if ph["vel_flags"] & 0x02:
+                    vx = struct.unpack_from("<f", d, p)[0]
+                    p += 4
+                if ph["vel_flags"] & 0x04:
+                    vy = struct.unpack_from("<f", d, p)[0]
+                built = build_physics_ack_75_sub_object(
+                    seq_0340_05=struct.unpack_from("<H", h, 3)[0], client_tick=ph["tick"], cell_id=ph["landblock"],
+                    x=ph["x"], y=ph["y"], z=ph["z"], yaw_byte=ph["yaw"], vx=vx, vy=vy,
+                    pos_flags=ph["pos_flags"], room=ph["room"], contact=ph["contact"],
+                    ground_trailer=info["ground_trailer"], move_trailer=info["move_trailer"],
+                )
+                if ph["trailer"] in (info["ground_trailer"], info["move_trailer"]):
+                    self.assertEqual(built, h + d, f"{zone_file}: reply differs from the real server")
+                    checked += 1
+            self.assertGreater(checked, 5, zone_file)
+
+    def test_room_follows_the_player_through_the_dungeon(self) -> None:
+        st = LiveZoneCombatState.create_for_zone(GROTTO_DUNGEON_SLUG, "Hero")
+        rooms_seen = set()
+        for rm, x, y, z in st.path_samples:
+            st.pos_x, st.pos_y, st.pos_z = x + 0.4, y - 0.3, z
+            st._update_room_and_floor()
+            if rm is not None:
+                self.assertEqual(st.room, rm)
+                rooms_seen.add(st.room)
+        self.assertGreater(len(rooms_seen), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

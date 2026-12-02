@@ -187,6 +187,23 @@ PacketHandler = Callable[
 TickHandler = Callable[[], Optional[list[tuple[str, tuple[str, int], bytes]]]]
 
 
+def _make_udp_socket() -> socket.socket:
+    """UDP socket that refuses to share its port with another process.
+
+    `SO_REUSEADDR` was set before; for UDP that lets a second DDO Offline server bind the same
+    ports without an error (on Windows it can even take them over), so packets went to whichever
+    instance the OS picked. Now a second instance fails fast with "address in use".
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    if excl is not None:  # Windows
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, excl, 1)
+        except OSError:
+            pass
+    return sock
+
+
 class LocalUDPServer:
     """Dual-channel (World + Chat) local UDP server and packet capture engine."""
 
@@ -196,14 +213,23 @@ class LocalUDPServer:
         capture_dir: Optional[Path] = None,
         quiet: bool = False,
         verbose: bool = False,
+        capture: bool = True,
+        max_capture_bytes: int = 256 * 1024 * 1024,
     ) -> None:
         self.config = config
+        # Packet capture is a developer tool. `play` turns it off unless `--capture` is given; when on,
+        # each log stops growing at `max_capture_bytes` so a long session can't fill the disk.
+        self.capture_enabled = capture
+        self.max_capture_bytes = max_capture_bytes
+        self._capture_bytes = 0
+        self._capture_capped = False
         self.quiet = quiet
         # Per-packet console hexdumps are only printed with --verbose: at hundreds of packets/sec,
         # printing to a Windows console was enough on its own to make the server lag.
         self.verbose = verbose and not quiet
         self.capture_dir = Path(capture_dir) if capture_dir else config.resolve_path(config.capture_dir)
-        self.capture_dir.mkdir(parents=True, exist_ok=True)
+        if self.capture_enabled:
+            self.capture_dir.mkdir(parents=True, exist_ok=True)
 
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.capture_file = self.capture_dir / f"ddo_udp_{ts}.jsonl"
@@ -252,6 +278,16 @@ class LocalUDPServer:
         self._tick_handlers.append(handler)
 
     def _write_capture(self, line: str) -> None:
+        if not self.capture_enabled or self._capture_capped:
+            return
+        self._capture_bytes += len(line) + 1
+        if self._capture_bytes > self.max_capture_bytes:
+            self._capture_capped = True
+            print(
+                f"[UDP] Capture log reached {self.max_capture_bytes // (1024 * 1024)} MB; "
+                f"further packets are not logged ({self.capture_file})."
+            )
+            return
         if self._capture_fh is None:
             self._capture_fh = open(self.capture_file, "a", encoding="utf-8", buffering=1 << 16)
         self._capture_fh.write(line + "\n")
@@ -281,7 +317,8 @@ class LocalUDPServer:
     def _record_packet(self, rec: TurbinePacketRecord, raw: bytes) -> None:
         with self._lock:
             self.packets.append(rec)
-            self._write_capture(rec.to_json())
+            if self.capture_enabled and not self._capture_capped:
+                self._write_capture(rec.to_json())
 
         if self.verbose:
             header_info = (
@@ -375,17 +412,14 @@ class LocalUDPServer:
     def start(self, background: bool = True) -> None:
         self._stop_event.clear()
 
-        self._world_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._world_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._world_sock = _make_udp_socket()
         self._world_sock.bind((self.config.bind_host, self.config.world_udp_port))
 
         zone_bind_port = 0 if (self.config.world_udp_port == 0 and self.config.zone_udp_port == 9001) else self.config.zone_udp_port
-        self._zone_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._zone_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._zone_sock = _make_udp_socket()
         self._zone_sock.bind((self.config.bind_host, zone_bind_port))
 
-        self._chat_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._chat_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._chat_sock = _make_udp_socket()
         self._chat_sock.bind((self.config.bind_host, self.config.chat_udp_port))
 
         if background:

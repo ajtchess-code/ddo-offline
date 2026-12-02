@@ -176,7 +176,7 @@ class LocalGLSServer:
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 if content_type.startswith("image/"):
                     self.send_header("Cache-Control", "public, max-age=86400")
                 else:
@@ -185,11 +185,36 @@ class LocalGLSServer:
                 self.wfile.write(data)
 
             def do_OPTIONS(self) -> None:
+                # No CORS: other websites must not be able to call the local API from the browser.
                 self.send_response(HTTPStatus.NO_CONTENT)
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
                 self.end_headers()
+
+            def _is_local_browser_request(self) -> bool:
+                """Reject cross-site browser requests and DNS-rebinding to `/api/*`.
+
+                Non-browser callers (the DDO client, launcher, curl) send no `Origin`; a browser page
+                served by this server sends its own origin. Anything else is another website.
+                """
+                port = parent.port
+                local_hosts = {"127.0.0.1", "localhost", "[::1]", str(parent.config.bind_host)}
+                host_hdr = (self.headers.get("Host") or "").strip().lower()
+                if host_hdr:
+                    hname = host_hdr.rsplit(":", 1)[0] if not host_hdr.endswith("]") else host_hdr
+                    if hname not in local_hosts:
+                        return False
+                origin = (self.headers.get("Origin") or "").strip().lower()
+                if not origin:
+                    return True
+                return origin in {f"http://{h}:{port}" for h in local_hosts} | (
+                    {f"http://{h}" for h in local_hosts} if port == 80 else set()
+                )
+
+            def _reject_cross_site(self) -> None:
+                self._send(
+                    HTTPStatus.FORBIDDEN,
+                    "application/json",
+                    json.dumps({"error": "Cross-site request blocked"}),
+                )
 
             def do_GET(self) -> None:
                 path = self.path.split("?", 1)[0].lower()
@@ -217,6 +242,9 @@ class LocalGLSServer:
                         build_launcher_config_xml(parent.config),
                     )
                 elif parent.web_router is not None:
+                    if path.startswith("/api/") and not self._is_local_browser_request():
+                        self._reject_cross_site()
+                        return
                     res = parent.web_router.handle_get(self.path)
                     if res is not None:
                         code, ctype, payload = res
@@ -235,10 +263,20 @@ class LocalGLSServer:
                     )
 
             def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = -1
+                if length < 0 or length > 16 * 1024 * 1024:
+                    self._send(HTTPStatus.BAD_REQUEST, "text/plain; charset=utf-8", "Bad Content-Length")
+                    return
                 body = self.rfile.read(length) if length > 0 else b""
                 soap_action = (self.headers.get("SOAPAction") or "").strip('"').lower()
                 path = self.path.split("?", 1)[0].lower()
+
+                if path.startswith("/api/") and not self._is_local_browser_request():
+                    self._reject_cross_site()
+                    return
 
                 if parent.web_router is not None and (path.startswith("/api/") or path.startswith("/store")):
                     res = parent.web_router.handle_post(self.path, body)

@@ -156,7 +156,13 @@ class TestTurbineProtocol(unittest.TestCase):
         c_17_rec = inspect_turbine_datagram(c_17_raw, channel="world", remote_addr=("127.0.0.1", 10547))
         p3_replies = handler.handle_packet(c_17_rec, c_17_raw, None, ("127.0.0.1", 10547))
         self.assertEqual(session.login_stage, 3)
-        assert isinstance(p3_replies, list) and len(p3_replies) >= 13  # 1 ConfirmSeq + 12 Phase 3 packets (+ saved roster)
+        # One packet per `81 07` WorldConfig fragment (the last one also carries 37 + 36), plus an optional
+        # batched ConfirmSeq. The Store-URL patch shortens the blob, so the count is computed, not hard-coded.
+        from ddo_offline.ddo_login_flow import DEFAULT_DATA_DIR, patch_world_config_store_url
+
+        cfg_blob = patch_world_config_store_url((DEFAULT_DATA_DIR / "world_config_8107.bin").read_bytes())
+        n_frags = -(-len(cfg_blob) // 436)
+        assert isinstance(p3_replies, list) and len(p3_replies) in (n_frags, n_frags + 1)
 
         # Verify diagnostic clean-room probe profiles also pack cleanly
         from ddo_offline.turbine_protocol import TurbineSession, build_turbine_login_sequence

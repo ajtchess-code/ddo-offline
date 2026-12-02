@@ -96,7 +96,7 @@ Type these in local **Say** chat while in-game:
 | `!rest` / `!heal` | Instantly restore 100% Hit Points and Spell Points |
 | `!stats` | Print your live level, HP/SP, XP, gold, and kill count |
 | `!zones` | List available zones you can teleport to |
-| `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis |
+| `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis (start with `play --capture`) |
 | `Ctrl+S` | Open the local **Offline DDO Store** (0 DP, live delivery) |
 
 ---
@@ -142,6 +142,22 @@ DDO Offline is actively developed in the open. Contributions, packet analyses, a
 
 ---
 
+## Recording captures for bug reports
+
+Found something broken (a jump, a dialogue, falling through the floor)? Record it and share it:
+
+1. Start **Record DDO Capture** (Start Menu, the launcher's **▼** menu, or `installer\Capture-DDO-Offline.cmd`).
+2. Choose **1** to record a session on DDO Offline, or **2** to record the official game for comparison
+   (uses Windows' built-in `pktmon`; Windows asks for admin rights).
+3. Give it a short name and say what you're testing, then play. Type a note and press **Enter** at any
+   moment (e.g. `about to jump`) to timestamp it.
+4. When the game closes, the tool decodes every packet with your own game files, removes your account
+   name and login tickets, and uploads the result to a **private** `ddo-captures` repo on your GitHub
+   (it creates the repo the first time and asks once for a token). Share the printed link with whoever
+   is helping, person or AI.
+
+From a terminal: `python -m ddo_offline capture --offline|--live|--decode FILE|--upload FOLDER`.
+
 ## For developers
 
 ```powershell
@@ -176,7 +192,7 @@ DDO Offline intentionally uses **pure Python 3 standard library + SQLite** with 
 | `data/zones/` | Lightweight compressed zone load streams + `zone_catalog.json.gz` seed (auto-loaded on first run) |
 | `data/ddo_offline.db` | Local SQLite database containing your saved characters (`offline_roster`), store history, and seeded zones (never committed to Git or overwritten by updates) |
 | `config.json` | Your local DDO folder path, server name, ports, and `community_url` / `support_url` links |
-| `captures/` | Local UDP packet capture logs (`ddo_udp_*.jsonl`) created while playing (gitignored) |
+| `captures/` | Local UDP packet capture logs (`ddo_udp_*.jsonl`), written by `serve` or `play --capture`, capped at 256 MB per session (gitignored) |
 | `runtime/` | Optional portable Python 3.12 runtime downloaded by the installer if system Python isn't present |
 
 </details>

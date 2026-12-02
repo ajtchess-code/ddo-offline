@@ -1,0 +1,324 @@
+"""Turn raw DDO packet captures into readable, shareable, privacy-scrubbed records.
+
+Input: a Wireshark/pktmon `.pcap`/`.pcapng` of the live game, or a `captures/ddo_udp_*.jsonl` log
+from the offline server. Output: one JSON record per datagram with the packet *decompressed*
+(using the Huffman codebooks in the player's own `client_general.dat`), split into the same
+`[header_hex, data_hex]` sub-object pieces used by `data/zones/*.json.gz`, plus annotations:
+
+- `physics`: decoded server physics replies (position, dungeon room, velocity flags)
+- `move`: decoded client movement frames (tick, per-tick input slots incl. unknown action slots)
+- `texts`: readable UTF-16 / ASCII strings (chat, names)
+- `marker`: notes typed during recording (or `!mark` in game)
+
+Nothing here needs the DDO install once decoded, so the records can be reviewed by anyone.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Optional
+
+from .ddo_world_flow import parse_physics_75, split_world_packet
+from .huffman import DDO_WORLD_C2S_GUID, DDO_WORLD_S2C_GUID, TurbineHuffmanDecoder
+from .pcap_analyzer import iter_pcap_udp
+from .turbine_protocol import TurbineHeader
+
+CHAT_PORTS = range(2900, 2911)
+GAME_PORTS = range(9000, 9101)
+
+
+def is_turbine_port(port: int) -> bool:
+    return port in CHAT_PORTS or port in GAME_PORTS
+
+
+# --------------------------------------------------------------------------- privacy
+
+
+@dataclass
+class Scrubber:
+    """Replaces personal strings (account, subscription, login tickets, Windows user name) with
+    same-length `X` runs in every byte payload, in both ASCII and UTF-16LE form, so packet
+    lengths and checksums of everything else stay intact."""
+
+    secrets: set[str] = field(default_factory=set)
+
+    def add(self, *values: Optional[str]) -> None:
+        for v in values:
+            v = (v or "").strip()
+            if len(v) >= 3:
+                self.secrets.add(v)
+
+    def learn_from_connect_request(self, payload: bytes) -> None:
+        """Pick up the subscription name and GLS ticket from a plaintext ConnectRequest."""
+        from .udp_server import parse_connect_request_payload
+
+        info = parse_connect_request_payload(payload[22:]) if len(payload) > 22 else None
+        if info is not None:
+            self.add(info.subscription, info.gls_ticket)
+
+    def scrub(self, data: bytes) -> bytes:
+        for s in sorted(self.secrets, key=len, reverse=True):
+            u8 = s.encode("utf-8", "ignore")
+            u16 = s.encode("utf-16-le", "ignore")
+            if u8 and u8 in data:
+                data = data.replace(u8, b"X" * len(u8))
+            if u16 and u16 in data:
+                data = data.replace(u16, b"X\x00" * (len(u16) // 2))
+        return data
+
+    def scrub_text(self, text: str) -> str:
+        for s in sorted(self.secrets, key=len, reverse=True):
+            text = text.replace(s, "X" * len(s))
+        return text
+
+
+# --------------------------------------------------------------------------- annotations
+
+_U16_RE = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
+_ASCII_RE = re.compile(rb"[\x20-\x7e]{6,}")
+
+
+def readable_strings(data: bytes, limit: int = 8) -> list[str]:
+    out: list[str] = []
+    for m in _U16_RE.finditer(data):
+        out.append(m.group().decode("utf-16-le", "ignore"))
+        if len(out) >= limit:
+            return out
+    for m in _ASCII_RE.finditer(data):
+        s = m.group().decode("ascii", "ignore")
+        if not all(c in "0123456789abcdefABCDEF" for c in s):
+            out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def decode_move_frame(d27: bytes) -> Optional[dict[str, Any]]:
+    """Client `03 40 02 <seq> 27 <len>` movement frame body (see world_combat.handle_movement_packet).
+
+    Slots are a 4-tick ring buffer (oldest -> newest). `act` and `extra` are bytes whose meaning
+    isn't decoded yet (jump / crouch / action state are expected there), kept for analysis.
+    """
+    if len(d27) < 46:
+        return None
+    return {
+        "tick": struct.unpack_from("<I", d27, 18)[0],
+        "move": d27[22:26].hex(),
+        "act": d27[26:30].hex(),
+        "yaw": d27[30:34].hex(),
+        "yaw2": d27[34:38].hex(),
+        "pitch": d27[38:42].hex(),
+        "extra": d27[42:].hex(),
+    }
+
+
+def annotate(pieces: list[tuple[bytes, bytes]], direction: str) -> dict[str, Any]:
+    notes: dict[str, Any] = {}
+    texts: list[str] = []
+    for h, d in pieces:
+        if direction == "S->C" and h[:3] == b"\x03\x40\x05" and len(h) >= 6 and h[5] == 0x75:
+            ph = parse_physics_75(d)
+            if ph is not None:
+                ph = dict(ph)
+                ph["trailer"] = bytes(ph["trailer"]).hex()  # type: ignore[arg-type]
+                notes.setdefault("physics", []).append(ph)
+        if direction == "C->S" and h[:3] == b"\x03\x40\x02" and len(h) >= 6 and h[5] == 0x27:
+            mv = decode_move_frame(d)
+            if mv is not None:
+                notes.setdefault("move", []).append(mv)
+        texts.extend(readable_strings(d, limit=4))
+    if texts:
+        notes["texts"] = texts[:8]
+    return notes
+
+
+# --------------------------------------------------------------------------- decoding
+
+
+@dataclass
+class _Flow:
+    server_port: int
+    channel: str
+    packets: int = 0
+
+
+@dataclass
+class DecodeStats:
+    datagrams: int = 0
+    decoded: int = 0
+    undecoded: int = 0
+    by_framing: dict[str, int] = field(default_factory=dict)
+    zones: dict[int, int] = field(default_factory=dict)  # server port -> packets
+    markers: list[dict[str, Any]] = field(default_factory=list)
+
+
+def load_codebooks(ddo_install_dir: Optional[Path]) -> tuple[Optional[TurbineHuffmanDecoder], Optional[TurbineHuffmanDecoder]]:
+    if not ddo_install_dir:
+        return None, None
+    gen = Path(ddo_install_dir) / "client_general.dat"
+    if not gen.exists():
+        return None, None
+    return (
+        TurbineHuffmanDecoder.from_client_general_dat(gen, guid=DDO_WORLD_C2S_GUID),
+        TurbineHuffmanDecoder.from_client_general_dat(gen, guid=DDO_WORLD_S2C_GUID),
+    )
+
+
+def _unframe(raw: bytes, dec: Optional[TurbineHuffmanDecoder]) -> tuple[Optional[bytes], str]:
+    """Return a raw20 packet (20-byte header + body) and how it was framed on the wire."""
+    if len(raw) >= 20:
+        rh = TurbineHeader.unpack_raw20(raw[:20])
+        if rh is not None and rh.data_length == len(raw) - 20:
+            return raw, "raw20"
+    un = TurbineHeader.unpack_session_uncompressed(raw)
+    if un is not None:
+        return raw[0:2] + raw[3:], "sid+00"
+    if dec is not None:
+        de = dec.decompress(raw)
+        if de and len(de) >= 20:
+            dh = TurbineHeader.unpack_raw20(de[:20])
+            if dh is not None and dh.data_length == len(de) - 20:
+                return de, "huffman"
+    return None, "undecoded"
+
+
+def iter_capture(path: Path) -> Iterator[tuple[int, float, str, int, str, int, bytes, Optional[str]]]:
+    """(index, time, src_ip, src_port, dst_ip, dst_port, payload, marker) from pcap(ng) or jsonl."""
+    if path.suffix.lower() == ".jsonl":
+        t0: Optional[float] = None
+        for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            ts = row.get("timestamp") or ""
+            try:
+                from datetime import datetime
+
+                tval = datetime.fromisoformat(ts).timestamp()
+            except Exception:
+                tval = idx * 0.01
+            t0 = tval if t0 is None else t0
+            if row.get("marker"):
+                yield idx, tval - t0, "", 0, "", 0, b"", str(row["marker"])
+                continue
+            raw = bytes.fromhex(row.get("raw_hex") or "")
+            ch = row.get("channel", "world")
+            srv = {"world": 9000, "zone": 9001, "chat": 2900}.get(ch, 9000)
+            rport = int(row.get("remote_port") or 50000)
+            if row.get("direction") == "S->C":
+                yield idx, tval - t0, "server", srv, "client", rport, raw, None
+            else:
+                yield idx, tval - t0, "client", rport, "server", srv, raw, None
+        return
+    t0 = None
+    for dg in iter_pcap_udp(path):
+        if not (is_turbine_port(dg.src_port) or is_turbine_port(dg.dst_port)):
+            continue
+        t0 = dg.timestamp if t0 is None else t0
+        yield dg.index, dg.timestamp - t0, dg.src_ip, dg.src_port, dg.dst_ip, dg.dst_port, dg.payload, None
+
+
+def decode_capture(
+    path: Path,
+    c2s: Optional[TurbineHuffmanDecoder],
+    s2c: Optional[TurbineHuffmanDecoder],
+    scrubber: Optional[Scrubber] = None,
+    extra_markers: Iterable[tuple[float, str]] = (),
+) -> tuple[list[dict[str, Any]], DecodeStats]:
+    """Decode every datagram in `path` into a readable record (see module docstring)."""
+    scrubber = scrubber or Scrubber()
+    stats = DecodeStats()
+    records: list[dict[str, Any]] = []
+    rows = list(iter_capture(Path(path)))
+    # Learn secrets first so even the earliest packets are scrubbed.
+    for _i, _t, _sip, sport, _dip, dport, payload, _m in rows:
+        # Plaintext ConnectRequest: 22-byte header with flags 0x0001 at offset 6 (see udp_server.py)
+        if len(payload) > 22 and payload[6:8] == b"\x00\x01":
+            scrubber.learn_from_connect_request(payload)
+
+    for t, text in extra_markers:
+        stats.markers.append({"t": round(float(t), 3), "marker": scrubber.scrub_text(text)})
+    for idx, t, sip, sport, dip, dport, payload, marker in rows:
+        if marker is not None:
+            stats.markers.append({"t": round(t, 3), "marker": scrubber.scrub_text(marker)})
+            continue
+        stats.datagrams += 1
+        server_is_src = is_turbine_port(sport) and not is_turbine_port(dport) or sip == "server"
+        direction = "S->C" if server_is_src else "C->S"
+        srv_port = sport if server_is_src else dport
+        channel = "chat" if srv_port in CHAT_PORTS else ("world" if srv_port == 9000 else "zone")
+        stats.zones[srv_port] = stats.zones.get(srv_port, 0) + 1
+        rec: dict[str, Any] = {"i": idx, "t": round(t, 3), "dir": direction, "port": srv_port, "ch": channel}
+
+        if channel == "chat":
+            framed, framing = _unframe(payload, None)
+        else:
+            framed, framing = _unframe(payload, c2s if direction == "C->S" else s2c)
+        stats.by_framing[framing] = stats.by_framing.get(framing, 0) + 1
+        rec["framing"] = framing
+        if framed is None:
+            stats.undecoded += 1
+            # Session setup (SYN/SYNACK/ACK) and chat are plaintext; keep them scrubbed.
+            rec["raw"] = scrubber.scrub(payload).hex()
+            records.append(rec)
+            continue
+        stats.decoded += 1
+        framed = scrubber.scrub(framed)
+        hdr = TurbineHeader.unpack_raw20(framed[:20])
+        body = framed[20:]
+        assert hdr is not None
+        rec.update({"act": hdr.action.hex(), "seq": hdr.sequence_number, "ack": hdr.ack_nr, "hex": framed.hex()})
+        try:
+            pieces, _chk = split_world_packet(hdr.action, body)
+        except Exception:
+            pieces = []
+        if pieces:
+            rec["pieces"] = [[h.hex(), d.hex()] for h, d in pieces]
+            rec.update(annotate(pieces, direction))
+        records.append(rec)
+    records.sort(key=lambda r: r["t"])
+    return records, stats
+
+
+def write_records(records: list[dict[str, Any]], out_dir: Path, max_part_bytes: int = 24 * 1024 * 1024) -> list[Path]:
+    """Write records as gzip'd JSON Lines, split into parts of at most ~`max_part_bytes` (compressed),
+    so each part fits GitHub's per-file upload limit."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    parts: list[Path] = []
+    raw_fh = None
+    gz = None
+
+    def _open_next() -> None:
+        nonlocal raw_fh, gz
+        path = out_dir / f"packets.part{len(parts) + 1:02d}.jsonl.gz"
+        parts.append(path)
+        raw_fh = open(path, "wb")
+        gz = gzip.GzipFile(fileobj=raw_fh, mode="wb")
+
+    def _close() -> None:
+        if gz is not None:
+            gz.close()
+        if raw_fh is not None:
+            raw_fh.close()
+
+    _open_next()
+    # The compressor buffers internally, so flush every so often to see the real on-disk size.
+    flush_every = max(64 * 1024, min(4 * 1024 * 1024, max_part_bytes))
+    since_flush = 0
+    for rec in records:
+        line = (json.dumps(rec, separators=(",", ":")) + "\n").encode("utf-8")
+        gz.write(line)  # type: ignore[union-attr]
+        since_flush += len(line)
+        if since_flush >= flush_every:
+            gz.flush()  # type: ignore[union-attr]
+            since_flush = 0
+            if raw_fh.tell() > max_part_bytes:  # type: ignore[union-attr]
+                _close()
+                _open_next()
+    _close()
+    return parts
