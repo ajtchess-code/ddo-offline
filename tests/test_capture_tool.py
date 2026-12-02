@@ -144,3 +144,24 @@ class TestGitHubUpload(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWifiCaptures(unittest.TestCase):
+    def test_pktmon_wifi_frames_labelled_ethernet_are_read(self) -> None:
+        """pktmon on a Wi-Fi adapter writes raw 802.11 frames with an Ethernet link type."""
+        from ddo_offline.pcap_analyzer import iter_pcap_udp
+
+        payload = b"\x00\x00\x00\x00" + b"DDO!" * 4
+        udp = struct.pack(">HHHH", 9036, 54000, 8 + len(payload), 0) + payload
+        ip = bytearray(struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 1, 0, 64, 17, 0,
+                                   bytes([104, 29, 153, 76]), bytes([192, 168, 12, 111])))
+        wifi_qos = bytes.fromhex("88027800d0577e5ebc6cbcaf6e292d82bcaf6e292d7f90b80000") + bytes.fromhex("aaaa030000000800")
+        frame = wifi_qos + bytes(ip) + udp
+        pcap = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)  # classic pcap, linktype 1 (Ethernet)
+        pcap += struct.pack("<IIII", 1, 0, len(frame), len(frame)) + frame
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "live.pcap"
+            f.write_bytes(pcap)
+            got = list(iter_pcap_udp(f))
+        self.assertEqual(len(got), 1)
+        self.assertEqual((got[0].src_port, got[0].dst_port, got[0].payload), (9036, 54000, payload))

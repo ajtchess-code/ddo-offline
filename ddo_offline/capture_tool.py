@@ -402,6 +402,13 @@ def process_and_upload(
     scrub.add(cfg.account_name, cfg.subscription_name, os.environ.get("USERNAME"), os.environ.get("USER"))
     records, stats = decode_capture(source, c2s, s2c, scrub, extra_markers=(notes.notes if notes else []))
     print(f"  {stats.datagrams:,} packets, {stats.decoded:,} decoded; {len(stats.markers)} notes/markers")
+    if stats.datagrams == 0:
+        print(
+            "\nNo DDO packets were found in this capture, so nothing was saved or uploaded.\n"
+            "If the game was running while recording, please report this (the file format may not be supported):\n"
+            f"  {source}"
+        )
+        return None
 
     stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
     session_dir = cfg.resolve_path(cfg.capture_dir) / "sessions" / f"{stamp}_{_slug(label)}"

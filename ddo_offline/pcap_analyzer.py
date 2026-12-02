@@ -57,10 +57,39 @@ def _format_ipv4(raw4: bytes) -> str:
     return f"{raw4[0]}.{raw4[1]}.{raw4[2]}.{raw4[3]}"
 
 
+_LLC_SNAP_IPV4 = b"\xaa\xaa\x03\x00\x00\x00\x08\x00"
+
+
+def _wifi_ip_offset(frame: bytes) -> Optional[int]:
+    """Offset of the IPv4 header in an 802.11 data frame (LLC/SNAP encapsulated), else None.
+
+    Header is 24 bytes, +6 with four addresses (ToDS+FromDS), +2 for QoS data, +4 with HT control.
+    """
+    if len(frame) < 32:
+        return None
+    fc0, fc1 = frame[0], frame[1]
+    if (fc0 & 0x0C) != 0x08:  # not a data frame
+        return None
+    hdr = 24
+    if (fc1 & 0x03) == 0x03:
+        hdr += 6
+    if fc0 & 0x80:
+        hdr += 2
+        if fc1 & 0x80:
+            hdr += 4
+    if frame[hdr : hdr + 8] == _LLC_SNAP_IPV4:
+        return hdr + 8
+    return None
+
+
 def _extract_udp_from_frame(frame: bytes, linktype: int) -> Optional[tuple[str, int, str, int, bytes]]:
     """Extract `(src_ip, src_port, dst_ip, dst_port, udp_payload)` from a link-layer frame."""
     off = 0
-    if linktype == 1:  # Ethernet (DLT_EN10MB)
+    if linktype == 105:  # IEEE 802.11
+        off = _wifi_ip_offset(frame)
+        if off is None:
+            return None
+    elif linktype == 1:  # Ethernet (DLT_EN10MB)
         if len(frame) < 14:
             return None
         eth_type = struct.unpack_from(">H", frame, 12)[0]
@@ -69,7 +98,11 @@ def _extract_udp_from_frame(frame: bytes, linktype: int) -> Optional[tuple[str, 
             eth_type = struct.unpack_from(">H", frame, off + 2)[0]
             off += 4
         if eth_type != 0x0800:
-            return None
+            # Windows pktmon on a Wi-Fi adapter writes raw 802.11 frames but labels them Ethernet.
+            wifi_off = _wifi_ip_offset(frame)
+            if wifi_off is None:
+                return None
+            off = wifi_off
     elif linktype in (0, 108):  # BSD/Npcap Loopback (4-byte AF family)
         if len(frame) < 4:
             return None
