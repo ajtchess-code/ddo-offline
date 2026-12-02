@@ -234,6 +234,8 @@ function Invoke-DdoInstall {
             chat_udp_port       = 2900
             database_path       = "data/ddo_offline.db"
             capture_dir         = "captures"
+            community_url       = "https://github.com/$Repo"
+            support_url         = "https://github.com/$Repo/issues"
         }
     }
     ($cfg | ConvertTo-Json -Depth 4) | Set-Content -Path $cfgPath -Encoding UTF8

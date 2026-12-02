@@ -36,6 +36,8 @@ class OfflineConfig:
     chat_udp_port: int = 2900
     database_path: str = "data/ddo_offline.db"
     capture_dir: str = "captures"
+    community_url: str = "https://github.com/ajtchess-code/ddo-offline"
+    support_url: str = "https://github.com/ajtchess-code/ddo-offline/issues"
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "OfflineConfig":

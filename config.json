@@ -10,5 +10,7 @@
   "world_udp_port": 9000,
   "chat_udp_port": 2900,
   "database_path": "data/ddo_offline.db",
-  "capture_dir": "captures"
+  "capture_dir": "captures",
+  "community_url": "https://github.com/ajtchess-code/ddo-offline",
+  "support_url": "https://github.com/ajtchess-code/ddo-offline/issues"
 }
