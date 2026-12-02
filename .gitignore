@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# Local captures & third-party reference repos (never publish private pcaps or external repos)
+captures/
+refs/
+
+# Player saves, local databases, runtime & install metadata (preserved across updates)
+data/ddo_offline.db
+data/ddo_offline.db-journal
+data/ddo_offline.db-wal
+data/ddo_offline.db-shm
+data/install_meta.json
+runtime/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,1887 @@
+"""Turbine Engine v2 UDP framing, verified ISAAC checksums, handshake, and login sequence.
+
+Verified bit-for-bit against live DDO (dndclient64.exe) captures:
+- 3-way session setup: SYN (00 01 00 00) -> SYNACK (00 04 00 00, NULL GUID) -> ACK (00 08 00 00)
+- Uncompressed raw20 post-ACK framing (<SessionID_2B> <DataLen_2B> <Action_4B> <Seq_4B> <Chk_4B> <Ack_4B> <Payload>)
+- Exact 0xBADD70DD header + big-endian data checksum
+- Exact Turbine ISAAC checksum XOR table (aa=bb=cc=seed, 0x9E3779B9, two-pass init, table[255 - ((seq-2)%256)])
+  verified on live DDO seq=2 (0xCC042EF4), seq=3 (0xDBD3FBCB), and LOTRO Fig11 seq=7 (0xE404AE12).
+"""
+
+from __future__ import annotations
+
+import secrets
+import struct
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+from .huffman import TurbineHuffmanDecoder
+
+TURBINE_HEADER_MAGIC = 0xBADD70DD
+TURBINE_HEADER_LEN_SHIFTED = 0x00140000  # 20 << 16
+TURBINE_HEADER_SIZE = 20
+
+# Minimum spacing between server ConfirmSequence packets per session (see handle_packet()).
+CONFIRM_INTERVAL = 0.05
+
+_SERVER_EPOCH_BASE = 45863341.0
+_SERVER_START_MONO = time.monotonic()
+
+
+def turbine_server_time() -> float:
+    """Return a monotonic Turbine server clock synchronized with DDO world-stream timestamps."""
+    return _SERVER_EPOCH_BASE + (time.monotonic() - _SERVER_START_MONO)
+
+# Turbine v2 PacketHeaderFlags (4 bytes big-endian)
+ACTION_SYN = b"\x00\x01\x00\x00"
+ACTION_SYNACK = b"\x00\x04\x00\x00"
+ACTION_ACK = b"\x00\x08\x00\x00"
+ACTION_CONFIRM_SEQ = b"\x00\x00\x40\x00"
+ACTION_TIME_SYNC = b"\x01\x00\x00\x00"
+ACTION_DATA = b"\x00\x00\x00\x06"  # EncryptedChecksum (0x02) | BlobFragments (0x04)
+
+# Static 16-byte trailer observed in LOTRO 2013 SYNACK packets
+LOTRO_SYNACK_TRAILER = bytes(
+    [
+        0xDA, 0x82, 0xCF, 0x61, 0x37, 0x12, 0x45, 0x85,
+        0x9C, 0x4E, 0x1C, 0x6D, 0x01, 0xF1, 0x62, 0xBB,
+    ]
+)
+# NULL 16-byte GUID (disables server->client dictionary compression — verified live on DDO!)
+NULL_SYNACK_TRAILER = b"\x00" * 16
+DEFAULT_SYNACK_TRAILER = NULL_SYNACK_TRAILER
+
+
+def turbine_data_checksum(data: bytes) -> int:
+    """Compute Turbine v2 big-endian data checksum."""
+    h = (len(data) << 16) & 0xFFFFFFFF
+    n = len(data)
+    i = 0
+    while i + 4 <= n:
+        h = (h + struct.unpack_from(">I", data, i)[0]) & 0xFFFFFFFF
+        i += 4
+    if i < n:
+        shift = 24
+        for b in data[i:]:
+            h = (h + (b << shift)) & 0xFFFFFFFF
+            shift -= 8
+    return h
+
+
+def turbine_header_checksum(
+    session_id: int,
+    data_length: int,
+    action: bytes,
+    sequence_number: int,
+    data_checksum: int,
+    ack_nr: int,
+    xor_value: int = 0,
+) -> int:
+    """Compute the final 32-bit header checksum placed in PayloadHeader."""
+    if len(action) != 4:
+        raise ValueError(f"Action must be exactly 4 bytes, got {len(action)}")
+    act_u32 = struct.unpack(">I", action)[0]
+    hdr_sum = (
+        TURBINE_HEADER_MAGIC
+        + (((session_id & 0xFFFF) << 16) + (data_length & 0xFFFF))
+        + TURBINE_HEADER_LEN_SHIFTED
+        + act_u32
+        + (sequence_number & 0xFFFFFFFF)
+        + (ack_nr & 0xFFFFFFFF)
+    ) & 0xFFFFFFFF
+    effective_data_chk = (data_checksum ^ xor_value) & 0xFFFFFFFF
+    return (effective_data_chk + hdr_sum) & 0xFFFFFFFF
+
+
+class IsaacGenerator:
+    """Turbine Engine 32-bit ISAAC CSPRNG (verified live against DDO seq=2 & seq=3)."""
+
+    def __init__(self, seed: int) -> None:
+        m = 0xFFFFFFFF
+        self.randrsl = [0] * 256
+        self.mm = [0] * 256
+        # Live-verified Turbine seeding: aa = bb = cc = seed, randrsl = zeros, 2-pass init!
+        self.aa = seed & m
+        self.bb = seed & m
+        self.cc = seed & m
+        self._table_block = 0
+        self._init()
+        self._blocks: list[list[int]] = [list(self.randrsl)]
+
+    @staticmethod
+    def _mix(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int):
+        m = 0xFFFFFFFF
+        a = (a ^ ((b << 11) & m)) & m; d = (d + a) & m; b = (b + c) & m
+        b = (b ^ (c >> 2)) & m;        e = (e + b) & m; c = (c + d) & m
+        c = (c ^ ((d << 8) & m)) & m;  f = (f + c) & m; d = (d + e) & m
+        d = (d ^ (e >> 16)) & m;       g = (g + d) & m; e = (e + f) & m
+        e = (e ^ ((f << 10) & m)) & m; h = (h + e) & m; f = (f + g) & m
+        f = (f ^ (g >> 4)) & m;        a = (a + f) & m; g = (g + h) & m
+        g = (g ^ ((h << 8) & m)) & m;  b = (b + g) & m; h = (h + a) & m
+        h = (h ^ (a >> 9)) & m;        c = (c + h) & m; a = (a + b) & m
+        return a, b, c, d, e, f, g, h
+
+    def _init(self) -> None:
+        a = b = c = d = e = f = g = h = 0x9E3779B9
+        for _ in range(4):
+            a, b, c, d, e, f, g, h = self._mix(a, b, c, d, e, f, g, h)
+        m = 0xFFFFFFFF
+        for i in range(0, 256, 8):
+            a = (a + self.randrsl[i]) & m
+            b = (b + self.randrsl[i + 1]) & m
+            c = (c + self.randrsl[i + 2]) & m
+            d = (d + self.randrsl[i + 3]) & m
+            e = (e + self.randrsl[i + 4]) & m
+            f = (f + self.randrsl[i + 5]) & m
+            g = (g + self.randrsl[i + 6]) & m
+            h = (h + self.randrsl[i + 7]) & m
+            a, b, c, d, e, f, g, h = self._mix(a, b, c, d, e, f, g, h)
+            self.mm[i : i + 8] = [a, b, c, d, e, f, g, h]
+        for i in range(0, 256, 8):
+            a = (a + self.mm[i]) & m
+            b = (b + self.mm[i + 1]) & m
+            c = (c + self.mm[i + 2]) & m
+            d = (d + self.mm[i + 3]) & m
+            e = (e + self.mm[i + 4]) & m
+            f = (f + self.mm[i + 5]) & m
+            g = (g + self.mm[i + 6]) & m
+            h = (h + self.mm[i + 7]) & m
+            a, b, c, d, e, f, g, h = self._mix(a, b, c, d, e, f, g, h)
+            self.mm[i : i + 8] = [a, b, c, d, e, f, g, h]
+        self.generate_table()
+
+    def generate_table(self) -> list[int]:
+        m = 0xFFFFFFFF
+        self.cc = (self.cc + 1) & m
+        self.bb = (self.bb + self.cc) & m
+        for i in range(256):
+            x = self.mm[i]
+            mod = i & 3
+            if mod == 0:
+                self.aa = (self.aa ^ ((self.aa << 13) & m)) & m
+            elif mod == 1:
+                self.aa = (self.aa ^ (self.aa >> 6)) & m
+            elif mod == 2:
+                self.aa = (self.aa ^ ((self.aa << 2) & m)) & m
+            else:
+                self.aa = (self.aa ^ (self.aa >> 16)) & m
+            self.aa = (self.mm[(i + 128) & 255] + self.aa) & m
+            y = (self.mm[(x >> 2) & 255] + self.aa + self.bb) & m
+            self.mm[i] = y
+            self.bb = (self.mm[(y >> 10) & 255] + x) & m
+            self.randrsl[i] = self.bb
+        return list(self.randrsl)
+
+    def xor_for_sequence(self, seq: int) -> int:
+        """Return the ISAAC XOR mask for a Turbine packet sequence number (>= 2).
+
+        Caches generated 256-word blocks so out-of-order UDP packets across 256-seq
+        boundaries always resolve their exact historical XOR mask.
+        """
+        offset = max(seq - 2, 0)
+        needed_block = offset // 256
+        while len(self._blocks) <= needed_block:
+            self._blocks.append(self.generate_table())
+            self._table_block += 1
+        return self._blocks[needed_block][255 - (offset % 256)]
+
+
+@dataclass
+class TurbineHeader:
+    """20-byte Turbine v2 UDP packet header."""
+
+    session_id: int
+    data_length: int
+    action: bytes
+    sequence_number: int
+    checksum: int
+    ack_nr: int
+
+    @classmethod
+    def unpack_raw20(cls, buf: bytes) -> Optional["TurbineHeader"]:
+        """Parse a 20-byte PayloadHeader starting at offset 0."""
+        if len(buf) < TURBINE_HEADER_SIZE:
+            return None
+        sess_id, data_len = struct.unpack_from(">HH", buf, 0)
+        action = buf[4:8]
+        seq, chk, ack = struct.unpack_from(">III", buf, 8)
+        return cls(
+            session_id=sess_id,
+            data_length=data_len,
+            action=action,
+            sequence_number=seq,
+            checksum=chk,
+            ack_nr=ack,
+        )
+
+    @classmethod
+    def unpack_unencrypted(cls, datagram: bytes) -> Optional["TurbineHeader"]:
+        """Parse a 22-byte session-setup header (0x0000 prefix + 20-byte header)."""
+        if len(datagram) < 22 or datagram[0] != 0 or datagram[1] != 0:
+            return None
+        return cls.unpack_raw20(datagram[2:22])
+
+    @classmethod
+    def unpack_session_uncompressed(cls, datagram: bytes) -> Optional[tuple["TurbineHeader", bytes]]:
+        """Parse an in-session uncompressed packet (<SessionID_2B> <0x00> <18B hdr> <payload>)."""
+        if len(datagram) < 21 or (datagram[0] == 0 and datagram[1] == 0):
+            return None
+        if datagram[2] != 0:
+            return None
+        reconstructed = datagram[0:2] + datagram[3:]
+        hdr = cls.unpack_raw20(reconstructed[:20])
+        if hdr is None:
+            return None
+        return hdr, reconstructed[20 : 20 + hdr.data_length]
+
+    def _pack_raw20(
+        self,
+        payload: bytes,
+        data_checksum_override: Optional[int] = None,
+        xor_value: int = 0,
+    ) -> bytes:
+        data_chk = (
+            data_checksum_override
+            if data_checksum_override is not None
+            else turbine_data_checksum(payload)
+        )
+        hdr_chk = turbine_header_checksum(
+            session_id=self.session_id,
+            data_length=len(payload),
+            action=self.action,
+            sequence_number=self.sequence_number,
+            data_checksum=data_chk,
+            ack_nr=self.ack_nr,
+            xor_value=xor_value,
+        )
+        return (
+            struct.pack(">HH", self.session_id, len(payload))
+            + self.action
+            + struct.pack(">III", self.sequence_number, hdr_chk, self.ack_nr)
+            + payload
+        )
+
+    def pack_unencrypted(self, payload: bytes, xor_value: int = 0) -> bytes:
+        """Serialize as a session-setup 0x0000-prefixed datagram."""
+        return b"\x00\x00" + self._pack_raw20(payload, xor_value=xor_value)
+
+    def pack_raw20(
+        self,
+        payload: bytes,
+        data_checksum_override: Optional[int] = None,
+        xor_value: int = 0,
+    ) -> bytes:
+        """Serialize as a raw 20-byte PayloadHeader + payload (uncompressed Turbine v2 mode)."""
+        return self._pack_raw20(
+            payload,
+            data_checksum_override=data_checksum_override,
+            xor_value=xor_value,
+        )
+
+
+def _encode_turbine_utf16(text: str) -> bytes:
+    """Encode a Turbine length-prefixed UTF-16LE string (1-byte char count + UTF-16LE)."""
+    encoded = text.encode("utf-16le")
+    return bytes([len(text)]) + encoded
+
+
+def build_data_object(
+    ident: bytes,
+    data: bytes,
+    channel_byte: int = 0x02,
+    len_bytes: Optional[int] = None,
+    blob_id: int = 0,
+) -> tuple[bytes, int]:
+    """Build a Turbine v2 DataObject (fragment header + payload) and checksum.
+
+    For 2-byte idents (`>= 0x80`, e.g. 81 49, 80 AA, 80 F5), uses 14-byte header
+    (10B prefix + 2B ident + 2B uint16 LE length) — verified accepted on seq 2, 3, 4, 6.
+    For 1-byte idents (`< 0x80`, e.g. 43, 54), `len_bytes` can select 1-byte (12B hdr)
+    or 2-byte length.
+    """
+    if len_bytes is None:
+        len_bytes = 1 if (len(ident) == 1 and len(data) < 256) else 2
+    if len_bytes == 1:
+        len_encoded = bytes([len(data) & 0xFF])
+    else:
+        len_encoded = struct.pack("<H", len(data))
+    obj_hdr = (
+        bytes([0x01, 0x02, channel_byte, 0x04])
+        + struct.pack("<I", blob_id)
+        + b"\x00\x06"
+        + ident
+        + len_encoded
+    )
+    chk = (turbine_data_checksum(obj_hdr) + turbine_data_checksum(data)) & 0xFFFFFFFF
+    return obj_hdr + data, chk
+
+
+def build_synack_payload(
+    startup_key: int,
+    assigned_session_id: int,
+    checksum_seed_server: int,
+    checksum_seed_client: int,
+    server_ticks: Optional[bytes] = None,
+    trailer: bytes = DEFAULT_SYNACK_TRAILER,
+) -> bytes:
+    """Build the Turbine v2 SYNACK payload body (28 bytes + optional 16-byte GUID trailer)."""
+    ts_bytes = server_ticks if server_ticks is not None else struct.pack(">d", turbine_server_time())
+    return (
+        ts_bytes
+        + struct.pack("<Q", startup_key)
+        + struct.pack(">HHII", 0x0000, assigned_session_id, checksum_seed_server, checksum_seed_client)
+        + trailer
+    )
+
+
+def parse_ack_payload(payload: bytes) -> Optional[tuple[int, bytes, int]]:
+    """Parse the 28-byte client Acknowledgment (00 08 00 00) payload."""
+    if len(payload) < 28:
+        return None
+    reversed_key = payload[0:8][::-1]
+    startup_key = struct.unpack("<Q", reversed_key)[0]
+    unknown_a = payload[8:24]
+    unknown_b = struct.unpack_from(">I", payload, 24)[0]
+    return startup_key, unknown_a, unknown_b
+
+
+@dataclass
+class TurbineSession:
+    """Active client session state for a single UDP channel (world or chat)."""
+
+    channel: str
+    endpoint: tuple[str, int]
+    session_id: int
+    server_id: int = 0x00F1
+    world_name: str = "Offline Eberron"
+    subscription: str = ""
+    client_version: str = ""
+    gls_ticket: str = ""
+    startup_key: int = 0x0909090907070707
+    acknr_server: int = 0xFFDCE58E
+    checksum_seed_server: int = 0x97196156
+    checksum_seed_client: int = 0x9AF7CFD2
+    seq_server: int = 0
+    seq_client: int = 0
+    setup_complete: bool = False
+    login_stage: int = 0
+    next_roster_msg_id: int = 2
+    next_char_id: int = 1
+    ack_count: int = 0
+    last_seen: float = field(default_factory=time.time)
+    last_confirmed_server_seq: int = 0
+    client_uptime_sec: float = 0.0
+    packets_rx: int = 0
+    packets_tx: int = 0
+    retransmit_counts: dict[int, int] = field(default_factory=dict)
+    sent_packets: dict[int, bytes] = field(default_factory=dict)
+    sent_variants: dict[int, list[tuple[str, bytes]]] = field(default_factory=dict)
+    c2s_frag_buffers: dict[int, dict[int, bytes]] = field(default_factory=dict)
+    c2s_frag_meta: dict[int, tuple[int, int]] = field(default_factory=dict)  # msg_id -> (total_frags, opcode)
+    processed_c2s_msg_ids: set[int] = field(default_factory=set)
+    entered_world: bool = False
+    sent_saved_roster: bool = False
+    zone_transfer: Optional[object] = None
+    zone_spawn_stage: int = 0
+    zone_spawn_done: bool = False
+    combat_state: Optional[object] = None
+    stats_synced: bool = False
+    jeets_dialogue_step: int = 0
+    jeets_last_talk_time: float = 0.0
+    pending_npc_script: list[dict] = field(default_factory=list)
+    next_npc_script_ts: float = 0.0
+    active_target_iid: bytes = b""
+    world_move_packets: int = 0
+    highest_client_seq: int = 0
+    last_confirm_ts: float = 0.0
+    confirm_pending: bool = False
+    jeets_weapon_choice: int = -1
+    last_talk_iid: bytes = b""
+    isaac_server: IsaacGenerator = field(init=False)
+    isaac_client: IsaacGenerator = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.isaac_server = IsaacGenerator(self.checksum_seed_server)
+        self.isaac_client = IsaacGenerator(self.checksum_seed_client)
+
+    def next_server_xor(self, seq: int) -> int:
+        return self.isaac_server.xor_for_sequence(seq)
+
+    def next_client_xor(self, seq: int) -> int:
+        return self.isaac_client.xor_for_sequence(seq)
+
+    def pack_multi_data(
+        self,
+        objects: list[tuple[bytes, int]],
+        seq_override: Optional[int] = None,
+        ack_override: Optional[int] = None,
+        store: bool = True,
+        include_server_time: bool = False,
+    ) -> bytes:
+        """Pack one or more (obj_bytes, obj_checksum) entries into a sequenced raw20 00000006 packet.
+
+        When `include_server_time=True`, sets action bit `0x01000000` (`01 00 00 06`, matching
+        LOTRO/Turbine live captures) and prepends an 8-byte big-endian IEEE-754 double timestamp.
+        """
+        if seq_override is None:
+            seq = self.seq_server
+            self.seq_server += 1
+        else:
+            seq = seq_override
+
+        prefix = b""
+        prefix_chk = 0
+        action = ACTION_DATA
+        if include_server_time:
+            prefix = struct.pack(">d", turbine_server_time())
+            prefix_chk = turbine_data_checksum(prefix)
+            action = bytes([0x01, 0x00, 0x00, 0x06])
+
+        payload = prefix + b"".join(o[0] for o in objects)
+        data_chk = (prefix_chk + sum(o[1] for o in objects)) & 0xFFFFFFFF
+        xor_val = self.next_server_xor(seq)
+        hdr = TurbineHeader(
+            session_id=self.server_id,
+            data_length=len(payload),
+            action=action,
+            sequence_number=seq,
+            checksum=0,
+            ack_nr=ack_override if ack_override is not None else self.acknr_server,
+        )
+        raw = hdr.pack_raw20(payload, data_checksum_override=data_chk, xor_value=xor_val)
+        if store:
+            self.sent_packets[seq] = raw
+        self.packets_tx += 1
+        return raw
+
+
+def parse_data_objects(payload: bytes) -> list[dict[str, object]]:
+    """Dissect Turbine v2 `00000006` DataObject fragments inside a decompressed payload."""
+    pos = 0
+    end = len(payload)
+    out: list[dict[str, object]] = []
+    while pos + 12 <= end:
+        if payload[pos] != 0x01 or payload[pos + 8 : pos + 10] != b"\x00\x06":
+            break
+        direction_byte = payload[pos + 1]
+        channel_byte = payload[pos + 2]
+        sub_type = payload[pos + 3]
+        entity_id = struct.unpack_from("<I", payload, pos + 4)[0]
+        b10 = payload[pos + 10]
+        if b10 & 0x80 or (pos + 14 <= end and payload[pos + 11] == 0x80):
+            if pos + 14 > end:
+                break
+            ident = payload[pos + 10 : pos + 12]
+            dlen = struct.unpack_from("<H", payload, pos + 12)[0]
+            hdr_len = 14
+        else:
+            ident = payload[pos + 10 : pos + 11]
+            dlen = payload[pos + 11]
+            hdr_len = 12
+        data_start = pos + hdr_len
+        data_end = min(end, data_start + dlen)
+        out.append(
+            {
+                "direction_byte": direction_byte,
+                "channel": channel_byte,
+                "sub_type": sub_type,
+                "entity_id": entity_id,
+                "ident_hex": ident.hex(),
+                "length": dlen,
+                "data_hex": payload[data_start:data_end].hex(),
+            }
+        )
+        pos = data_end
+    return out
+
+
+def build_turbine_login_sequence(
+    session: TurbineSession,
+    profile: str = "ddo",
+) -> list[bytes]:
+    """Build the initial post-ACK Turbine v2 login packet sequence.
+
+    Profiles (all clean-room, strictly local 127.0.0.1):
+      - `ddo`: Real DDO 2026 property IDs + `01 00 00 06` ServerTime double on seq=2.
+      - `probe-6d`: Surgical 1-packet test sending `0x6D` (`NoGLSTicketDirect` error)
+        to verify whether DDO 2026's UI dispatcher reacts to inner `00 06` opcodes.
+      - `probe-blobseq`: Real DDO 2026 property IDs with incrementing `blob_id` (1..N)
+        instead of 0 in the 10-byte DataObject fragment header.
+      - `lotro-raw`: Exact LOTRO 2013 property IDs + `01 00 00 06` ServerTime for A/B diff.
+    """
+    acct = session.subscription or "DDO_OFFLINE_SUB"
+    client_ip = session.endpoint[0] or "127.0.0.1"
+    world_name = session.world_name
+    packets: list[bytes] = []
+
+    if profile == "probe-6d":
+        err_obj = build_data_object(b"\x6D", bytes.fromhex("000200db8c"), len_bytes=1)
+        packets.append(session.pack_multi_data([err_obj], include_server_time=True))
+        return packets
+
+    use_blob_seq = profile == "probe-blobseq"
+    use_lotro_ids = profile == "lotro-raw"
+    next_blob = 0
+
+    def _obj(ident: bytes, data: bytes, channel_byte: int = 0x02, len_bytes: Optional[int] = None) -> tuple[bytes, int]:
+        nonlocal next_blob
+        bid = 0
+        if use_blob_seq:
+            next_blob += 1
+            bid = next_blob
+        return build_data_object(ident, data, channel_byte=channel_byte, len_bytes=len_bytes, blob_id=bid)
+
+    ip_pid = b"\x00\x08\x2D" if use_lotro_ids else b"\x00\x09\x19"
+    acct_pid = b"\x00\x03\xF7" if use_lotro_ids else b"\x00\x08\x02"
+    roles_pid = "0001d6" if use_lotro_ids else "0006f6"
+    bool_pid = b"\x00\x78\x66" if use_lotro_ids else b"\x00\x05\x51"
+    max_for_type = "00066b0100000006800201a602062f0002" if use_lotro_ids else "0007f90100000007fa0207f80207f70002"
+    num_chars_pid = b"\x00\x01\xD7" if use_lotro_ids else b"\x00\x07\x5C"
+
+    # seq=2: Account_IPAddr + auth status (with 01 00 00 06 ServerTime double matching live Fig. 10!)
+    client_ip_data = ip_pid + b"\x01" + _encode_turbine_utf16(client_ip) + b"\x01\x00\x00\x00\x00"
+    auth_ok_data = (
+        b"\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00"
+        + b"\x9E\x81\xE5\x0A"
+        + b"\xFE\x01\x00\x25\x01\x00\x00\x00\x00"
+    )
+    packets.append(
+        session.pack_multi_data(
+            [
+                _obj(b"\x81\x49", client_ip_data),
+                _obj(b"\x80\xAA", auth_ok_data),
+            ],
+            include_server_time=True,
+        )
+    )
+
+    # seq=3: Account metadata
+    acct_data = acct_pid + b"\x01" + _encode_turbine_utf16(acct) + b"\x01\x00\x00\x00\x00"
+    packets.append(
+        session.pack_multi_data(
+            [
+                _obj(
+                    b"\x81\x49",
+                    bytes.fromhex(
+                        roles_pid + "809a1000000000000000000000000000000000000002"
+                    ),
+                ),
+                _obj(b"\x81\x49", acct_data),
+                _obj(b"\x81\x49", bool_pid + b"\x00\x01"),
+                _obj(b"\x81\x49", bytes.fromhex(max_for_type)),
+            ]
+        )
+    )
+
+    # seq=4: Auth tokens
+    def _token_obj(tok4: bytes) -> tuple[bytes, int]:
+        d = (
+            b"\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00"
+            + tok4
+            + b"\xFE\x01\x00\x25\x01\x00\x00\x00\x00"
+        )
+        return _obj(b"\x80\xAA", d)
+
+    packets.append(
+        session.pack_multi_data(
+            [
+                _token_obj(b"\x01\x8D\xE5\x02"),
+                _token_obj(b"\x14\x2D\x99\x01"),
+            ]
+        )
+    )
+
+    # seq=5: ServerName (12-byte 43+1B len — verified accepted by dndclient64.exe!) + world ready flag
+    srv_data = b"\x00\x01" + _encode_turbine_utf16(world_name) + b"\x01\x00\x00\x00\x00"
+    obj_80dd = _obj(
+        b"\x80\xDD",
+        bytes.fromhex("00010000000100000000000000"),
+        channel_byte=0x03,
+    )
+    packets.append(session.pack_multi_data([_obj(b"\x43", srv_data, len_bytes=1), obj_80dd]))
+    session.acknr_server = (session.acknr_server + 0x00010000) & 0xFFFFFFFF
+
+    # seq=6: Session ready transition
+    packets.append(
+        session.pack_multi_data(
+            [
+                _obj(b"\x81\x49", num_chars_pid + b"\x10\x04"),
+                _obj(b"\x80\xF5", b"\x00", channel_byte=0x03),
+            ]
+        )
+    )
+
+    # seq=7: Auth token + EncAccountName (12-byte 54+1B len)
+    enc_acct = b"\x00\x94\xF9\xE5\x08" + _encode_turbine_utf16(acct) + (b"\x00" * 12)
+    tok7 = _token_obj(b"\x24\x82\x9F\x01")
+    packets.append(
+        session.pack_multi_data([tok7, _obj(b"\x54", enc_acct, len_bytes=1)])
+    )
+
+    # seq=8: Account PropertyCollection / Character Select bootstrap (6C 80 + 2B len = 14B header)
+    if use_lotro_ids:
+        chara_data = (
+            bytes.fromhex("00000000000b69ed0003f701")
+            + _encode_turbine_utf16(acct)
+            + b"\x01\x00\x00\x00\x00"
+            + b"\x08\x2D\x01"
+            + _encode_turbine_utf16(client_ip)
+            + b"\x01\x00\x00\x00\x00"
+            + bytes.fromhex(
+                "066b0400000006800201a602062f000206800201a606062f"
+                "100106800201a601062f100206800201a614062f0001"
+            )
+            + b"\x07\x47\x01"
+            + _encode_turbine_utf16(acct)
+            + b"\x01\x00\x00\x00\x00"
+            + bytes.fromhex(
+                "78857044190000002102598a0001d6809a10000000000000"
+                "0000000000000000000000000201d710047866000168fa01"
+            )
+        )
+    else:
+        chara_data = (
+            bytes.fromhex("00000000000b69ed00080201")
+            + _encode_turbine_utf16(acct)
+            + b"\x01\x00\x00\x00\x00"
+            + b"\x09\x19\x01"
+            + _encode_turbine_utf16(client_ip)
+            + b"\x01\x00\x00\x00\x00"
+            + bytes.fromhex(
+                "07f90400000007fa0207f80207f7000207fa0207f80607f7"
+                "100107fa0207f80107f7100207fa0207f81407f70001"
+            )
+            + b"\x06\xF3\x01"
+            + _encode_turbine_utf16(acct)
+            + b"\x01\x00\x00\x00\x00"
+            + bytes.fromhex(
+                "78857044190000002102598a0006f6809a10000000000000"
+                "00000000000000000000000002075c10040551000168fa01"
+            )
+        )
+    seq8_ack = session.acknr_server
+    packets.append(
+        session.pack_multi_data([_obj(b"\x6C\x80", chara_data, len_bytes=2)])
+    )
+    session.sent_variants[8] = [
+        ("14B 806C+len2", session.pack_multi_data([_obj(b"\x80\x6C", chara_data, len_bytes=2)], seq_override=8, ack_override=seq8_ack, store=False)),
+    ]
+
+    return packets
+
+
+class TurbineHandshakeHandler:
+    """Handles Turbine v2 UDP session setup (SYN -> SYNACK -> ACK) and post-ACK transport."""
+
+    def __init__(
+        self,
+        server_id: int = 0x00F1,
+        world_name: str = "Offline Eberron",
+        synack_trailer: bytes = DEFAULT_SYNACK_TRAILER,
+        send_login_sequence: bool = True,
+        login_profile: str = "ddo",
+        huffman_decoder: Optional[TurbineHuffmanDecoder] = None,
+        zone_bind_host: str = "127.0.0.1",
+        zone_udp_port: int = 9001,
+        start_zone: str = "the_grotto",
+        store_url: str = "http://127.0.0.1:8080/store/",
+        quiet: bool = False,
+        verbose: bool = False,
+    ) -> None:
+        self.server_id = server_id
+        # `verbose` prints every packet (slow on Windows consoles at hundreds of packets/sec);
+        # otherwise only meaningful events ([LOGIN], [ZONE:...], [HANDSHAKE], ...) are printed.
+        self.verbose = verbose and not quiet
+        # Set by the CLI to LocalUDPServer.write_marker so `!mark <note>` can annotate the capture.
+        self.marker_writer = None
+        self.world_name = world_name
+        self.synack_trailer = synack_trailer
+        self.send_login_sequence = send_login_sequence
+        self.login_profile = login_profile
+        self.huffman_decoder = huffman_decoder
+        self.zone_bind_host = zone_bind_host
+        self.zone_udp_port = zone_udp_port
+        self.start_zone = (start_zone or "the_grotto").strip().lower()
+        self.store_url = store_url
+        self.pending_teleport_slug: Optional[str] = None
+        self.pending_store_grants: list[dict[str, object]] = []
+        self.quiet = quiet
+        self.sessions_by_endpoint: dict[tuple[str, tuple[str, int]], TurbineSession] = {}
+        self.sessions_by_id: dict[tuple[str, int], TurbineSession] = {}
+        self.pending_zone_transfers: dict[bytes, object] = {}
+        self.last_zone_transfer: Optional[object] = None
+        self._next_id = 1
+
+    def grant_store_item(self, item: dict[str, object]) -> dict[str, object]:
+        """Queue a purchased Offline DDO Store item for live in-game delivery on `:9001`."""
+        self.pending_store_grants.append(dict(item))
+        has_zone = any(s.channel == "zone" and s.setup_complete for s in self.sessions_by_id.values())
+        return {
+            "delivered_live": has_zone,
+            "queued": True,
+            "item_name": str(item.get("name", "Store Item")),
+        }
+
+    def request_zone_teleport(self, target_slug: str) -> dict[str, object]:
+        """Queue a live Zone Handoff (`00000802`) teleport to `target_slug` on the next zone tick."""
+        clean = (target_slug or "the_grotto").strip().lower()
+        self.start_zone = clean
+        self.pending_teleport_slug = clean
+        has_zone = any(s.channel == "zone" and s.setup_complete for s in self.sessions_by_id.values())
+        return {
+            "target_zone": clean,
+            "live_teleport_queued": has_zone,
+            "start_zone_updated": True,
+        }
+
+    def _allocate_session(
+        self,
+        channel: str,
+        endpoint: tuple[str, int],
+        subscription: str,
+        client_version: str,
+        gls_ticket: str,
+    ) -> TurbineSession:
+        existing = self.sessions_by_endpoint.get((channel, endpoint))
+        if existing is not None:
+            return existing
+
+        sid = self._next_id
+        self._next_id += 1
+        session = TurbineSession(
+            channel=channel,
+            endpoint=endpoint,
+            session_id=sid,
+            server_id=self.server_id,
+            world_name=self.world_name,
+            subscription=subscription,
+            client_version=client_version,
+            gls_ticket=gls_ticket,
+            startup_key=secrets.randbits(64) or 0x0909090907070707,
+        )
+        self.sessions_by_endpoint[(channel, endpoint)] = session
+        self.sessions_by_id[(channel, sid)] = session
+        return session
+
+    def _build_confirm_seq_raw20(
+        self,
+        session: TurbineSession,
+        confirmed_seq: int,
+        seq_num: int = 0,
+        include_server_time: bool = False,
+    ) -> bytes:
+        """Build a raw20 ConfirmSequence (00 00 40 00) or ServerTime+ConfirmSeq (01 00 40 00) packet."""
+        if include_server_time:
+            body = struct.pack(">Id", confirmed_seq, turbine_server_time())
+            action = bytes([0x01, 0x00, 0x40, 0x00])
+        else:
+            body = struct.pack(">I", confirmed_seq)
+            action = ACTION_CONFIRM_SEQ
+        hdr = TurbineHeader(
+            session_id=session.server_id,
+            data_length=len(body),
+            action=action,
+            sequence_number=seq_num,
+            checksum=0,
+            ack_nr=session.acknr_server,
+        )
+        session.packets_tx += 1
+        return hdr.pack_raw20(body)
+
+    def on_tick(self) -> list[tuple[str, tuple[str, int], bytes]]:
+        """Timed work (called ~20x/sec by LocalUDPServer even when no packets arrive).
+
+        - Flush batched ConfirmSequence packets (see CONFIRM_INTERVAL in handle_packet()).
+        - Advance scripted NPC movement (Jeets' walk to camp) at real-time pace, so he keeps
+          walking even while the player stands still and sends few packets.
+        """
+        out: list[tuple[str, tuple[str, int], bytes]] = []
+        now = time.time()
+        for session in list(self.sessions_by_id.values()):
+            if not session.setup_complete:
+                continue
+            if session.confirm_pending and (now - session.last_confirm_ts) >= CONFIRM_INTERVAL:
+                session.confirm_pending = False
+                session.last_confirm_ts = now
+                out.append(
+                    (
+                        session.channel,
+                        session.endpoint,
+                        self._build_confirm_seq_raw20(session, session.highest_client_seq, seq_num=0),
+                    )
+                )
+            if (
+                session.channel == "zone"
+                and session.zone_spawn_done
+                and session.combat_state is not None
+            ):
+                stale_ack = session.combat_state.build_pending_physics_ack_if_stale(session, now)
+                if stale_ack is not None:
+                    out.append((session.channel, session.endpoint, stale_ack))
+            if (
+                session.channel == "zone"
+                and session.pending_npc_script
+                and session.zone_transfer is not None
+                and now >= session.next_npc_script_ts
+            ):
+                from .ddo_world_flow import build_npc_script_entry_packet
+
+                session.next_npc_script_ts = now + 0.24
+                npc_entry = session.pending_npc_script.pop(0)
+                npkt = build_npc_script_entry_packet(
+                    session,
+                    session.zone_transfer,
+                    npc_entry,
+                    combat_state=session.combat_state,
+                )
+                if npkt is not None:
+                    out.append((session.channel, session.endpoint, npkt))
+        return out
+
+    def get_active_sessions_snapshot(self) -> list[dict[str, object]]:
+        """Return JSON-serializable state of active UDP World/Chat sessions for the dashboard."""
+        out: list[dict[str, object]] = []
+        for s in self.sessions_by_id.values():
+            out.append(
+                {
+                    "channel": s.channel,
+                    "session_id": s.session_id,
+                    "endpoint": f"{s.endpoint[0]}:{s.endpoint[1]}",
+                    "subscription": s.subscription,
+                    "client_version": s.client_version,
+                    "setup_complete": s.setup_complete,
+                    "seq_server": s.seq_server,
+                    "last_confirmed_server_seq": s.last_confirmed_server_seq,
+                    "client_uptime_sec": round(s.client_uptime_sec, 2),
+                    "packets_rx": s.packets_rx,
+                    "packets_tx": s.packets_tx,
+                    "active_zone": getattr(s.zone_transfer, "zone_slug", "") if s.zone_transfer else "",
+                    "last_seen_ago_sec": round(max(0.0, time.time() - s.last_seen), 1),
+                }
+            )
+        return out
+
+    def handle_packet(
+        self, rec, raw: bytes, sock, addr: tuple[str, int]
+    ) -> Optional[bytes | list[bytes]]:
+        """PacketHandler callback for LocalUDPServer."""
+        hdr = TurbineHeader.unpack_unencrypted(raw)
+        if hdr is None:
+            # Post-handshake in-session packet!
+            uncomp = None
+            framing = "raw20"
+            if len(raw) >= 20:
+                rhdr = TurbineHeader.unpack_raw20(raw[:20])
+                if rhdr is not None and rhdr.data_length == len(raw) - 20:
+                    uncomp = (rhdr, raw[20:])
+            if uncomp is None:
+                uncomp = TurbineHeader.unpack_session_uncompressed(raw)
+                framing = "sid+00"
+            if uncomp is None and self.huffman_decoder is not None:
+                dec = self.huffman_decoder.decompress(raw)
+                if dec is not None and len(dec) >= 20:
+                    dhdr = TurbineHeader.unpack_raw20(dec[:20])
+                    if dhdr is not None and dhdr.data_length == len(dec) - 20:
+                        uncomp = (dhdr, dec[20:])
+                        framing = "huffman"
+
+            if uncomp is not None:
+                shdr, spayload = uncomp
+                if framing == "huffman":
+                    # Keep the decompressed packet in the capture log so sessions can be analysed
+                    # later without client_general.dat (the raw C->S bytes are Huffman-compressed).
+                    try:
+                        rec.decoded_hex = dec[: 20 + shdr.data_length].hex()
+                    except Exception:  # pragma: no cover - logging only
+                        pass
+                session = self.sessions_by_id.get((rec.channel, shdr.session_id)) or self.sessions_by_endpoint.get(
+                    (rec.channel, addr)
+                )
+                uses_isaac = bool(shdr.action[3] & 0x02)
+                xor_val = session.next_client_xor(shdr.sequence_number) if (session and uses_isaac) else 0
+                expected_chk = turbine_header_checksum(
+                    session_id=shdr.session_id,
+                    data_length=shdr.data_length,
+                    action=shdr.action,
+                    sequence_number=shdr.sequence_number,
+                    data_checksum=turbine_data_checksum(spayload),
+                    ack_nr=shdr.ack_nr,
+                    xor_value=xor_val,
+                )
+                if self.verbose:
+                    print(
+                        f"  [SESSION:{rec.channel.upper()}] {framing.upper()}! "
+                        f"sid={shdr.session_id} action={shdr.action.hex()} seq={shdr.sequence_number} "
+                        f"len={shdr.data_length} ack={shdr.ack_nr:#010x} "
+                        f"chk_ok={expected_chk == shdr.checksum} (isaac={uses_isaac})"
+                    )
+                    if spayload:
+                        print(f"    body ({len(spayload)}B): {spayload.hex()}")
+                if session is None:
+                    return None
+
+                session.last_seen = time.time()
+                session.packets_rx += 1
+
+                # Parse embedded ConfirmSequence (0x40 in action[2]) and TimeSync (0x03 in action[0])
+                cursor = 0
+                if (shdr.action[2] & 0x40) and len(spayload) >= 4:
+                    session.last_confirmed_server_seq = struct.unpack_from(">I", spayload, 0)[0]
+                    cursor += 4
+                has_timesync = bool(shdr.action[0] & 0x03)
+                if has_timesync and len(spayload) >= cursor + 12:
+                    session.client_uptime_sec = struct.unpack_from(">d", spayload, cursor)[0]
+                    cursor += 12
+                if (shdr.action[3] & 0x04) and len(spayload) > cursor:
+                    frags = parse_data_objects(spayload[cursor:])
+                    if frags and self.verbose:
+                        print(f"    [DATA:{rec.channel.upper()}] {len(frags)} fragment(s): {frags}")
+
+                replies: list[bytes] = []
+                # Handle RetransmitRequest (bit 0x10 in Action[2]): resend cached packet or next variant!
+                if (shdr.action[2] & 0x10) and len(spayload) >= 8:
+                    count = struct.unpack_from(">I", spayload, 0)[0]
+                    for i in range(min(count, (len(spayload) - 4) // 4)):
+                        missing_seq = struct.unpack_from(">I", spayload, 4 + i * 4)[0]
+                        retry_idx = session.retransmit_counts.get(missing_seq, 0)
+                        session.retransmit_counts[missing_seq] = retry_idx + 1
+                        variants = session.sent_variants.get(missing_seq)
+                        if variants and retry_idx < len(variants):
+                            vname, vpkt = variants[retry_idx]
+                            session.sent_packets[missing_seq] = vpkt
+                            if not self.quiet:
+                                print(f"  [SESSION:{rec.channel.upper()}] Trying seq={missing_seq} variant #{retry_idx+1}: {vname}")
+                            replies.append(vpkt)
+                        else:
+                            cached = session.sent_packets.get(missing_seq)
+                            if cached is not None:
+                                if not self.quiet:
+                                    print(f"  [SESSION:{rec.channel.upper()}] Resending cached seq={missing_seq}")
+                                replies.append(cached)
+                            elif not self.quiet:
+                                print(f"  [SESSION:{rec.channel.upper()}] Client requested missing seq={missing_seq} (not cached)")
+
+                # Confirm client's sequence number (include ServerTime double when client sent TimeSync).
+                #
+                # The client answers every server packet almost instantly, so confirming every client
+                # packet immediately created an endless ConfirmSequence ping-pong (~250 packets/sec per
+                # channel, ~15,000 client packets per minute), which starved the single-threaded server
+                # and made everything stutter. Instead we confirm the HIGHEST sequence seen at most every
+                # CONFIRM_INTERVAL seconds; on_tick() flushes anything still pending.
+                if shdr.sequence_number > 0:
+                    session.acknr_server = (session.acknr_server + 0x00010000) & 0xFFFFFFFF
+                    if shdr.sequence_number > session.highest_client_seq:
+                        session.highest_client_seq = shdr.sequence_number
+                    now_c = time.time()
+                    if has_timesync or (now_c - session.last_confirm_ts) >= CONFIRM_INTERVAL:
+                        session.last_confirm_ts = now_c
+                        session.confirm_pending = False
+                        replies.append(
+                            self._build_confirm_seq_raw20(
+                                session,
+                                session.highest_client_seq,
+                                seq_num=0,
+                                include_server_time=has_timesync,
+                            )
+                        )
+                    else:
+                        session.confirm_pending = True
+
+                # --- Live-verified DDO 2026 Application-Layer State Machine ---
+                if self.send_login_sequence and self.login_profile == "ddo":
+                    from .ddo_login_flow import (
+                        build_chat_keepalive_pong,
+                        build_ddo_character_roster_packets,
+                        build_ddo_phase2_ready_ping,
+                        build_ddo_phase3_charselect,
+                        build_saved_roster_packets,
+                        save_roster_character,
+                    )
+                    from .wire_properties import (
+                        build_character_roster_34_payload,
+                        parse_create_character_21,
+                    )
+
+                    if rec.channel == "world":
+                        # Stage 1 -> 2: Client finished DAT verification burst (seq>=7) or confirmed seq>=6
+                        if session.login_stage == 1 and (
+                            ((shdr.action[3] & 0x04) and shdr.sequence_number >= 7)
+                            or (session.last_confirmed_server_seq >= 6 and session.packets_rx >= 4)
+                        ):
+                            session.login_stage = 2
+                            pkt7 = build_ddo_phase2_ready_ping(session)
+                            if not self.quiet:
+                                print("  [LOGIN:WORLD] Stage 1->2: Sending seq=7 (ClientLanguage + 0x17 Ready Ping)")
+                            replies.append(pkt7)
+
+                        # Stage 2 -> 3: Client echoed 0x17 Ready Ping -> Send WorldConfig (81 07) + CharSelect (36)!
+                        if session.login_stage == 2 and b"\x00\x06\x17\x01\x00" in spayload:
+                            session.login_stage = 3
+                            p3 = build_ddo_phase3_charselect(session, store_url=self.store_url)
+                            if not self.quiet:
+                                print(
+                                    f"  [LOGIN:WORLD] Stage 2->3: Client echoed 0x17! Sending {len(p3)} packets "
+                                    f"(81 07 WorldConfig + 37 Sub + 36 Character Select + saved roster)!"
+                                )
+                            replies.extend(p3)
+
+                        # Stage 3: Reassemble multi-fragment C->S `01 10` (e.g. `0x21` Create Character) and handle `0x23`!
+                        if session.login_stage >= 3 and (shdr.action[3] & 0x04):
+                            create_21_payload: Optional[bytes] = None
+                            idx_mf = spayload.find(b"\x01\x10", cursor)
+                            if idx_mf != -1 and idx_mf + 16 <= len(spayload):
+                                sub = spayload[idx_mf:]
+                                msg_id, fidx, fcnt, fch = struct.unpack_from("<HBBB", sub, 2)
+                                if fch == 0x01 and 1 <= fcnt <= 32 and msg_id not in session.processed_c2s_msg_ids:
+                                    if fidx == 0 and len(sub) >= 18:
+                                        op = sub[14]
+                                        if sub[15] & 0x80:
+                                            flen = ((sub[15] & 0x7F) << 8) | sub[16]
+                                            chunk = sub[18 : 18 + flen]
+                                        else:
+                                            flen = sub[15]
+                                            chunk = sub[16 : 16 + flen]
+                                        session.c2s_frag_meta[msg_id] = (fcnt, op)
+                                        session.c2s_frag_buffers.setdefault(msg_id, {})[0] = chunk
+                                    elif fidx > 0 and len(sub) >= 16:
+                                        if sub[14] & 0x80:
+                                            flen = ((sub[14] & 0x7F) << 8) | sub[15]
+                                        else:
+                                            flen = struct.unpack_from("<H", sub, 14)[0]
+                                        chunk = sub[16 : 16 + flen]
+                                        buf_map = session.c2s_frag_buffers.setdefault(msg_id, {})
+                                        buf_map[fidx] = chunk
+                                        if msg_id not in session.c2s_frag_meta:
+                                            session.c2s_frag_meta[msg_id] = (fcnt, 0)
+
+                                    meta = session.c2s_frag_meta.get(msg_id)
+                                    buf_map = session.c2s_frag_buffers.get(msg_id, {})
+                                    if meta and meta[1] == 0x21 and len(buf_map) >= meta[0]:
+                                        session.processed_c2s_msg_ids.add(msg_id)
+                                        create_21_payload = b"".join(buf_map[i] for i in range(meta[0]))
+                                        session.c2s_frag_buffers.pop(msg_id, None)
+                                        session.c2s_frag_meta.pop(msg_id, None)
+
+                            # Fallback for single-fragment 0x21 (e.g. unit tests or tiny payloads)
+                            if create_21_payload is None and idx_mf == -1:
+                                idx_21 = spayload.find(b"\x00\x06\x21", cursor)
+                                if idx_21 != -1 and idx_21 + 5 <= len(spayload):
+                                    b_len = spayload[idx_21 + 3]
+                                    if b_len & 0x80 and idx_21 + 6 <= len(spayload):
+                                        create_21_payload = spayload[idx_21 + 6 :]
+                                    else:
+                                        create_21_payload = spayload[idx_21 + 4 :]
+
+                            if create_21_payload is not None:
+                                spec = parse_create_character_21(create_21_payload)
+                                char_iid = struct.pack("<II", 0x000814E0 + session.next_char_id, 0x022A0000)
+                                session.next_char_id += 1
+                                msg_id = session.next_roster_msg_id
+                                session.next_roster_msg_id += 1
+                                roster_blob = build_character_roster_34_payload(spec, char_iid=char_iid)
+                                save_roster_character(
+                                    subscription=session.subscription,
+                                    char_iid=char_iid,
+                                    spec=spec,
+                                    roster_payload=roster_blob,
+                                )
+                                roster_pkts = build_ddo_character_roster_packets(
+                                    session,
+                                    char_name=spec.name,
+                                    char_iid=char_iid,
+                                    msg_id=msg_id,
+                                    roster_payload=roster_blob,
+                                )
+                                if not self.quiet:
+                                    print(
+                                        f"  [CHARGEN:WORLD] C->S Create Character (0x21) name={spec.name!r} "
+                                        f"species=0x{spec.species_enum:X} class={spec.class_name} "
+                                        f"entity=0x{spec.entity_did:08X} gender=0x{spec.gender_enum:X} "
+                                        f"apr_keys={len(spec.appearance_keys)} av_props={len(spec.appearance_scalars)} "
+                                        f"-> Sending {len(roster_pkts)} dynamic Character Roster (0x34) packets!"
+                                    )
+                                replies.extend(roster_pkts)
+
+                            # Character Delete (0x22): remove from SQLite `offline_roster`
+                            idx_22 = spayload.find(b"\x00\x06\x22")
+                            if idx_22 != -1 and idx_22 + 13 <= len(spayload):
+                                from .ddo_login_flow import delete_roster_character
+
+                                del_iid = spayload[idx_22 + 5 : idx_22 + 13]
+                                deleted = delete_roster_character(del_iid)
+                                if not self.quiet:
+                                    print(
+                                        f"  [CHARGEN:WORLD] C->S Delete Character (0x22) iid={del_iid.hex()} "
+                                        f"deleted={deleted}"
+                                    )
+
+                            idx_23 = spayload.find(b"\x00\x06\x23\x09\x00")
+                            if idx_23 != -1 and idx_23 + 13 <= len(spayload) and not session.entered_world:
+                                req_iid_bytes = spayload[idx_23 + 5 : idx_23 + 13]
+                                session.entered_world = True
+                                from .ddo_login_flow import load_roster_character_by_iid
+                                from .ddo_world_flow import (
+                                    PendingZoneTransfer,
+                                    build_enter_world_logon_packets,
+                                )
+
+                                char_info = load_roster_character_by_iid(req_iid_bytes) or {}
+                                handoff_token = secrets.token_bytes(8)
+                                transfer = PendingZoneTransfer(
+                                    handoff_token=handoff_token,
+                                    char_iid=req_iid_bytes,
+                                    char_name=str(char_info.get("name", "Hero")),
+                                    entity_did=int(char_info.get("entity_did", 0x70000212)),
+                                    gender_enum=int(char_info.get("gender_enum", 0x1000)),
+                                    subscription=session.subscription or "DDO_OFFLINE_SUB",
+                                    class_did=int(char_info.get("class_did", 0x70000004)),
+                                    roster_34_blob=char_info.get("roster_34_blob"),
+                                    zone_slug=self.start_zone,
+                                    initial_login=True,
+                                    created_at=time.time(),
+                                )
+                                self.pending_zone_transfers[handoff_token[::-1]] = transfer
+                                self.last_zone_transfer = transfer
+                                ew_pkts = build_enter_world_logon_packets(
+                                    session,
+                                    transfer=transfer,
+                                    zone_ip=self.zone_bind_host,
+                                    zone_port=self.zone_udp_port,
+                                )
+                                if not self.quiet:
+                                    print(
+                                        f"  [WORLD:ENTER] C->S Enter World (0x23) char={transfer.char_name!r} "
+                                        f"iid={req_iid_bytes.hex()} entity=0x{transfer.entity_did:08X} "
+                                        f"zone={transfer.zone_slug!r} -> Sending {len(ew_pkts)} Enter-World packets "
+                                        f"+ Zone Handoff to {self.zone_bind_host}:{self.zone_udp_port}!"
+                                    )
+                                replies.extend(ew_pkts)
+
+                    elif rec.channel == "zone":
+                        # Live 3D Zone Instance loop (`:9001`):
+                        # 0) Check for pending live Zone Teleport triggered from Web UI / API!
+                        if self.pending_teleport_slug and session.zone_transfer is not None:
+                            from .ddo_world_flow import PendingZoneTransfer, build_zone_handoff_packet
+
+                            target_slug = self.pending_teleport_slug
+                            self.pending_teleport_slug = None
+                            prev_t = session.zone_transfer
+                            new_token = secrets.token_bytes(8)
+                            new_transfer = PendingZoneTransfer(
+                                handoff_token=new_token,
+                                char_iid=prev_t.char_iid,
+                                char_name=prev_t.char_name,
+                                entity_did=prev_t.entity_did,
+                                gender_enum=prev_t.gender_enum,
+                                subscription=prev_t.subscription,
+                                class_did=getattr(prev_t, "class_did", 0x70000004),
+                                roster_34_blob=prev_t.roster_34_blob,
+                                zone_slug=target_slug,
+                                initial_login=False,
+                                created_at=time.time(),
+                            )
+                            self.pending_zone_transfers[new_token[::-1]] = new_transfer
+                            self.last_zone_transfer = new_transfer
+                            tp_pkt = build_zone_handoff_packet(
+                                session,
+                                handoff_token=new_token,
+                                zone_ip=self.zone_bind_host,
+                                zone_port=self.zone_udp_port,
+                            )
+                            if not self.quiet:
+                                print(
+                                    f"  [ZONE:TELEPORT] Sending live Zone Handoff (00000802) -> "
+                                    f"zone={target_slug!r} on {self.zone_bind_host}:{self.zone_udp_port}!"
+                                )
+                            replies.append(tp_pkt)
+
+                        # 0b) Deliver any purchased Offline DDO Store items live to the active character!
+                        if self.pending_store_grants and session.combat_state is not None:
+                            from .ddo_login_flow import update_roster_progress
+                            from .world_combat import (
+                                build_server_chat_packet,
+                            )
+
+                            cs = session.combat_state
+                            while self.pending_store_grants:
+                                item = self.pending_store_grants.pop(0)
+                                iname = str(item.get("name", "Store Item"))
+                                eff = str(item.get("effect", "item"))
+                                val = int(item.get("value", 0) or 0)
+                                if eff == "supreme_tome":
+                                    for ab in cs.abilities:
+                                        cs.abilities[ab] += max(1, val)
+                                    cs.max_hp += max(1, val) * 4
+                                    cs.hp = cs.max_hp
+                                    if cs.max_sp > 0:
+                                        cs.max_sp += max(1, val) * 15
+                                        cs.sp = cs.max_sp
+                                    cs.attack_bonus += max(1, val // 2)
+                                    replies.append(cs.build_player_stats_sync_packet(session))
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[DDO Store] Applied {iname}! All abilities +{val}, HP {cs.max_hp}, SP {cs.max_sp}!",
+                                            seq_u16=cs.next_chat_seq(),
+                                            msg_counter=cs.next_msg_seq(),
+                                        )
+                                    )
+                                elif eff.startswith("tome_"):
+                                    ab_key = eff.split("_", 1)[1].upper()
+                                    if ab_key in cs.abilities:
+                                        cs.abilities[ab_key] += max(1, val)
+                                    replies.append(cs.build_player_stats_sync_packet(session))
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[DDO Store] Applied {iname}! {ab_key} is now {cs.abilities.get(ab_key, 10)}!",
+                                            seq_u16=cs.next_chat_seq(),
+                                            msg_counter=cs.next_msg_seq(),
+                                        )
+                                    )
+                                elif eff == "rest":
+                                    replies.extend(cs.build_rest_packets(session))
+                                elif eff == "xp":
+                                    cs.xp += max(100, val)
+                                    while cs.xp >= cs.level * 1000 and cs.level < 20:
+                                        cs.level += 1
+                                        cs.max_hp += 10
+                                        cs.hp = cs.max_hp
+                                        if cs.max_sp > 0:
+                                            cs.max_sp += 35
+                                            cs.sp = cs.max_sp
+                                        cs.attack_bonus += 1
+                                    if session.zone_transfer is not None:
+                                        update_roster_progress(
+                                            session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
+                                        )
+                                    replies.append(cs.build_player_stats_sync_packet(session))
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[DDO Store] Used {iname}! +{val} XP (Level {cs.level}, Total XP {cs.xp})!",
+                                            seq_u16=cs.next_chat_seq(),
+                                            msg_counter=cs.next_msg_seq(),
+                                        )
+                                    )
+                                elif eff == "gold":
+                                    cs.gold += max(100, val)
+                                    if session.zone_transfer is not None:
+                                        update_roster_progress(
+                                            session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
+                                        )
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[DDO Store] Delivered {iname}! +{val} gp (Total {cs.gold} gp).",
+                                            seq_u16=cs.next_chat_seq(),
+                                            msg_counter=cs.next_msg_seq(),
+                                        )
+                                    )
+                                elif eff.startswith("tp_"):
+                                    self.pending_teleport_slug = eff[3:]
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[DDO Store] Activated {iname} -> Teleporting!",
+                                            seq_u16=cs.next_chat_seq(),
+                                            msg_counter=cs.next_msg_seq(),
+                                        )
+                                    )
+                                else:
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
+                                            seq_u16=cs.next_chat_seq(),
+                                            msg_counter=cs.next_msg_seq(),
+                                        )
+                                    )
+                                if not self.quiet:
+                                    print(f"  [STORE:DELIVER] Delivered {iname!r} (effect={eff}) live to {cs.player_name!r}!")
+
+                        # 0c) Stream queued NPC walk/script packets at real-time ~0.24s/frame (~11.5s natural jog up to camp!)
+                        if session.pending_npc_script and session.zone_transfer is not None:
+                            now_walk = time.time()
+                            if now_walk >= session.next_npc_script_ts:
+                                from .ddo_world_flow import build_npc_script_entry_packet
+
+                                session.next_npc_script_ts = now_walk + 0.24
+                                npc_entry = session.pending_npc_script.pop(0)
+                                npkt = build_npc_script_entry_packet(
+                                    session,
+                                    session.zone_transfer,
+                                    npc_entry,
+                                    combat_state=session.combat_state,
+                                )
+                                if npkt is not None:
+                                    replies.append(npkt)
+
+                        # 1) Stream remaining zone spawn batches cleanly as client confirms/heartbeats
+                        if not session.zone_spawn_done and session.zone_transfer is not None:
+                            from .ddo_world_flow import build_zone_stage_packets
+
+                            session.zone_spawn_stage += 1
+                            z_pkts, z_done = build_zone_stage_packets(
+                                session,
+                                transfer=session.zone_transfer,
+                                stage=session.zone_spawn_stage,
+                            )
+                            session.zone_spawn_done = z_done
+                            if z_pkts:
+                                if not self.quiet:
+                                    print(
+                                        f"  [ZONE:{session.zone_transfer.zone_slug.upper()}] "
+                                        f"Streaming stage {session.zone_spawn_stage}: "
+                                        f"{len(z_pkts)} packets (done={z_done})"
+                                    )
+                                replies.extend(z_pkts)
+
+                        # 1b) Once zone spawn completes, sync the player's REAL class HP/SP/abilities & welcome chat!
+                        if (
+                            session.zone_spawn_done
+                            and not session.stats_synced
+                            and session.combat_state is not None
+                            and (shdr.action[3] & 0x04)
+                        ):
+                            session.stats_synced = True
+                            sync_pkt = session.combat_state.build_player_stats_sync_packet(session)
+                            if not self.quiet:
+                                cs = session.combat_state
+                                print(
+                                    f"  [ZONE:STATS] Synced real stats for {cs.player_name!r} "
+                                    f"({cs.class_name} HP={cs.hp}/{cs.max_hp} SP={cs.sp}/{cs.max_sp})"
+                                )
+                            replies.append(sync_pkt)
+
+                        # 2) Interactive gameplay hooks on `:9001` (Movement, Portals, Combat, Spells, Jeets, !tp/!rest)
+                        if (shdr.action[3] & 0x04) and len(spayload) > cursor:
+                            from .ddo_login_flow import update_roster_progress
+                            from .ddo_world_flow import (
+                                JEETS_SHIMIS_IID,
+                                JEETS_WEAPON_GRANT_STEP,
+                                PendingZoneTransfer,
+                                resolve_jeets_weapon_choice,
+                                build_jeets_dialogue_step_packets,
+                                build_zone_handoff_packet,
+                                parse_say_chat_message,
+                                resolve_zone_alias,
+                            )
+                            from .world_combat import build_server_chat_packet
+                            from .zone_importer import lookup_zone_portal
+
+                            sub_body = spayload[cursor:]
+                            now_ts = time.time()
+                            combat_st = session.combat_state
+
+                            def _trigger_zone_handoff(dest_slug: str, reason: str) -> None:
+                                prev_t = session.zone_transfer
+                                if prev_t is None:
+                                    return
+                                new_token = secrets.token_bytes(8)
+                                new_transfer = PendingZoneTransfer(
+                                    handoff_token=new_token,
+                                    char_iid=prev_t.char_iid,
+                                    char_name=prev_t.char_name,
+                                    entity_did=prev_t.entity_did,
+                                    gender_enum=prev_t.gender_enum,
+                                    subscription=prev_t.subscription,
+                                    class_did=getattr(prev_t, "class_did", 0x70000004),
+                                    roster_34_blob=prev_t.roster_34_blob,
+                                    zone_slug=dest_slug,
+                                    initial_login=False,
+                                    created_at=now_ts,
+                                )
+                                self.pending_zone_transfers[new_token[::-1]] = new_transfer
+                                self.last_zone_transfer = new_transfer
+                                if not self.quiet:
+                                    print(f"  [ZONE:HANDOFF] {reason} -> Live Zone Handoff to {dest_slug!r}!")
+                                if combat_st is not None:
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[Zone] Traveling to {dest_slug.replace('_', ' ').title()}...",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+                                replies.append(
+                                    build_zone_handoff_packet(
+                                        session, new_token, self.zone_bind_host, self.zone_udp_port
+                                    )
+                                )
+
+                            # 2a) Live player movement (`03 40 02 ... 27`) -> Send `03 40 05 ... 75` Physics ACK once spawned!
+                            if b"\x03\x40\x02" in sub_body and b"\x27" in sub_body:
+                                session.world_move_packets += 1
+                                if session.zone_spawn_done and combat_st is not None:
+                                    phys_pkt = combat_st.handle_movement_packet(session, sub_body)
+                                    if phys_pkt is not None:
+                                        replies.append(phys_pkt)
+                                if not self.quiet and (session.world_move_packets == 1 or session.world_move_packets % 100 == 0):
+                                    pos_str = (
+                                        f" pos=({combat_st.pos_x:.1f},{combat_st.pos_y:.1f},{combat_st.pos_z:.1f}) yaw=0x{combat_st.yaw_byte:02x}"
+                                        if combat_st is not None
+                                        else ""
+                                    )
+                                    print(
+                                        f"  [ZONE:MOVE] Live player movement heartbeat #{session.world_move_packets} "
+                                        f"({len(sub_body)}B){pos_str}"
+                                    )
+
+                            # 2b) Track targeted entity (`00 39 00 12 84` or `00 03 00 3b 8a`)
+                            for tgt_sig in (b"\x00\x39\x00\x12\x84\x08\x00\x00\x00", b"\x00\x03\x00\x3b\x8a\x08\x00\x00\x00"):
+                                t_idx = sub_body.find(tgt_sig)
+                                if t_idx != -1 and t_idx + 17 <= len(sub_body):
+                                    session.active_target_iid = sub_body[t_idx + 9 : t_idx + 17]
+                                    if not self.quiet:
+                                        print(f"  [ZONE:TARGET] Selected entity iid={session.active_target_iid.hex()}")
+
+                            # Extract any interacted/used target IID from `64 8d <8B>` or `00 21 00 a9 83 ... <8B>`
+                            used_iid = b""
+                            p64_idx = sub_body.find(b"\x64\x8d")
+                            if p64_idx != -1 and p64_idx + 10 <= len(sub_body):
+                                cand = sub_body[p64_idx + 2 : p64_idx + 10]
+                                if cand != b"\x00" * 8:
+                                    used_iid = cand
+                            if not used_iid:
+                                a83_idx = sub_body.find(b"\x00\x21\x00\xa9\x83\x0c\x00\x00\x00")
+                                if a83_idx != -1 and a83_idx + 21 <= len(sub_body):
+                                    used_iid = sub_body[a83_idx + 13 : a83_idx + 21]
+                            if used_iid:
+                                session.last_talk_iid = used_iid
+                            elif JEETS_SHIMIS_IID in sub_body and (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body:
+                                session.last_talk_iid = JEETS_SHIMIS_IID
+
+                            # 2b-portal) Interactive Stormreach/Korthos Gate, Tavern Door & Dungeon Portal Lookup!
+                            portal_triggered = False
+                            if used_iid and session.zone_transfer is not None and used_iid != JEETS_SHIMIS_IID:
+                                dest_slug = lookup_zone_portal(session.zone_transfer.zone_slug, used_iid.hex())
+                                if dest_slug:
+                                    portal_triggered = True
+                                    _trigger_zone_handoff(dest_slug, f"Portal {used_iid.hex()}")
+
+                            # 2c) Jeets Shimis interaction (`3ad517b004002a03` in Use `64 8d`, Interact `0x83A9`,
+                            #     or the long-form `27 80 xx` interact frame). A dialogue-option click in the
+                            #     same packet is handled by 2d) instead, so one packet never advances twice.
+                            #     Ordinary short movement frames are ignored even if they carry Jeets' IID
+                            #     (e.g. while he is targeted) -- that used to skip dialogue steps while walking.
+                            jeets_triggered = False
+                            dlg_click_present = b"\x00\x01\x00\x73\x85\x08\x00\x00\x00" in sub_body
+                            mv_idx = sub_body.find(b"\x03\x40\x02")
+                            long_interact_frame = (
+                                mv_idx != -1
+                                and mv_idx + 8 <= len(sub_body)
+                                and sub_body[mv_idx + 5] == 0x27
+                                and (sub_body[mv_idx + 6] & 0x80) != 0
+                            )
+                            if (
+                                not portal_triggered
+                                and not dlg_click_present
+                                and session.zone_transfer is not None
+                                and JEETS_SHIMIS_IID in sub_body
+                                and (
+                                    (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body
+                                    or b"\x00\x21\x00\xa9\x83" in sub_body
+                                    or long_interact_frame
+                                )
+                                and (now_ts - session.jeets_last_talk_time) >= 1.5
+                            ):
+                                jeets_triggered = True
+                                session.jeets_last_talk_time = now_ts
+                                session.last_talk_iid = JEETS_SHIMIS_IID
+                                talk_step = session.jeets_dialogue_step
+                                if talk_step >= 11:
+                                    talk_step = 0
+                                    session.jeets_dialogue_step = 0
+                                j_pkts, _ = build_jeets_dialogue_step_packets(
+                                    session,
+                                    session.zone_transfer,
+                                    step=talk_step,
+                                    combat_state=combat_st,
+                                )
+                                if j_pkts:
+                                    session.jeets_dialogue_step = talk_step + 1
+                                    if not self.quiet:
+                                        print(
+                                            f"  [ZONE:NPC] Jeets Shimis interacted -> Sending dialogue step "
+                                            f"{talk_step} ({len(j_pkts)} packets, renumbered!)!"
+                                        )
+                                    replies.extend(j_pkts)
+
+                            # 2c-combat) Live 3D Melee / Ranged Attack (`5a 75 b7 56 00 70` or attack `0x27` with target!)
+                            if (
+                                not portal_triggered
+                                and not jeets_triggered
+                                and combat_st is not None
+                                and session.zone_transfer is not None
+                                and b"\x5a\x75\xb7\x56\x00\x70" in sub_body
+                            ):
+                                atk_target = used_iid or session.active_target_iid
+                                if atk_target and atk_target != JEETS_SHIMIS_IID:
+                                    atk_pkts = combat_st.handle_attack(
+                                        session,
+                                        player_iid=session.zone_transfer.char_iid,
+                                        target_iid=atk_target,
+                                    )
+                                    if atk_pkts:
+                                        update_roster_progress(
+                                            session.zone_transfer.char_iid,
+                                            combat_st.level,
+                                            combat_st.xp,
+                                            combat_st.gold,
+                                        )
+                                        if not self.quiet:
+                                            print(
+                                                f"  [ZONE:COMBAT] Live attack vs {atk_target.hex()} -> "
+                                                f"Sending {len(atk_pkts)} combat delta packet(s)!"
+                                            )
+                                        replies.extend(atk_pkts)
+
+                            # 2d) NPC Dialogue Option Click (`00 01 00 73 85`) -> Advance Jeets Quest Dialogue!
+                            dlg_idx = sub_body.find(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00")
+                            if (
+                                dlg_idx != -1
+                                and dlg_idx + 17 <= len(sub_body)
+                                and session.zone_transfer is not None
+                                # Only Jeets' conversation is scripted; clicks in other NPCs' dialogues
+                                # must not advance (and skip) his quest steps.
+                                and session.last_talk_iid in (b"", JEETS_SHIMIS_IID)
+                            ):
+                                choice_idx, dialog_id = struct.unpack_from("<iI", sub_body, dlg_idx + 9)
+                                step = session.jeets_dialogue_step
+                                if step >= 11:
+                                    step = 0
+                                weapon_did = None
+                                ammo_did = None
+                                if step == JEETS_WEAPON_GRANT_STEP:
+                                    w_name, w_did, w_ammo = resolve_jeets_weapon_choice(choice_idx)
+                                    session.jeets_weapon_choice = choice_idx
+                                    if not self.quiet:
+                                        print(
+                                            f"  [ZONE:DIALOG] Weapon menu choice={choice_idx} -> {w_name!r} "
+                                            f"(did={hex(w_did) if w_did else 'unknown'})"
+                                        )
+                                    if w_did is not None:
+                                        weapon_did, ammo_did = w_did, w_ammo
+                                    elif combat_st is not None:
+                                        replies.append(
+                                            build_server_chat_packet(
+                                                session,
+                                                f"[Offline] '{w_name}' isn't mapped to an item yet, so Jeets hands you the "
+                                                "crossbow. Run: python -m ddo_offline find-starter-weapons",
+                                                seq_u16=combat_st.next_chat_seq(),
+                                                msg_counter=combat_st.next_msg_seq(),
+                                            )
+                                        )
+                                j_pkts, j_done = build_jeets_dialogue_step_packets(
+                                    session,
+                                    session.zone_transfer,
+                                    step=step,
+                                    combat_state=combat_st,
+                                    weapon_did=weapon_did,
+                                    ammo_did=ammo_did,
+                                )
+                                if j_pkts:
+                                    session.jeets_dialogue_step = step + 1
+                                    if not self.quiet:
+                                        print(
+                                            f"  [ZONE:DIALOG] Choice={choice_idx} dialog={dialog_id} -> "
+                                            f"Advancing Jeets dialogue step {step} ({len(j_pkts)} pkts, done={j_done})!"
+                                        )
+                                    replies.extend(j_pkts)
+                                    # Right after Step 3 ("All right, lead the way."), queue Jeets' 48-packet walk up to the camp!
+                                    if step == 3:
+                                        from .ddo_world_flow import load_jeets_walk_to_camp_entries
+
+                                        walk_entries = load_jeets_walk_to_camp_entries()
+                                        if walk_entries:
+                                            session.pending_npc_script.extend(walk_entries)
+                                            if not self.quiet:
+                                                print(
+                                                    f"  [ZONE:NPC] Queued Jeets' camp walk ({len(walk_entries)} packets)!"
+                                                )
+
+                            # 2e) Dungeon Entrance Confirm (`00 10 00 ad 86`) -> Live Zone Handoff into The Grotto!
+                            if b"\x00\x10\x00\xad\x86" in sub_body and session.zone_transfer is not None:
+                                _trigger_zone_handoff("the_grotto", "Enter Dungeon (0x86AD)")
+
+                            # 2f) Local `/say` chat commands (`!tp`, `!rest`, `!heal`, `!stats`, `!zones`)!
+                            say_text = parse_say_chat_message(sub_body)
+                            if say_text:
+                                if not self.quiet:
+                                    print(f"  [ZONE:SAY] Player said: {say_text!r}")
+                                low = say_text.lower()
+                                if (low.startswith("!tp ") or low.startswith("/tp ")) and session.zone_transfer is not None:
+                                    target_q = say_text.split(None, 1)[1].strip()
+                                    resolved = resolve_zone_alias(target_q)
+                                    if resolved:
+                                        _trigger_zone_handoff(resolved, f"In-game !tp {target_q!r}")
+                                    elif combat_st is not None:
+                                        replies.append(
+                                            build_server_chat_packet(
+                                                session,
+                                                f"[Zone] Unknown zone {target_q!r}. Try: harbor, marketplace, korthos, grotto, jorasco, cannith, hall",
+                                                seq_u16=combat_st.next_chat_seq(),
+                                                msg_counter=combat_st.next_msg_seq(),
+                                            )
+                                        )
+                                elif low in ("!rest", "/rest", "!heal", "/heal") and combat_st is not None:
+                                    replies.extend(combat_st.build_rest_packets(session))
+                                elif low in ("!stats", "/stats") and combat_st is not None:
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[Stats] {combat_st.player_name} Lv{combat_st.level} {combat_st.class_name} | "
+                                            f"HP {combat_st.hp}/{combat_st.max_hp} SP {combat_st.sp}/{combat_st.max_sp} | "
+                                            f"XP {combat_st.xp} Gold {combat_st.gold} Kills {combat_st.kills}",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+                                elif (low == "!mark" or low.startswith("!mark ")) and combat_st is not None:
+                                    note = say_text[5:].strip() or "mark"
+                                    if self.marker_writer is not None:
+                                        self.marker_writer(note)
+                                    if not self.quiet:
+                                        print(f"  [MARK] {note}")
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[Offline] Marked the capture log: {note}",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+                                elif low in ("!zones", "/zones") and combat_st is not None:
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            "[Zones] !tp shore | grotto | korthos | harbor | marketplace | jorasco | kundarak | cannith | deneith | phiarlan | inspired | gatekeepers | hall",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+
+                            # 2g) Spell / Feat / Hotbar Activation (`00 0b 00 e1 8a`) -> Live SP & Spell Damage/Heal!
+                            sp_idx = sub_body.find(b"\x00\x0b\x00\xe1\x8a\x08\x00\x00\x00")
+                            if sp_idx != -1 and sp_idx + 17 <= len(sub_body):
+                                ability_did, ability_flag = struct.unpack_from("<II", sub_body, sp_idx + 9)
+                                if not self.quiet:
+                                    print(
+                                        f"  [ZONE:CAST] Spell/Feat activation did=0x{ability_did:08X} flag={ability_flag}"
+                                    )
+                                if combat_st is not None and session.zone_transfer is not None:
+                                    cast_pkts = combat_st.handle_spell_cast(
+                                        session,
+                                        player_iid=session.zone_transfer.char_iid,
+                                        ability_did=ability_did,
+                                        target_iid=session.active_target_iid,
+                                    )
+                                    if cast_pkts:
+                                        update_roster_progress(
+                                            session.zone_transfer.char_iid,
+                                            combat_st.level,
+                                            combat_st.xp,
+                                            combat_st.gold,
+                                        )
+                                        replies.extend(cast_pkts)
+                            elif b"\x5a\x89" in sub_body and combat_st is not None:
+                                # Inventory / Equipment / Bank RPC (`0x895A`)
+                                if not self.quiet:
+                                    print(f"  [ZONE:INVENTORY] C->S 0x895A inventory/bank action ({len(sub_body)}B)")
+                                replies.append(
+                                    build_server_chat_packet(
+                                        session,
+                                        "[Inventory] Item/Bank action recorded locally.",
+                                        seq_u16=combat_st.next_chat_seq(),
+                                        msg_counter=combat_st.next_msg_seq(),
+                                    )
+                                )
+                            elif b"\x80\xbd" in sub_body and not self.quiet and b"\x00\x01\x00\x53\x86" not in sub_body:
+                                print(f"  [ZONE:ACTION] C->S 0x80BD game event ({len(sub_body)}B): {sub_body[:32].hex()}")
+
+                    elif rec.channel == "chat":
+                        idx_ping = spayload.find(b"\x00\x06\x81\x3e\x09\x00")
+                        if idx_ping != -1 and idx_ping + 11 <= len(spayload):
+                            ping_cnt = spayload[idx_ping + 7 : idx_ping + 11]
+                            replies.append(build_chat_keepalive_pong(session, ping_cnt))
+
+                return replies or None
+
+            if len(raw) >= 2 and self.verbose:
+                sid = struct.unpack_from(">H", raw, 0)[0]
+                print(
+                    f"  [SESSION:{rec.channel.upper()}] COMPRESSED C->S packet "
+                    f"sid={sid} byte2=0x{raw[2]:02X} len={len(raw)}"
+                )
+            return None
+
+        payload = raw[22 : 22 + hdr.data_length]
+        expected_chk = turbine_header_checksum(
+            session_id=hdr.session_id,
+            data_length=hdr.data_length,
+            action=hdr.action,
+            sequence_number=hdr.sequence_number,
+            data_checksum=turbine_data_checksum(payload),
+            ack_nr=hdr.ack_nr,
+        )
+        checksum_ok = expected_chk == hdr.checksum
+
+        # 1. SYN (00 01 00 00) -> Reply with SYNACK (00 04 00 00)
+        if hdr.action == ACTION_SYN:
+            cr = rec.connect_request or {}
+            session = self._allocate_session(
+                channel=rec.channel,
+                endpoint=addr,
+                subscription=cr.get("subscription", ""),
+                client_version=cr.get("version_string", ""),
+                gls_ticket=cr.get("gls_ticket", ""),
+            )
+            synack_body = build_synack_payload(
+                startup_key=session.startup_key,
+                assigned_session_id=session.session_id,
+                checksum_seed_server=session.checksum_seed_server,
+                checksum_seed_client=session.checksum_seed_client,
+                trailer=self.synack_trailer,
+            )
+            reply_hdr = TurbineHeader(
+                session_id=session.server_id,
+                data_length=len(synack_body),
+                action=ACTION_SYNACK,
+                sequence_number=0,
+                checksum=0,
+                ack_nr=session.acknr_server,
+            )
+            if not self.quiet:
+                print(
+                    f"  [HANDSHAKE:{rec.channel.upper()}] SYN received (checksum_ok={checksum_ok}) "
+                    f"-> Sending SYNACK (assigned session_id={session.session_id}, "
+                    f"startup_key=0x{session.startup_key:016X})"
+                )
+            return reply_hdr.pack_unencrypted(synack_body)
+
+        # 1b. Zone Handoff SYN (00 02 00 00) on Zone Instance (:9001) -> Reply with SYNACK (00 04 00 00)!
+        if hdr.action == bytes([0x00, 0x02, 0x00, 0x00]):
+            from .ddo_world_flow import PendingZoneTransfer
+
+            tok_rev = payload[:8]
+            transfer = self.pending_zone_transfers.get(tok_rev) or self.last_zone_transfer
+            if transfer is None:
+                transfer = PendingZoneTransfer(
+                    handoff_token=tok_rev[::-1],
+                    char_iid=bytes.fromhex("e014080000002a02"),
+                    char_name="Hero",
+                    entity_did=0x70000212,
+                    gender_enum=0x1000,
+                    subscription="DDO_OFFLINE_SUB",
+                    created_at=time.time(),
+                )
+            # Always allocate a fresh Zone session on 00020000 SYN (supports live zone-to-zone teleports!)
+            old_sess = self.sessions_by_endpoint.pop((rec.channel, addr), None)
+            if old_sess is not None:
+                self.sessions_by_id.pop((rec.channel, old_sess.session_id), None)
+            session = self._allocate_session(
+                channel=rec.channel,
+                endpoint=addr,
+                subscription=transfer.subscription,
+                client_version="zone-handoff",
+                gls_ticket="",
+            )
+            session.server_id = 0x0036  # Matches live DDO :9054 Zone server_id (54)
+            session.zone_transfer = transfer
+            session.zone_spawn_stage = 0
+            session.zone_spawn_done = False
+            synack_body = build_synack_payload(
+                startup_key=session.startup_key,
+                assigned_session_id=session.session_id,
+                checksum_seed_server=session.checksum_seed_server,
+                checksum_seed_client=session.checksum_seed_client,
+                trailer=self.synack_trailer,
+            )
+            reply_hdr = TurbineHeader(
+                session_id=session.server_id,
+                data_length=len(synack_body),
+                action=ACTION_SYNACK,
+                sequence_number=0,
+                checksum=0,
+                ack_nr=session.acknr_server,
+            )
+            if not self.quiet:
+                print(
+                    f"  [HANDSHAKE:ZONE] Zone-Handoff SYN (00020000) received! char={transfer.char_name!r} "
+                    f"token={tok_rev.hex()} checksum_ok={checksum_ok} -> Sending SYNACK (sid={session.session_id})"
+                )
+            return reply_hdr.pack_unencrypted(synack_body)
+
+        # 2. ACK (00 08 00 00) -> Confirm session with raw20 ConfirmSeq + send seq=2..N login/zone packets!
+        if hdr.action == ACTION_ACK:
+            session = self.sessions_by_id.get((rec.channel, hdr.session_id)) or self.sessions_by_endpoint.get(
+                (rec.channel, addr)
+            )
+            parsed = parse_ack_payload(payload)
+            if session is not None and parsed is not None:
+                key_back, client_guid, unk_b = parsed
+                key_matches = key_back == session.startup_key
+                session.ack_count += 1
+                if not session.setup_complete:
+                    session.setup_complete = True
+                    session.seq_server = 2
+                    session.seq_client = 2
+                    session.acknr_server = (session.acknr_server + 0x00010000) & 0xFFFFFFFF
+                    if not self.quiet:
+                        print(
+                            f"  [HANDSHAKE:{rec.channel.upper()}] ACK RECEIVED!! "
+                            f"session_id={session.session_id} checksum_ok={checksum_ok} "
+                            f"key_match={key_matches} client_guid={client_guid.hex()} unk_b=0x{unk_b:08X}"
+                        )
+                    replies = [self._build_confirm_seq_raw20(session, confirmed_seq=1, seq_num=0)]
+                    if self.send_login_sequence and rec.channel == "world":
+                        if self.login_profile == "ddo":
+                            from .ddo_login_flow import build_ddo_phase1_packets
+
+                            login_pkts = build_ddo_phase1_packets(session)
+                            session.login_stage = 1
+                        else:
+                            login_pkts = build_turbine_login_sequence(session, profile=self.login_profile)
+                        if not self.quiet:
+                            print(
+                                f"  [HANDSHAKE:WORLD] -> Sending raw20 ConfirmSeq + "
+                                f"{len(login_pkts)} ISAAC-checksummed login packets "
+                                f"(profile={self.login_profile}, seq 2..{session.seq_server - 1})!"
+                            )
+                        replies.extend(login_pkts)
+                    elif self.send_login_sequence and rec.channel == "zone" and self.login_profile == "ddo":
+                        if session.zone_transfer is not None:
+                            from .ddo_world_flow import build_zone_stage_packets
+                            from .world_combat import LiveZoneCombatState
+
+                            session.combat_state = LiveZoneCombatState.create_for_zone(
+                                zone_slug=session.zone_transfer.zone_slug,
+                                player_name=session.zone_transfer.char_name,
+                                class_did=getattr(session.zone_transfer, "class_did", 0x70000004),
+                            )
+                            session.stats_synced = False
+                            z_pkts, z_done = build_zone_stage_packets(
+                                session, transfer=session.zone_transfer, stage=0
+                            )
+                            session.zone_spawn_done = z_done
+                            if not self.quiet:
+                                print(
+                                    f"  [HANDSHAKE:ZONE] -> Spawning into 3D {session.zone_transfer.zone_slug!r}! "
+                                    f"Sending ConfirmSeq + Stage 0 ({len(z_pkts)} packets)!"
+                                )
+                            replies.extend(z_pkts)
+                    elif self.send_login_sequence and rec.channel == "chat" and self.login_profile == "ddo":
+                        from .ddo_login_flow import build_chat_init_packet
+
+                        replies.append(build_chat_init_packet(session))
+                        if not self.quiet:
+                            print("  [HANDSHAKE:CHAT] -> Sending raw20 ConfirmSeq + Chat Init (0x8125)!")
+                    return replies
+                if session.ack_count <= 3:
+                    return self._build_confirm_seq_raw20(session, confirmed_seq=1, seq_num=0)
+            return None
+
+        return None

@@ -1,0 +1,1114 @@
+"""Live-verified DDO 2026 Enter World (`0x23`), Zone Handoff (`00000802`/`00020000`),
+and The Grotto (`:9001`) 3D Zone Spawn & World-Stream engine.
+
+Implements the universal Turbine v2 compact world-stream framing & split-checksum engine
+verified bit-for-bit against live DDO 2026 (`netver:9071`) across:
+  - Classic DataObjects (`01 00`, `01 02`, `01 10`, `01 12`, `81 00`)
+  - Compact Event/Property DataObjects (`01 40`, `02 40`, `02 50`, `04 40`, `04 50`, `04 00`, `04 10`, `04 C0`)
+  - Compact Physics/Movement DataObjects (`03 40`, `03 00`)
+  - Zone Handoff (`act=00000802`, 18B: `handoff_token(8B) + ipv4(4B) + port_BE(2B) + flags(4B)`)
+  - Zone Instance SYN (`act=00020000`, 8B reversed handoff token) -> SYNACK -> ACK
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import socket
+import struct
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from .turbine_protocol import (
+    ACTION_DATA,
+    TurbineHeader,
+    TurbineSession,
+    _encode_turbine_utf16,
+    turbine_data_checksum,
+    turbine_server_time,
+)
+
+DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+ACTION_ZONE_SYN = bytes([0x00, 0x02, 0x00, 0x00])
+ACTION_ZONE_HANDOFF = bytes([0x00, 0x00, 0x08, 0x02])
+
+# Reference player IIDs / entity DID / names in the captured template streams
+_REF_IIDS = (
+    bytes.fromhex("e014080000002a02"),  # Litefoot (ddo_korthos.pcapng)
+    bytes.fromhex("4815080000002a02"),  # Bigsorcer (ddo_caster_gameplay.pcapng)
+)
+_REF_IID = _REF_IIDS[0]
+_REF_ENTITY_DID = bytes.fromhex("12020070")
+_REF_NAME_FULL = _encode_turbine_utf16("Litefoot [M]")
+_REF_NAME_SHORT = _encode_turbine_utf16("Litefoot")
+_REF_ACCT = _encode_turbine_utf16("thelitefootgg")
+
+
+def _read_varint16_be(buf: bytes, pos: int) -> tuple[int, int]:
+    b0 = buf[pos]
+    if b0 & 0x80:
+        return ((b0 & 0x7F) << 8) | buf[pos + 1], pos + 2
+    return b0, pos + 1
+
+
+def _read_len_after_op(
+    buf: bytes,
+    pos: int,
+    start_pos: int,
+    is_2byte_op: bool,
+    is_physics_03: bool = False,
+) -> tuple[int, int]:
+    """Read Turbine compact sub-object payload length (with 2-byte alignment pad on varints >= 0x80)."""
+    l0 = buf[pos]
+    if is_physics_03 or is_2byte_op:
+        if l0 & 0x80:
+            dlen = ((l0 & 0x7F) << 8) | buf[pos + 1]
+            p = pos + 2
+            if (p - start_pos) & 1:
+                p += 1
+            return dlen, p
+        return struct.unpack_from("<H", buf, pos)[0], pos + 2
+    if l0 & 0x80:
+        dlen = ((l0 & 0x7F) << 8) | buf[pos + 1]
+        p = pos + 2
+        if (p - start_pos) & 1:
+            p += 1
+        return dlen, p
+    return l0, pos + 1
+
+
+def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, bytes]], int]:
+    """Split any Turbine v2 world packet body into `(header_chunk, data_chunk)` pieces and
+    compute its exact split data checksum (verified 100% against live DDO 2026!).
+    """
+    pos = 0
+    n = len(body)
+    pieces: list[tuple[bytes, bytes]] = []
+
+    # 1. Packet-level action prefixes
+    if action[2] & 0x40:  # ConfirmSequence (4B)
+        pieces.append((body[pos : pos + 4], b""))
+        pos += 4
+    if action[2] & 0x01:  # Zone init flag word (4B, e.g. 02 00 00 80)
+        pieces.append((body[pos : pos + 4], b""))
+        pos += 4
+    if action[0] & 0x01:  # ServerTime double (8B)
+        pieces.append((body[pos : pos + 8], b""))
+        pos += 8
+    if action[0] & 0x02:  # Extended time/counter word (4B)
+        pieces.append((body[pos : pos + 4], b""))
+        pos += 4
+    if action[0] & 0x04:  # Latency/TimeSync reply (8B)
+        pieces.append((body[pos : pos + 8], b""))
+        pos += 8
+    if action[0] & 0x08:  # Telemetry (6B)
+        pieces.append((body[pos : pos + 6], b""))
+        pos += 6
+
+    # Non-Data packets (e.g. 00000802 Zone Handoff): remaining body is a single flat chunk
+    if not (action[3] & 0x04):
+        if pos < n:
+            pieces.append((body[pos:], b""))
+        chk = sum(turbine_data_checksum(a) + turbine_data_checksum(b) for a, b in pieces) & 0xFFFFFFFF
+        return pieces, chk
+
+    # 2. Sub-object stream inside Data packets (`action[3] & 0x04`)
+    while pos < n:
+        b0 = body[pos]
+        b1 = body[pos + 1] if pos + 1 < n else 0
+
+        # Extended 0x81 0x00 (12B prefix + op + 2B len + 2*len payload, e.g. #01199 81 5a 1c 00)
+        if b0 == 0x81 and b1 in (0x00, 0x02):
+            op0 = body[pos + 12]
+            if op0 >= 0x80:
+                dlen = struct.unpack_from("<H", body, pos + 14)[0]
+                hlen = 16
+                total_data = dlen * 2 if (pos + hlen + dlen * 2 <= n and body[pos + hlen + dlen] == 0x02) else dlen
+            else:
+                l0 = body[pos + 13]
+                if l0 & 0x80:
+                    dlen = ((l0 & 0x7F) << 8) | body[pos + 14]
+                    hlen = 16
+                else:
+                    dlen = l0
+                    hlen = 14
+                total_data = dlen
+            pieces.append((body[pos : pos + hlen], body[pos + hlen : pos + hlen + total_data]))
+            pos += hlen + total_data
+            continue
+
+        # Classic 01 00 / 01 02 single-fragment DataObject (10B prefix + op + len)
+        if b0 == 0x01 and b1 in (0x00, 0x02):
+            op0 = body[pos + 10]
+            if op0 >= 0x80:
+                dlen = struct.unpack_from("<H", body, pos + 12)[0]
+                hlen = 14
+            else:
+                l0 = body[pos + 11]
+                if l0 & 0x80:
+                    dlen = ((l0 & 0x7F) << 8) | body[pos + 12]
+                    hlen = 14
+                else:
+                    dlen = l0
+                    hlen = 12
+            pieces.append((body[pos : pos + hlen], body[pos + hlen : pos + hlen + dlen]))
+            pos += hlen + dlen
+            continue
+
+        # Classic 01 10 / 01 12 multi-fragment DataObject (14B prefix + [op if fidx==0] + len)
+        if b0 == 0x01 and b1 in (0x10, 0x12):
+            fidx = body[pos + 4]
+            if fidx == 0:
+                op0 = body[pos + 14]
+                if op0 >= 0x80:
+                    l0 = body[pos + 16]
+                    dlen = (
+                        (((l0 & 0x7F) << 8) | body[pos + 17])
+                        if (l0 & 0x80)
+                        else struct.unpack_from("<H", body, pos + 16)[0]
+                    )
+                    hlen = 18
+                else:
+                    l0 = body[pos + 15]
+                    if l0 & 0x80:
+                        dlen = ((l0 & 0x7F) << 8) | body[pos + 16]
+                        hlen = 18
+                    else:
+                        dlen = l0
+                        hlen = 16
+            else:
+                l0 = body[pos + 14]
+                dlen = (
+                    (((l0 & 0x7F) << 8) | body[pos + 15])
+                    if (l0 & 0x80)
+                    else struct.unpack_from("<H", body, pos + 14)[0]
+                )
+                hlen = 16
+            pieces.append((body[pos : pos + hlen], body[pos + hlen : pos + hlen + dlen]))
+            pos += hlen + dlen
+            continue
+
+        # Compact zero-payload ack/marker `04 C0` / `02 C0` (6 bytes total)
+        if b0 in (0x02, 0x04) and b1 == 0xC0:
+            pieces.append((body[pos : pos + 6], b""))
+            pos += 6
+            continue
+
+        # Compact 01 40: 2B prefix + op + len
+        if b0 == 0x01 and b1 == 0x40:
+            op0 = body[pos + 2]
+            is2 = op0 >= 0x80
+            dlen, end_h = _read_len_after_op(body, pos + (4 if is2 else 3), pos, is_2byte_op=is2)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Compact 02 40 / 04 40: 6B prefix + op + len
+        if b0 in (0x02, 0x04) and b1 == 0x40:
+            op0 = body[pos + 6]
+            is2 = op0 >= 0x80
+            dlen, end_h = _read_len_after_op(body, pos + (8 if is2 else 7), pos, is_2byte_op=is2)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Compact 02 50 / 04 50: 6B prefix + fidx(varint) + fcnt(varint) + [op if fidx==0] + len
+        if b0 in (0x02, 0x04) and b1 == 0x50:
+            p = pos + 6
+            fidx, p = _read_varint16_be(body, p)
+            fcnt, p = _read_varint16_be(body, p)
+            if fidx == 0:
+                op0 = body[p]
+                is2 = op0 >= 0x80
+                p += 2 if is2 else 1
+                dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=is2)
+            else:
+                dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=True)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Compact entity-addressed 04 00: 6B prefix + 8B IID + op + len
+        if b0 == 0x04 and b1 == 0x00:
+            op0 = body[pos + 14]
+            is2 = op0 >= 0x80
+            dlen, end_h = _read_len_after_op(body, pos + (16 if is2 else 15), pos, is_2byte_op=is2)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Compact entity-addressed multi-frag 04 10: 6B prefix + 8B IID + fidx + fcnt + [op] + len
+        if b0 == 0x04 and b1 == 0x10:
+            p = pos + 14
+            fidx, p = _read_varint16_be(body, p)
+            fcnt, p = _read_varint16_be(body, p)
+            if fidx == 0:
+                op0 = body[p]
+                is2 = op0 >= 0x80
+                p += 2 if is2 else 1
+                dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=is2)
+            else:
+                dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=True)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Compact physics 03 40: 5B prefix + op + len
+        if b0 == 0x03 and b1 == 0x40:
+            op0 = body[pos + 5]
+            is2 = op0 >= 0x80
+            dlen, end_h = _read_len_after_op(
+                body, pos + (7 if is2 else 6), pos, is_2byte_op=is2, is_physics_03=True
+            )
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Compact entity-addressed physics 03 00: 5B prefix + 8B IID + op + len
+        if b0 == 0x03 and b1 == 0x00:
+            op0 = body[pos + 13]
+            is2 = op0 >= 0x80
+            dlen, end_h = _read_len_after_op(
+                body, pos + (15 if is2 else 14), pos, is_2byte_op=is2, is_physics_03=True
+            )
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        raise ValueError(f"Unknown world sub-object header {body[pos:pos+16].hex()} at {pos}/{n}")
+
+    chk = sum(turbine_data_checksum(a) + turbine_data_checksum(b) for a, b in pieces) & 0xFFFFFFFF
+    return pieces, chk
+
+
+def pack_world_packet(
+    session: TurbineSession,
+    action: bytes,
+    body: bytes,
+    store: bool = True,
+) -> bytes:
+    """Pack a raw world-stream packet onto `session` with exact split checksum + ISAAC XOR."""
+    seq = session.seq_server
+    session.seq_server += 1
+    _, data_chk = split_world_packet(action, body)
+    hdr = TurbineHeader(
+        session_id=session.server_id,
+        data_length=len(body),
+        action=action,
+        sequence_number=seq,
+        checksum=0,
+        ack_nr=session.acknr_server,
+    )
+    pkt = hdr.pack_raw20(
+        body,
+        xor_value=session.next_server_xor(seq),
+        data_checksum_override=data_chk,
+    )
+    if store:
+        session.sent_packets[seq] = pkt
+    session.packets_tx += 1
+    return pkt
+
+
+def build_zone_handoff_packet(
+    session: TurbineSession,
+    handoff_token: bytes,
+    zone_ip: str = "127.0.0.1",
+    zone_port: int = 9001,
+    flags: bytes = bytes.fromhex("360000d7"),
+) -> bytes:
+    """Build live-verified DDO 2026 Zone Handoff packet (`act=00000802`, matching `#00774`!).
+
+    Client immediately connects to `(zone_ip, zone_port)` with `ACTION_ZONE_SYN (00020000)`
+    carrying `handoff_token[::-1]`.
+    """
+    ip_bytes = socket.inet_aton(zone_ip)
+    body = handoff_token[:8] + ip_bytes + struct.pack(">H", zone_port) + flags[:4]
+    return pack_world_packet(session, ACTION_ZONE_HANDOFF, body)
+
+
+@dataclass
+class PendingZoneTransfer:
+    """Handoff ticket registered when Logon (:9000) or Zone (:9001) redirects to a Zone."""
+
+    handoff_token: bytes
+    char_iid: bytes
+    char_name: str
+    entity_did: int
+    gender_enum: int
+    subscription: str
+    class_did: int = 0x70000004
+    roster_34_blob: Optional[bytes] = None
+    zone_slug: str = "the_grotto"
+    initial_login: bool = True
+    created_at: float = 0.0
+
+
+_STREAM_CACHE: dict[str, list[dict]] = {}
+
+
+def _load_stream(path: Path) -> list[dict]:
+    key = str(path.resolve())
+    if key in _STREAM_CACHE:
+        return _STREAM_CACHE[key]
+    if not path.exists():
+        return []
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        data = json.load(fh)
+    _STREAM_CACHE[key] = data
+    return data
+
+
+# Property IDs that define a character's 3D head, hair/horns/crest meshes, skin/eye/hair colors & name
+_APPEARANCE_AND_NAME_PIDS = {
+    0x0000011C,  # Name
+    0x000003B5,  # Appearance_InstanceList (HeadMesh, CrestMesh, BeardMesh!)
+    0x10001633,  # Av_Face_Mouth_Variant
+    0x10001634,  # Av_Face_Eye_Variant
+    0x10001639,  # Av_Face_FacialHair_Variant
+    0x1000163A,  # Av_Face_Eye_Color
+    0x1000163B,  # Av_Face_Brow_Variant
+    0x1000163D,  # Av_Hair_Color
+    0x1000163E,  # Av_Skin_Base_Color
+    0x100018AA,  # Name_Qualified
+    0x10001906,  # Av_Face_Detail_Variant
+    0x100030DE,  # Av_Face_Dragonmark_Variant
+}
+
+
+def _extract_raw_props_from_roster_34(roster_34_blob: bytes) -> dict[int, bytes]:
+    """Extract raw wire-encoded `(prop_id -> raw_bytes)` for appearance & name from a `0x34` blob."""
+    from .wire_properties import (
+        PropertySchemaCache,
+        read_packed_uint,
+        read_prop_id,
+        read_prop_value,
+    )
+
+    out: dict[int, bytes] = {}
+    if not roster_34_blob or len(roster_34_blob) < 20:
+        return out
+    schema = PropertySchemaCache.get()
+    try:
+        pos = 9  # skip flag(1B) + iid(8B)
+        nlen, pos = read_packed_uint(roster_34_blob, pos)
+        pos += nlen * 2 + 5  # name UTF-16LE + entity_did(4B) + unk0(1B)
+        pcnt, pos = read_packed_uint(roster_34_blob, pos)
+        for _ in range(pcnt):
+            start = pos
+            pid, pos = read_prop_id(roster_34_blob, pos)
+            info = schema.get(pid)
+            if info is None:
+                break
+            _, pos = read_prop_value(roster_34_blob, pos, info[1], schema)
+            if pid in _APPEARANCE_AND_NAME_PIDS:
+                out[pid] = roster_34_blob[start:pos]
+    except Exception:
+        pass
+    return out
+
+
+def _patch_8083_player_appearance(
+    hdr: bytes,
+    data: bytes,
+    entity_did: int,
+    char_name: str,
+    gender_enum: int,
+    roster_34_blob: Optional[bytes],
+) -> tuple[bytes, bytes]:
+    """Patch `#00751` (`0x8083`) with the player's real `entity_did`, 3D head/hair/horn meshes,
+    Av_* colors/variants, and name — keeping all other properties byte-identical!
+    """
+    from .wire_properties import (
+        PropertySchemaCache,
+        read_prop_id,
+        read_prop_value,
+    )
+
+    # Patch 4-byte Avatar Entity DID at offset 9..13
+    patched = data
+    if _REF_ENTITY_DID in patched:
+        patched = patched.replace(_REF_ENTITY_DID, struct.pack("<I", entity_did & 0xFFFFFFFF))
+
+    roster_props = _extract_raw_props_from_roster_34(roster_34_blob) if roster_34_blob else {}
+    if roster_props and len(patched) >= 39 and patched[21] == 0x73:
+        inner_len = struct.unpack_from("<I", patched, 22)[0]
+        pc_start = 26
+        pc_end = pc_start + inner_len
+        if pc_end <= len(patched):
+            schema = PropertySchemaCache.get()
+            pc = patched[pc_start:pc_end]
+            cnt = struct.unpack_from(">H", pc, 0)[0]
+            pos = 2
+            kept_chunks: list[bytes] = []
+            ok = True
+            for _ in range(cnt):
+                p_start = pos
+                try:
+                    pid, pos = read_prop_id(pc, pos)
+                    info = schema.get(pid)
+                    if info is None:
+                        ok = False
+                        break
+                    _, pos = read_prop_value(pc, pos, info[1], schema)
+                except Exception:
+                    ok = False
+                    break
+                if pid not in _APPEARANCE_AND_NAME_PIDS:
+                    kept_chunks.append(pc[p_start:pos])
+            if ok and pos == len(pc):
+                # Splice in the character's REAL Appearance_InstanceList, Av_* colors/variants & Name!
+                for pid in sorted(roster_props):
+                    kept_chunks.append(roster_props[pid])
+                new_pc = struct.pack(">H", len(kept_chunks)) + b"".join(kept_chunks)
+                new_data = patched[:22] + struct.pack("<I", len(new_pc)) + new_pc + patched[pc_end:]
+                n = len(new_data)
+                if n >= 0x80:
+                    new_hdr = hdr[:8] + bytes([0x80 | ((n >> 8) & 0x7F), n & 0xFF])
+                else:
+                    new_hdr = hdr[:8] + struct.pack("<H", n)
+                return new_hdr, new_data
+
+    # Fallback when roster_34_blob isn't available: patch name + inner 0x73 length cleanly
+    clean = (char_name.strip() or "Hero")[:20]
+    gtag = "F" if gender_enum == 0x2000 else "M"
+    full_u16 = _encode_turbine_utf16(f"{clean} [{gtag}]")
+    if _REF_NAME_FULL in patched:
+        old_len = len(patched)
+        patched = patched.replace(_REF_NAME_FULL, full_u16)
+        delta = len(patched) - old_len
+        if len(patched) >= 26 and patched[21] == 0x73:
+            inner_len = struct.unpack_from("<I", patched, 22)[0]
+            patched = patched[:22] + struct.pack("<I", inner_len + delta) + patched[26:]
+    n = len(patched)
+    if n >= 0x80:
+        new_hdr = hdr[:8] + bytes([0x80 | ((n >> 8) & 0x7F), n & 0xFF])
+    else:
+        new_hdr = hdr[:8] + struct.pack("<H", n)
+    return new_hdr, patched
+
+
+def _patch_sub_object_for_player(
+    hdr: bytes,
+    data: bytes,
+    char_iid: bytes,
+    entity_did: int,
+    char_name: str,
+    gender_enum: int,
+    subscription: str,
+    roster_34_blob: Optional[bytes] = None,
+) -> tuple[bytes, bytes]:
+    """Safely patch player IID, Avatar Entity DID, 3D head/appearance, and account name."""
+    new_data = data
+    new_hdr = hdr
+
+    # 1. Fixed-width 8-byte player IID replacement (exact 8B -> 8B, never alters length!)
+    for ref_iid in _REF_IIDS:
+        if ref_iid in new_data:
+            new_data = new_data.replace(ref_iid, char_iid[:8])
+        if len(new_hdr) >= 14 and ref_iid in new_hdr:
+            new_hdr = new_hdr.replace(ref_iid, char_iid[:8])
+
+    # 2. Account name replacement in classic `01 02` `81 0E` (e.g. #00781 on :9001)
+    if (
+        len(new_hdr) == 14
+        and new_hdr[:2] == b"\x01\x02"
+        and new_hdr[10:12] == b"\x81\x0E"
+        and _REF_ACCT in new_data
+    ):
+        new_data = new_data.replace(_REF_ACCT, _encode_turbine_utf16(subscription or "DDO_OFFLINE_SUB"))
+        new_hdr = new_hdr[:12] + struct.pack("<H", len(new_data))
+
+    # 3. Player spawn object (`04 40 ... 80 83` #00751): full Entity DID + 3D Head/Hair/Horns/Av_* + Name!
+    if len(new_hdr) >= 10 and new_hdr[:2] == b"\x04\x40" and new_hdr[6:8] == b"\x80\x83":
+        new_hdr, new_data = _patch_8083_player_appearance(
+            new_hdr,
+            new_data,
+            entity_did=entity_did,
+            char_name=char_name,
+            gender_enum=gender_enum,
+            roster_34_blob=roster_34_blob,
+        )
+
+    # 4. Never freeze player movement on beach spawn (`Movement_Frozen` 0x2AC = False!)
+    if (
+        len(new_hdr) >= 7
+        and new_hdr[:2] == b"\x04\x40"
+        and new_hdr[6] == 0x5F
+        and new_data == b"\x00\x02\xac\x01"
+    ):
+        new_data = b"\x00\x02\xac\x00"
+
+    # 5. Synchronize embedded 8-byte LE physics/spawn timestamps with live turbine_server_time()!
+    now_le = struct.pack("<d", turbine_server_time())
+    if (
+        len(new_hdr) >= 7
+        and new_hdr[0] == 0x03
+        and new_hdr[1] in (0x00, 0x40)
+        and (new_hdr[5] == 0x53 if new_hdr[1] == 0x40 else (len(new_hdr) >= 14 and new_hdr[13] == 0x53))
+        and len(new_data) >= 10
+        and new_data[0] == 0x00
+        and new_data[1] in (0x04, 0x74)
+    ):
+        new_data = new_data[:2] + now_le + new_data[10:]
+    elif (
+        len(new_hdr) >= 8
+        and new_hdr[0] == 0x04
+        and new_hdr[1] in (0x00, 0x40)
+        and (new_hdr[6] == 0x4D if new_hdr[1] == 0x40 else (len(new_hdr) >= 16 and new_hdr[14] == 0x4D))
+    ):
+        # Synchronize embedded 8-byte LE Turbine timestamps (`... 85 41`) in 18B/19B/29B `0x4D` updates
+        for ts_off in (8, 9, 19):
+            if ts_off + 8 <= len(new_data) and new_data[ts_off + 6 : ts_off + 8] == b"\x85\x41":
+                new_data = new_data[:ts_off] + now_le + new_data[ts_off + 8 :]
+                break
+
+    return new_hdr, new_data
+
+
+def _is_other_online_player_sub_object(hdr: bytes, char_iid: bytes) -> bool:
+    """Return True if a sub-object addresses another live online player from the capture (not our character).
+
+    In DDO, player character IIDs always have high 32-bit `0x022A0000` (bytes `4..8 == 00 00 2a 02`)
+    and low 32-bit `>= 0x0100`. Filtering other online players keeps Stormreach cleanly single-player!
+    """
+    iid = b""
+    if len(hdr) >= 14 and hdr[0] == 0x04 and hdr[1] in (0x00, 0x10):
+        iid = hdr[6:14]
+    elif len(hdr) >= 13 and hdr[:2] == b"\x03\x00":
+        iid = hdr[5:13]
+    if len(iid) != 8:
+        return False
+    if iid[4:8] != b"\x00\x00\x2A\x02":
+        return False
+    if iid in _REF_IIDS or iid == char_iid[:8]:
+        return False
+    lo_id = struct.unpack_from("<I", iid, 0)[0]
+    return lo_id >= 0x0100
+
+
+def _repack_stream_entry(
+    session: TurbineSession,
+    entry: dict,
+    transfer: PendingZoneTransfer,
+    include_server_time: bool = False,
+    zone_init_word: Optional[bytes] = None,
+    filter_other_players: bool = True,
+) -> Optional[bytes]:
+    """Re-pack one extracted stream entry with live player IID/Entity/Name and exact split checksum."""
+    pieces_raw: list[list[str]] = entry["pieces"]
+    out_body = bytearray()
+    act = bytearray(ACTION_DATA)
+
+    if zone_init_word is not None:
+        act[2] |= 0x01
+        out_body.extend(zone_init_word[:4])
+    if include_server_time:
+        act[0] |= 0x01
+        out_body.extend(struct.pack(">d", turbine_server_time()))
+
+    kept_any = False
+    for h_hex, d_hex in pieces_raw:
+        h = bytes.fromhex(h_hex)
+        d = bytes.fromhex(d_hex)
+        if filter_other_players and _is_other_online_player_sub_object(h, transfer.char_iid):
+            continue
+        kept_any = True
+        h, d = _patch_sub_object_for_player(
+            h,
+            d,
+            char_iid=transfer.char_iid,
+            entity_did=transfer.entity_did,
+            char_name=transfer.char_name,
+            gender_enum=transfer.gender_enum,
+            subscription=transfer.subscription,
+            roster_34_blob=transfer.roster_34_blob,
+        )
+        out_body.extend(h)
+        out_body.extend(d)
+
+    if not kept_any and not include_server_time and zone_init_word is None:
+        return None
+    return pack_world_packet(session, bytes(act), bytes(out_body))
+
+
+def build_enter_world_logon_packets(
+    session: TurbineSession,
+    transfer: PendingZoneTransfer,
+    zone_ip: str = "127.0.0.1",
+    zone_port: int = 9001,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> list[bytes]:
+    """Build the complete `:9000` Enter World burst (`#00750..#00852`) including `00000802` Zone Handoff!"""
+    stream = _load_stream(data_dir / "enter_world_logon.json.gz")
+    if not stream:
+        # Minimal fallback: just send the Zone Handoff packet so client connects to :9001!
+        return [build_zone_handoff_packet(session, transfer.handoff_token, zone_ip=zone_ip, zone_port=zone_port)]
+
+    packets: list[bytes] = []
+    for entry in stream:
+        if entry.get("kind") == "handoff":
+            packets.append(
+                build_zone_handoff_packet(
+                    session,
+                    transfer.handoff_token,
+                    zone_ip=zone_ip,
+                    zone_port=zone_port,
+                    flags=bytes.fromhex(entry.get("flags_hex", "360000d7")),
+                )
+            )
+        else:
+            pkt = _repack_stream_entry(session, entry, transfer, filter_other_players=False)
+            if pkt is not None:
+                packets.append(pkt)
+    return packets
+
+
+def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> Path:
+    """Resolve the `.json.gz` world-stream path for `zone_slug` (defaulting to The Grotto starter)."""
+    slug = (zone_slug or "the_grotto").strip().lower()
+    if slug in ("", "the_grotto", "grotto"):
+        return data_dir / "grotto_zone_spawn.json.gz"
+    candidate = data_dir / "zones" / f"{slug}.json.gz"
+    if candidate.exists():
+        return candidate
+    return data_dir / "grotto_zone_spawn.json.gz"
+
+
+def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, object]:
+    """Scan a zone stream to extract exact ending sub-channel sequence counters and player spawn pose."""
+    stream = _load_stream(resolve_zone_stream_path(zone_slug, data_dir=data_dir))
+    max_0440 = 0
+    max_0240 = 0
+    max_0340_05 = 0
+    entity_max: dict[bytes, int] = {}
+    cell_id = 0x578C65DF
+    x, y, z = 48.0, 121.0, 208.5
+    yaw = 0xEA
+    for entry in stream:
+        for hh, dh in entry.get("pieces", []):
+            h = bytes.fromhex(hh)
+            d = bytes.fromhex(dh)
+            if len(h) >= 6 and h[:4] == b"\x04\x40\x01\x00":
+                max_0440 = max(max_0440, struct.unpack_from("<H", h, 4)[0])
+            elif len(h) >= 6 and h[:4] in (b"\x02\x40\x01\x00", b"\x02\x50\x01\x00"):
+                max_0240 = max(max_0240, struct.unpack_from("<H", h, 4)[0])
+            elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
+                eiid = h[6:14]
+                eseq = struct.unpack_from("<H", h, 4)[0]
+                if eseq > entity_max.get(eiid, 0):
+                    entity_max[eiid] = eseq
+            elif len(h) >= 6 and h[:3] == b"\x03\x40\x05":
+                max_0340_05 = max(max_0340_05, struct.unpack_from("<H", h, 3)[0])
+                if h[5] == 0x75 and len(d) >= 24:
+                    cell_id = struct.unpack_from("<I", d, 6)[0]
+                    x, y, z = struct.unpack_from("<fff", d, 11)
+                    yaw = d[23]
+            elif len(h) >= 6 and h[:3] == b"\x03\x40\x02" and h[5] == 0x53 and len(d) >= 27:
+                # Fallback player spawn pose from `03 40 02 ... 53`
+                if max_0340_05 == 0:
+                    cell_id = struct.unpack_from("<I", d, 11)[0]
+                    x, y, z = struct.unpack_from("<fff", d, 16)
+    return {
+        "next_0440": (max_0440 + 1) & 0xFFFF or 1,
+        "next_0240": (max_0240 + 1) & 0xFFFF or 1,
+        "next_0340_05": (max_0340_05 + 1) & 0xFFFF or 1,
+        "entity_next": {k: ((v + 1) & 0xFFFF or 1) for k, v in entity_max.items()},
+        "cell_id": cell_id,
+        "x": float(x),
+        "y": float(y),
+        "z": float(z),
+        "yaw": int(yaw),
+    }
+
+
+def _extract_player_attach_entries(data_dir: Path = DEFAULT_DATA_DIR) -> list[dict]:
+    """Extract the 4 `0x8084` player-character attachment fragments from `grotto_zone_spawn.json.gz`
+    so fresh logins into any non-starter Stormreach zone still attach the player avatar cleanly!
+    """
+    base = _load_stream(data_dir / "grotto_zone_spawn.json.gz")
+    if len(base) < 5:
+        return []
+    attach: list[dict] = []
+    # Packets 2, 3, 4 are frags 0, 1, 2; packet 1's first piece is frag 3
+    for idx in (2, 3, 4):
+        attach.append(base[idx])
+    if base[1].get("pieces"):
+        attach.append({"kind": "data", "seq": 0, "pieces": [base[1]["pieces"][0]]})
+    return attach
+
+
+def _stream_has_8084(stream: list[dict]) -> bool:
+    for entry in stream[:10]:
+        for hh, _dh in entry.get("pieces", []):
+            if "8084" in hh:
+                return True
+    return False
+
+
+def build_zone_stage_packets(
+    session: TurbineSession,
+    transfer: PendingZoneTransfer,
+    stage: int,
+    batch_size: int = 48,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> tuple[list[bytes], bool]:
+    """Build Zone Instance (`:9001`) spawn packets for ANY imported zone in clean paced batches.
+
+    - `stage == 0` (immediately on Zone ACK): Sends the first 18 packets (Account init `0x810E`,
+      player attachment `0x8084` on initial login if not already in the zone stream, terrain/landblocks,
+      and player spawn coordinates).
+    - `stage >= 1`: Streams remaining NPCs, quests, doors, and world objects in `batch_size` batches.
+    """
+    stream_path = resolve_zone_stream_path(transfer.zone_slug, data_dir=data_dir)
+    stream = _load_stream(stream_path)
+    if not stream:
+        return [], True
+
+    stage0_count = 18
+    if stage == 0:
+        subset = stream[:stage0_count]
+        packets: list[bytes] = []
+        needs_attach = transfer.initial_login and not _stream_has_8084(stream)
+        for idx, entry in enumerate(subset):
+            if idx == 0:
+                pkt0 = _repack_stream_entry(
+                    session,
+                    entry,
+                    transfer,
+                    include_server_time=True,
+                    zone_init_word=bytes.fromhex("02000080"),
+                )
+                if pkt0 is not None:
+                    packets.append(pkt0)
+                if needs_attach:
+                    for att_entry in _extract_player_attach_entries(data_dir=data_dir):
+                        apkt = _repack_stream_entry(session, att_entry, transfer, filter_other_players=False)
+                        if apkt is not None:
+                            packets.append(apkt)
+            else:
+                pkt = _repack_stream_entry(session, entry, transfer)
+                if pkt is not None:
+                    packets.append(pkt)
+        return packets, len(stream) <= stage0_count
+
+    start = stage0_count + (stage - 1) * batch_size
+    if start >= len(stream):
+        return [], True
+    subset = stream[start : start + batch_size]
+    packets = [p for entry in subset if (p := _repack_stream_entry(session, entry, transfer)) is not None]
+    done = (start + len(subset)) >= len(stream)
+    return packets, done
+
+
+def build_grotto_zone_stage_packets(
+    session: TurbineSession,
+    transfer: PendingZoneTransfer,
+    stage: int,
+    batch_size: int = 48,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> tuple[list[bytes], bool]:
+    """Backwards-compatible alias for `build_zone_stage_packets()`."""
+    return build_zone_stage_packets(
+        session=session,
+        transfer=transfer,
+        stage=stage,
+        batch_size=batch_size,
+        data_dir=data_dir,
+    )
+
+
+JEETS_SHIMIS_IID = bytes.fromhex("3ad517b004002a03")
+_JEETS_STEPS_CACHE: Optional[list[list[dict]]] = None
+_JEETS_WALK_CACHE: Optional[list[dict]] = None
+
+
+def load_jeets_walk_to_camp_entries(data_dir: Path = DEFAULT_DATA_DIR) -> list[dict]:
+    """Load the 48 verified Jeets beach-to-camp movement & voiceover entries (`#5129..#5540`)."""
+    global _JEETS_WALK_CACHE
+    if _JEETS_WALK_CACHE is None:
+        path = data_dir / "jeets_walk_to_camp.json.gz"
+        if not path.exists():
+            _JEETS_WALK_CACHE = []
+        else:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                _JEETS_WALK_CACHE = json.load(fh)
+    return list(_JEETS_WALK_CACHE or [])
+
+
+def build_npc_script_entry_packet(
+    session: TurbineSession,
+    transfer: PendingZoneTransfer,
+    entry: dict,
+    combat_state: Optional[object] = None,
+) -> Optional[bytes]:
+    """Repack one scripted NPC walk/speech entry with renumbered sub-channels & live timestamps."""
+    renum = _renumber_entry_subchannels(entry, combat_state, {})
+    return _repack_stream_entry(session, renum, transfer, filter_other_players=False)
+
+
+def _renumber_entry_subchannels(
+    entry: dict,
+    combat_state: Optional[object],
+    frag_0250_map: dict[int, int],
+) -> dict:
+    """Renumber ordered sub-channel sequence IDs (`02 40`, `02 50`, `04 40`, `04 00`) in a captured
+    dialogue/quest entry so DDO's ordered channels execute them immediately without buffering!
+    """
+    if combat_state is None:
+        return entry
+    new_pieces: list[list[str]] = []
+    for hh, dh in entry.get("pieces", []):
+        h = bytearray(bytes.fromhex(hh))
+        if len(h) >= 6 and h[:4] == b"\x02\x40\x01\x00":
+            struct.pack_into("<H", h, 4, combat_state.next_chat_seq())
+        elif len(h) >= 6 and h[:4] == b"\x02\x50\x01\x00":
+            orig_id = struct.unpack_from("<H", h, 4)[0]
+            if orig_id not in frag_0250_map:
+                frag_0250_map[orig_id] = combat_state.next_chat_seq()
+            struct.pack_into("<H", h, 4, frag_0250_map[orig_id])
+        elif len(h) >= 6 and h[:4] == b"\x04\x40\x01\x00":
+            struct.pack_into("<H", h, 4, combat_state.next_sub_seq())
+        elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
+            eiid = bytes(h[6:14])
+            orig_seq = struct.unpack_from("<H", h, 4)[0]
+            if eiid not in combat_state.entity_seqs:
+                # Brand-new entity created by this script (e.g. Jeets' starter weapon + ammo). Its
+                # per-entity channel MUST start at the captured value (0x0000 for a fresh 0x8081 create);
+                # renumbering it to 1 made the client wait forever for update #0, so the item never appeared.
+                combat_state.entity_seqs[eiid] = (orig_seq + 1) & 0xFFFF
+            else:
+                struct.pack_into("<H", h, 4, combat_state.next_entity_seq(eiid))
+        new_pieces.append([h.hex(), dh])
+    return {"kind": entry.get("kind", "data"), "seq": entry.get("seq", 0), "pieces": new_pieces}
+
+
+# Jeets' starter-weapon grant (dialogue step 6 in jeets_dialogue.json.gz). The capture picked the
+# "Light Crossbow and Bolts" option, so the recorded packets create these two items:
+JEETS_WEAPON_GRANT_STEP = 6
+JEETS_GRANT_WEAPON_IID = bytes.fromhex("d9db17b004002a03")
+JEETS_GRANT_AMMO_IID = bytes.fromhex("dadb17b004002a03")
+CAPTURED_CROSSBOW_DID = 0x7001580E
+CAPTURED_CROSSBOW_ICON_DID = 0x410022A9
+CAPTURED_BOLTS_DID = 0x700033FB
+CAPTURED_BOLTS_ICON_DID = 0x41009995
+# Order of Jeets' 7-weapon menu as shown in-game.
+JEETS_WEAPON_MENU = [
+    "Great Axe",
+    "Heavy Mace",
+    "Long Sword",
+    "Quarterstaff",
+    "Light Crossbow and Bolts",
+    "Longbow and Arrows",
+    "Rapier",
+]
+
+# Official Korthos starter-weapon defaults extracted from client_gamelogic.dat
+_DEFAULT_STARTER_WEAPONS: dict[str, dict[str, Optional[int]]] = {
+    "Great Axe": {"did": 0x7000B8F0, "icon_did": 0x410051BB, "ammo_did": None, "ammo_icon_did": None},
+    "Heavy Mace": {"did": 0x7000B8F2, "icon_did": 0x410050DC, "ammo_did": None, "ammo_icon_did": None},
+    "Long Sword": {"did": 0x7000B8F3, "icon_did": 0x410051A8, "ammo_did": None, "ammo_icon_did": None},
+    "Quarterstaff": {"did": 0x7000B8F1, "icon_did": 0x4100516A, "ammo_did": None, "ammo_icon_did": None},
+    "Light Crossbow and Bolts": {
+        "did": CAPTURED_CROSSBOW_DID,
+        "icon_did": CAPTURED_CROSSBOW_ICON_DID,
+        "ammo_did": CAPTURED_BOLTS_DID,
+        "ammo_icon_did": CAPTURED_BOLTS_ICON_DID,
+    },
+    "Longbow and Arrows": {
+        "did": 0x70018C06,
+        "icon_did": 0x410050F8,
+        "ammo_did": 0x700033FA,
+        "ammo_icon_did": 0x410022F0,
+    },
+    "Rapier": {"did": 0x7000B8F4, "icon_did": 0x4100517A, "ammo_did": None, "ammo_icon_did": None},
+}
+
+
+def load_starter_weapon_map(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, dict]:
+    """Return {menu name: {"did", "icon_did", "ammo_did", "ammo_icon_did"}} from data/starter_weapons.json."""
+    out: dict[str, dict] = {name: dict(vals) for name, vals in _DEFAULT_STARTER_WEAPONS.items()}
+    p = data_dir / "starter_weapons.json"
+    if p.exists():
+        try:
+            saved = json.loads(p.read_text(encoding="utf-8"))
+            for name, v in (saved.get("weapons") or {}).items():
+                if name in out and isinstance(v, dict):
+                    def _p(key: str) -> Optional[int]:
+                        raw_v = v.get(key)
+                        if raw_v is None:
+                            return None
+                        return int(raw_v, 0) if isinstance(raw_v, str) else int(raw_v)
+
+                    out[name] = {
+                        "did": _p("did"),
+                        "icon_did": _p("icon_did") or out[name].get("icon_did"),
+                        "ammo_did": _p("ammo_did"),
+                        "ammo_icon_did": _p("ammo_icon_did") or out[name].get("ammo_icon_did"),
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+    return out
+
+
+def resolve_jeets_weapon_choice(choice_idx: int, data_dir: Path = DEFAULT_DATA_DIR) -> tuple[str, Optional[int], Optional[int]]:
+    """Map the clicked option of Jeets' weapon menu to (name, weapon_did, ammo_did)."""
+    if 0 <= choice_idx < len(JEETS_WEAPON_MENU):
+        name = JEETS_WEAPON_MENU[choice_idx]
+    elif 1 <= choice_idx <= len(JEETS_WEAPON_MENU):
+        name = JEETS_WEAPON_MENU[choice_idx - 1]
+    else:
+        name = "Light Crossbow and Bolts"
+    info = load_starter_weapon_map(data_dir).get(name) or {}
+    return name, info.get("did"), info.get("ammo_did")
+
+
+def _apply_weapon_choice_to_entry(
+    entry: dict,
+    weapon_did: int,
+    ammo_did: Optional[int],
+    weapon_icon_did: Optional[int] = None,
+    ammo_icon_did: Optional[int] = None,
+) -> dict:
+    """Swap the captured crossbow (and icon) for `weapon_did`; drop or swap bolts depending on `ammo_did`."""
+    cross_le = struct.pack("<I", CAPTURED_CROSSBOW_DID)
+    cross_ico_le = struct.pack("<I", CAPTURED_CROSSBOW_ICON_DID)
+    bolts_le = struct.pack("<I", CAPTURED_BOLTS_DID)
+    bolts_ico_le = struct.pack("<I", CAPTURED_BOLTS_ICON_DID)
+    new_pieces: list[list[str]] = []
+    for hh, dh in entry.get("pieces", []):
+        h = bytes.fromhex(hh)
+        d = bytes.fromhex(dh)
+        touches_ammo = JEETS_GRANT_AMMO_IID in h or JEETS_GRANT_AMMO_IID in d
+        if touches_ammo and ammo_did is None:
+            continue  # melee weapon: no bolts
+        if JEETS_GRANT_WEAPON_IID in h and cross_le in d:
+            d = d.replace(cross_le, struct.pack("<I", weapon_did), 1)
+            if weapon_icon_did is not None and cross_ico_le in d:
+                d = d.replace(cross_ico_le, struct.pack("<I", weapon_icon_did), 1)
+        if touches_ammo and ammo_did is not None and bolts_le in d:
+            d = d.replace(bolts_le, struct.pack("<I", ammo_did), 1)
+            if ammo_icon_did is not None and bolts_ico_le in d:
+                d = d.replace(bolts_ico_le, struct.pack("<I", ammo_icon_did), 1)
+        new_pieces.append([h.hex(), d.hex()])
+    return {"kind": entry.get("kind", "data"), "seq": entry.get("seq", 0), "pieces": new_pieces}
+
+
+def build_jeets_dialogue_step_packets(
+    session: TurbineSession,
+    transfer: PendingZoneTransfer,
+    step: int,
+    combat_state: Optional[object] = None,
+    data_dir: Path = DEFAULT_DATA_DIR,
+    weapon_did: Optional[int] = None,
+    ammo_did: Optional[int] = None,
+    weapon_icon_did: Optional[int] = None,
+    ammo_icon_did: Optional[int] = None,
+) -> tuple[list[bytes], bool]:
+    """Build checksum-verified Jeets Shimis dialogue & quest-advancement packets for `step` (0..10).
+
+    For the weapon-grant step, pass `weapon_did` (and `ammo_did` for ranged picks, None for melee)
+    to hand out the weapon the player actually chose instead of the captured crossbow.
+    """
+    global _JEETS_STEPS_CACHE
+    if _JEETS_STEPS_CACHE is None:
+        path = data_dir / "jeets_dialogue.json.gz"
+        if not path.exists():
+            return [], True
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            _JEETS_STEPS_CACHE = json.load(fh)
+    steps = _JEETS_STEPS_CACHE or []
+    if step < 0 or step >= len(steps):
+        return [], True
+    if step == JEETS_WEAPON_GRANT_STEP and weapon_did is not None and weapon_icon_did is None:
+        for info in load_starter_weapon_map(data_dir).values():
+            if info.get("did") == weapon_did:
+                weapon_icon_did = info.get("icon_did")
+                if ammo_did is not None and ammo_icon_did is None:
+                    ammo_icon_did = info.get("ammo_icon_did")
+                break
+    frag_0250_map: dict[int, int] = {}
+    pkts: list[bytes] = []
+    for entry in steps[step]:
+        if step == JEETS_WEAPON_GRANT_STEP and weapon_did is not None:
+            entry = _apply_weapon_choice_to_entry(
+                entry,
+                weapon_did,
+                ammo_did,
+                weapon_icon_did=weapon_icon_did,
+                ammo_icon_did=ammo_icon_did,
+            )
+            if not entry["pieces"]:
+                continue
+        renum = _renumber_entry_subchannels(entry, combat_state, frag_0250_map)
+        p = _repack_stream_entry(session, renum, transfer, filter_other_players=False)
+        if p is not None:
+            pkts.append(p)
+    return pkts, (step + 1) >= len(steps)
+
+
+def parse_say_chat_message(sub_body: bytes) -> Optional[str]:
+    """Extract UTF-16LE local `/say` chat text from a C->S `0x80BD` `00 8e 00 a5 83` RPC."""
+    idx = sub_body.find(b"\x00\x8e\x00\xa5\x83")
+    if idx == -1:
+        return None
+    # Format after 5B RPC header: <u32 len> <flag 0x01> <u32 seq> <00 00 00> <u16 0x1097> <u8 char_cnt> <UTF-16LE>
+    marker = sub_body.find(b"\x10\x97\x00", idx)
+    if marker == -1 or marker + 4 >= len(sub_body):
+        return None
+    char_cnt = sub_body[marker + 3]
+    text_start = marker + 4
+    text_end = text_start + char_cnt * 2
+    if char_cnt == 0 or text_end > len(sub_body):
+        return None
+    try:
+        return sub_body[text_start:text_end].decode("utf-16-le", errors="ignore").strip()
+    except Exception:
+        return None
+
+
+_ZONE_SHORT_ALIASES: dict[str, str] = {
+    "grotto": "the_grotto",
+    "grotto_dungeon": "the_grotto",
+    "shore": "shipwreck_shore",
+    "beach": "shipwreck_shore",
+    "korthos": "korthos_village",
+    "harbor": "the_harbor",
+    "market": "the_marketplace",
+    "marketplace": "the_marketplace",
+    "jorasco": "house_jorasco_enclave",
+    "kundarak": "house_kundarak_enclave",
+    "cannith": "house_cannith_enclave",
+    "deneith": "house_deneith_enclave",
+    "phiarlan": "house_phiarlan_enclave",
+    "inspired": "the_inspired_quarter",
+    "gate": "the_gatekeepers_grove",
+    "gatekeepers": "the_gatekeepers_grove",
+    "hall": "hall_of_heroes_eberron",
+    "heroes": "hall_of_heroes_eberron",
+    "heyton": "heyton_s_rest",
+    "heytons": "heyton_s_rest",
+    "storehouse": "the_storehouse_s_secret",
+    "dinghy": "the_leaky_dinghy",
+    "tavern": "the_leaky_dinghy",
+}
+
+
+def resolve_zone_alias(query: str, data_dir: Path = DEFAULT_DATA_DIR) -> Optional[str]:
+    """Resolve a user-friendly zone name or alias to an available zone slug."""
+    q = (query or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not q:
+        return None
+    if q in _ZONE_SHORT_ALIASES:
+        return _ZONE_SHORT_ALIASES[q]
+    zones_dir = data_dir / "zones"
+    available = sorted(p.stem.replace(".json", "") for p in zones_dir.glob("*.json.gz")) if zones_dir.exists() else []
+    if q in available:
+        return q
+    for slug in available:
+        if q in slug:
+            return slug
+    return None

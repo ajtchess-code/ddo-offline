@@ -1,0 +1,14 @@
+{
+  "ddo_install_dir": "",
+  "ddobuilder_data_dir": "",
+  "world_name": "Offline Eberron",
+  "account_name": "offline_hero",
+  "subscription_name": "DDO_OFFLINE_SUB",
+  "language": "EN",
+  "bind_host": "127.0.0.1",
+  "gls_http_port": 8080,
+  "world_udp_port": 9000,
+  "chat_udp_port": 2900,
+  "database_path": "data/ddo_offline.db",
+  "capture_dir": "captures"
+}

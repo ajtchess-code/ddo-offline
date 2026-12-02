@@ -1,0 +1,53 @@
+{
+  "weapons": {
+    "Great Axe": {
+      "did": "0x7000B8F0",
+      "icon_did": "0x410051BB",
+      "ammo_did": null,
+      "ammo_icon_did": null,
+      "name": "Rusty Great Axe"
+    },
+    "Heavy Mace": {
+      "did": "0x7000B8F2",
+      "icon_did": "0x410050DC",
+      "ammo_did": null,
+      "ammo_icon_did": null,
+      "name": "Rusty Heavy Mace"
+    },
+    "Long Sword": {
+      "did": "0x7000B8F3",
+      "icon_did": "0x410051A8",
+      "ammo_did": null,
+      "ammo_icon_did": null,
+      "name": "Rusty Longsword"
+    },
+    "Quarterstaff": {
+      "did": "0x7000B8F1",
+      "icon_did": "0x4100516A",
+      "ammo_did": null,
+      "ammo_icon_did": null,
+      "name": "Moldy Quarterstaff"
+    },
+    "Light Crossbow and Bolts": {
+      "did": "0x7001580E",
+      "icon_did": "0x410022A9",
+      "ammo_did": "0x700033FB",
+      "ammo_icon_did": "0x41009995",
+      "name": "Moldy Light Crossbow + Bolts"
+    },
+    "Longbow and Arrows": {
+      "did": "0x70018C06",
+      "icon_did": "0x410050F8",
+      "ammo_did": "0x700033FA",
+      "ammo_icon_did": "0x410022F0",
+      "name": "Moldy Longbow + Arrows"
+    },
+    "Rapier": {
+      "did": "0x7000B8F4",
+      "icon_did": "0x4100517A",
+      "ammo_did": null,
+      "ammo_icon_did": null,
+      "name": "Rusty Rapier"
+    }
+  }
+}

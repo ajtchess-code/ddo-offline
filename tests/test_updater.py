@@ -1,0 +1,96 @@
+"""Unit tests for the GitHub auto-updater and zone catalog seed loader."""
+
+from __future__ import annotations
+
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from ddo_offline.updater import apply_zip_update, load_install_meta
+from ddo_offline.zone_importer import list_imported_zones, list_zone_portals, seed_zone_catalog_if_empty
+
+
+class TestUpdaterAndSeed(unittest.TestCase):
+    def test_zone_catalog_seeds_clean_database(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "ddo_offline.db"
+            res = seed_zone_catalog_if_empty(db_path=db_path)
+            self.assertEqual(res["zones"], 18)
+            self.assertEqual(res["portals"], 19)
+            self.assertGreater(res["spawns"], 1000)
+
+            zones = list_imported_zones(db_path=db_path)
+            self.assertEqual(len(zones), 18)
+            portals = list_zone_portals(db_path=db_path)
+            self.assertEqual(len(portals), 19)
+
+            # Second call is a no-op unless force=True
+            res2 = seed_zone_catalog_if_empty(db_path=db_path)
+            self.assertEqual(res2["zones"], 0)
+
+    def test_apply_zip_update_preserves_player_saves_and_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ddo_offline").mkdir(parents=True)
+            (root / "ddo_offline" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+            (root / "ddo_offline" / "obsolete_old.py").write_text("# old\n", encoding="utf-8")
+            (root / "data").mkdir(parents=True)
+            (root / "captures").mkdir(parents=True)
+            (root / "captures" / "my_capture.jsonl").write_text("keep-me\n", encoding="utf-8")
+
+            # Player custom config & saved character DB
+            (root / "config.json").write_text(
+                json.dumps({"ddo_install_dir": "D:/Games/DDO", "world_name": "My Eberron"}),
+                encoding="utf-8",
+            )
+            db_path = root / "data" / "ddo_offline.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE offline_roster (id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("INSERT INTO offline_roster (name) VALUES ('MySavedHero')")
+            conn.commit()
+            conn.close()
+
+            # Build a fake GitHub zipball containing a new version + attempted overwrite of config/db
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                prefix = "ajtchess-code-ddo-offline-abc1234/"
+                zf.writestr(prefix + "ddo_offline/__init__.py", '__version__ = "0.3.0"\n')
+                zf.writestr(prefix + "ddo_offline/cli.py", "def main(): return 0\n")
+                zf.writestr(prefix + "data/starter_weapons.json", '{"weapons": {}}\n')
+                zf.writestr(prefix + "config.json", '{"ddo_install_dir": "SHOULD_NOT_OVERWRITE"}')
+                zf.writestr(prefix + "data/ddo_offline.db", b"CORRUPT_IF_WRITTEN")
+                zf.writestr(prefix + "README.md", "# Updated README\n")
+
+            res = apply_zip_update(
+                buf.getvalue(),
+                app_root=root,
+                remote_version="0.3.0",
+                remote_commit="abc1234567890",
+                repo="ajtchess-code/ddo-offline",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["version"], "0.3.0")
+            self.assertEqual(res["commit_sha"], "abc1234567890")
+            self.assertFalse((root / "ddo_offline" / "obsolete_old.py").exists())
+            self.assertTrue((root / "ddo_offline" / "cli.py").is_file())
+            self.assertIn("Updated README", (root / "README.md").read_text(encoding="utf-8"))
+
+            # Verify player config, saves, and captures were NEVER touched!
+            cfg = json.loads((root / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["ddo_install_dir"], "D:/Games/DDO")
+            self.assertEqual((root / "captures" / "my_capture.jsonl").read_text(encoding="utf-8"), "keep-me\n")
+            conn = sqlite3.connect(str(db_path))
+            names = [r[0] for r in conn.execute("SELECT name FROM offline_roster").fetchall()]
+            conn.close()
+            self.assertEqual(names, ["MySavedHero"])
+
+            meta = load_install_meta(root)
+            self.assertEqual(meta["commit_sha"], "abc1234567890")
+
+
+if __name__ == "__main__":
+    unittest.main()
