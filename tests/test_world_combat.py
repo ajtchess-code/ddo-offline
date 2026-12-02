@@ -405,6 +405,111 @@ class TestWorldCombatAndPortals(unittest.TestCase):
         for item in OFFLINE_STORE_CATALOG:
             self.assertIn(item["id"], STORE_ITEM_ICON_DIDS)
 
+    def test_live_weapon_equip_unequip_and_dedup(self) -> None:
+        """Verify live C->S Action_Unequip + Action_Equip (e.g. Moldy Quarterstaff) equips into Main Hand & 3D hands."""
+        from ddo_offline.ddo_world_flow import (
+            JEETS_GRANT_AMMO_IID,
+            JEETS_GRANT_WEAPON_IID,
+            JEETS_WEAPON_GRANT_STEP,
+            PendingZoneTransfer,
+            build_jeets_dialogue_step_packets,
+        )
+        from ddo_offline.world_combat import parse_equip_actions
+
+        s = TurbineSession(channel="zone", endpoint=("127.0.0.1", 10548), session_id=2)
+        s.seq_server = 2
+        player_iid = bytes.fromhex("e114080000002a02")
+        st = LiveZoneCombatState.create_for_zone("the_grotto", "Fatecraft", class_did=0x7000000B)
+        tr = PendingZoneTransfer(
+            handoff_token=b"\x01" * 8,
+            char_iid=player_iid,
+            char_name="Fatecraft",
+            entity_did=0x7002DFBA,
+            gender_enum=0x2000,
+            subscription="DDO_OFFLINE_SUB",
+        )
+        # Grant Moldy Quarterstaff (0x7000B8F1) via Jeets Step 6 and register it
+        st.register_item(JEETS_GRANT_WEAPON_IID, 0x7000B8F1, "Quarterstaff")
+        build_jeets_dialogue_step_packets(
+            s, tr, step=JEETS_WEAPON_GRANT_STEP, combat_state=st, weapon_did=0x7000B8F1, ammo_did=None
+        )
+        self.assertEqual(st.entity_seqs[JEETS_GRANT_WEAPON_IID], 6)
+        self.assertEqual(st.entity_0300_seqs[JEETS_GRANT_WEAPON_IID], 1)
+
+        # Real live C->S packet body: Action_Unequip(37d5) + Action_Equip(d9db = Moldy Quarterstaff)
+        c2s_equip = bytes.fromhex(
+            "034002010127811600ac68f09890de8541808b129790de8541016c01000080808080000000015454545454545454fafafafa"
+            "000000021094691e020009648e000000005a75442500705fc137d517b004002a036dd0000000008053450010018063560010"
+            "e0ffffffff648cff658c5700d50d9542f4203d42f2d85b433e9c033f00000000000000001a945bbf039be114080000002a02"
+            "648dd9db17b004002a03fee9969890de85411094691e020009648e000000005a75302500705fc1d9db17b004002a036dd000"
+            "0000008053450010018063560010e0ffffffff648cff658c5700d50d9542f4203d42f2d85b433e9c033f0000000000000000"
+            "1a945bbf039be114080000002a02648dd9db17b004002a03fee9969890de854100000000"
+        )
+        parsed = parse_equip_actions(c2s_equip)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0][0], 0x70002544)
+        self.assertEqual(parsed[0][1], bytes.fromhex("37d517b004002a03"))
+        self.assertEqual(parsed[1][0], 0x70002530)
+        self.assertEqual(parsed[1][1], JEETS_GRANT_WEAPON_IID)
+
+        eq_pkts = st.handle_equip_actions(s, player_iid, c2s_equip)
+        self.assertGreaterEqual(len(eq_pkts), 1)
+        for p in eq_pkts:
+            self._assert_valid_world_packet(s, p)
+        blob = b"".join(eq_pkts)
+        # Main hand slot (0x40002000), CachedSlot_Weapon1 (0x4F8B), Staff stance (CL_HandRight=11, CL_CombatStyle=9), 3D attach!
+        self.assertIn(bytes.fromhex("0007c700200040"), blob)
+        self.assertIn(b"\x00\x4f\x8b" + JEETS_GRANT_WEAPON_IID, blob)
+        self.assertIn(bytes.fromhex("004640000b"), blob)
+        self.assertIn(bytes.fromhex("00463a0009"), blob)
+        self.assertIn(b"\x03\x00\x02\x01\x00" + JEETS_GRANT_WEAPON_IID + b"\x53\x1b\x00", blob)
+        self.assertEqual(st.equipped_weapon_iid, JEETS_GRANT_WEAPON_IID)
+
+        # Ring-buffer re-transmission with same timestamp must deduplicate cleanly!
+        self.assertEqual(st.handle_equip_actions(s, player_iid, c2s_equip), [])
+
+        # Ammo equip (`0x700056D5`) equips into Ammo slot (`0x40008000`) + `Inventory_CachedSlot_Ammo` (`0x4F8D`)
+        st.register_item(JEETS_GRANT_AMMO_IID, 0x700033FB, "Moldy Bolts")
+        ammo_c2s = b"\x5a\x75\xd5\x56\x00\x70\x5f\xc1" + JEETS_GRANT_AMMO_IID + b"\x64\x8d" + JEETS_GRANT_AMMO_IID + b"\x11" * 8
+        ammo_pkts = st.handle_equip_actions(s, player_iid, ammo_c2s)
+        self.assertEqual(len(ammo_pkts), 1)
+        self._assert_valid_world_packet(s, ammo_pkts[0])
+        self.assertIn(bytes.fromhex("0007c700800040"), ammo_pkts[0])
+        self.assertIn(b"\x00\x4f\x8d" + JEETS_GRANT_AMMO_IID, ammo_pkts[0])
+
+    def test_smooth_movement_physics_and_ssg_velocity_flags(self) -> None:
+        """Verify exact SSG 0x75 velocity flag bitmasks (0x0000/0x0200/0x0400/0x0600) & smooth start acceleration."""
+        import struct
+        from ddo_offline.world_combat import build_physics_ack_75_sub_object
+
+        s_idle = build_physics_ack_75_sub_object(1, 10, 0x578C65DF, 48.0, 121.0, 208.5, 0x80, vx=0.0, vy=0.0)
+        s_fwd = build_physics_ack_75_sub_object(2, 11, 0x578C65DF, 48.0, 121.0, 208.5, 0x80, vx=0.0, vy=6.93)
+        s_str = build_physics_ack_75_sub_object(3, 12, 0x578C65DF, 48.0, 121.0, 208.5, 0x80, vx=-6.93, vy=0.0)
+        s_diag = build_physics_ack_75_sub_object(4, 13, 0x578C65DF, 48.0, 121.0, 208.5, 0x80, vx=-4.9, vy=4.9)
+
+        self.assertEqual(s_idle[6:10], bytes.fromhex("2d000000"))  # 45B, flags=0x0000
+        self.assertEqual(s_fwd[6:10], bytes.fromhex("31000004"))   # 49B, flags=0x0400 (1 float vy)
+        self.assertEqual(s_str[6:10], bytes.fromhex("31000002"))   # 49B, flags=0x0200 (1 float vx)
+        self.assertEqual(s_diag[6:10], bytes.fromhex("35000006"))  # 53B, flags=0x0600 (2 floats vx, vy)
+
+        # Verify smooth acceleration on tick 1 from rest (trapezoidal ramp ~0.19m instead of instant 0.693m jump)
+        s = TurbineSession(channel="zone", endpoint=("127.0.0.1", 10548), session_id=2)
+        s.seq_server = 2
+        st = LiveZoneCombatState.create_for_zone("the_grotto", "Fatecraft", class_did=0x7000000B)
+        start_y = st.pos_y
+        # 1 moving tick at yaw=0x00 (due North, +Y)
+        pkt_start = bytearray(bytes.fromhex(
+            "0340027004272e000056d74c0aaa6785419ab17b08aa678541010a000000808080f8000000000000000000000000fcfcfcfc00000000"
+        ))
+        ack = st.handle_movement_packet(s, bytes(pkt_start))
+        assert ack is not None
+        self._assert_valid_world_packet(s, ack)
+        step1_dy = st.pos_y - start_y
+        self.assertGreater(step1_dy, 0.10)
+        self.assertLess(step1_dy, 0.45)  # Smoothly ramped, not an instant 0.693m forward snap!
+        # Forward-only ACK must use flags=0x0400 (not 0x0600 with zero vx!)
+        self.assertIn(bytes.fromhex("7531000004"), ack)
+
 
 if __name__ == "__main__":
     unittest.main()

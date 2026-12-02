@@ -882,6 +882,15 @@ def _renumber_entry_subchannels(
                 combat_state.entity_seqs[eiid] = (orig_seq + 1) & 0xFFFF
             else:
                 struct.pack_into("<H", h, 4, combat_state.next_entity_seq(eiid))
+        elif len(h) >= 13 and h[:3] == b"\x03\x00\x02":
+            eiid = bytes(h[5:13])
+            orig_seq = struct.unpack_from("<H", h, 3)[0]
+            seq_map = getattr(combat_state, "entity_0300_seqs", None)
+            if isinstance(seq_map, dict):
+                if eiid not in seq_map:
+                    seq_map[eiid] = (orig_seq + 1) & 0xFFFF or 1
+                else:
+                    struct.pack_into("<H", h, 3, combat_state.next_entity_0300_seq(eiid))
         new_pieces.append([h.hex(), dh])
     return {"kind": entry.get("kind", "data"), "seq": entry.get("seq", 0), "pieces": new_pieces}
 

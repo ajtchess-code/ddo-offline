@@ -123,11 +123,12 @@ class TestMovement(unittest.TestCase):
         st, s = self._state()
         st.handle_movement_packet(s, _move_sub(100, b"\x80\x80\x80\x80", b"\x00\x00\x00\x00"))
         x0, y0 = st.pos_x, st.pos_y
-        # Two ticks: one running north (yaw 0x00), one running east (yaw 0x40)
+        # Two ticks: one running north (yaw 0x00), one running east (yaw 0x40) with smooth acceleration
         st.handle_movement_packet(s, _move_sub(102, b"\x80\x80\xf8\xf8", b"\x00\x00\x00\x40"))
-        step = 0.693
-        self.assertAlmostEqual(st.pos_y - y0, step, places=3)  # north tick (heading 0x00 is valid!)
-        self.assertAlmostEqual(st.pos_x - x0, step, places=3)  # east tick
+        self.assertGreater(st.pos_y - y0, 0.25)  # north tick (heading 0x00 is valid!)
+        self.assertLess(st.pos_y - y0, 0.70)
+        self.assertGreater(st.pos_x - x0, 0.15)  # east tick used its own heading
+        self.assertLess(st.pos_x - x0, 0.70)
 
     def test_stop_sends_one_ack_then_stays_quiet(self) -> None:
         st, s = self._state()

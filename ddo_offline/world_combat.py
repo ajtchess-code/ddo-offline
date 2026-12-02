@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 
 from .ddo_world_flow import inspect_zone_stream_state, pack_world_packet
-from .turbine_protocol import ACTION_DATA, TurbineSession
+from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .wire_properties import (
     CLASS_DID_INFO,
     encode_packed_uint,
@@ -52,6 +52,58 @@ PROP_CONSTITUTION = 0x10000810       # 48 10
 PROP_INTELLIGENCE = 0x10000812       # 48 12
 PROP_WISDOM = 0x10000811             # 48 11
 PROP_CHARISMA = 0x10000813           # 48 13
+
+# Verified Equipment & 3D Attachment Property IDs (from live #3317 / #6085 / #6086 / #6421 / #16495)
+PROP_RENDER_ORIENTATION_FRAME = 0x000002C5  # 02 c5
+PROP_RENDER_OPACITY = 0x000002C9            # 02 c9 (float32 1.0 = visible)
+PROP_CONTAINER_SLOT = 0x000007C7            # 07 c7 (BitField32: 0x40000000=Equip, 0x80000000=Backpack)
+PROP_RENDER_DRAW_MESHES = 0x0000085B        # 08 5b (Bool: 1 = draw 3D weapon mesh)
+PROP_CL_COMBAT_STYLE = 0x1000063A           # 46 3a (Enum: 1=1hand, 3=Axe, 4=Bow, 5=Crossbow, 9=Staff, 12=Unarmed)
+PROP_CL_HAND_RIGHT = 0x10000640             # 46 40 (Enum: 0=Invalid, 2=Sword, 3=Axe, 5=Bow, 8=CrossBow, 11=Staff)
+PROP_CACHED_ARMOR = 0x10000F8A              # 4f 8a (InstanceID, private 02 40 5e)
+PROP_CACHED_WEAPON1 = 0x10000F8B            # 4f 8b (InstanceID, private 02 40 5e)
+PROP_CACHED_WEAPON2 = 0x10000F8C            # 4f 8c (InstanceID, private 02 40 5e)
+PROP_CACHED_AMMO = 0x10000F8D               # 4f 8d (InstanceID, private 02 40 5e)
+PROP_CURRENT_ACTION = 0x10001A74            # 5a 74 (DID: 0 = idle / clear action lock)
+
+# Container_Slot BitField32 values (1 << (enum_val - 1))
+SLOT_EQUIP_ARMOR = 0x40000008
+SLOT_EQUIP_WEAPON1 = 0x40002000
+SLOT_EQUIP_WEAPON2 = 0x40004000
+SLOT_EQUIP_AMMO = 0x40008000
+SLOT_BACKPACK_BASE = 0x80000000
+
+# Live-verified C->S `5a 75 <4B action_did> 5f c1 <8B item_iid>` Equip & Unequip Action DIDs
+ACTION_UNEQUIP_DIDS: frozenset[int] = frozenset({
+    0x70002544,  # Action_Unequip
+})
+ACTION_EQUIP_AMMO_DIDS: frozenset[int] = frozenset({
+    0x700056D5,  # Action_Equip_Ammo (#6421)
+})
+ACTION_EQUIP_DIDS: frozenset[int] = frozenset({
+    0x70002530,  # Action_Equip (standard melee/staff/armor)
+    0x70005D78,  # Action_Equip_Crossbow (#6084)
+    0x700056D5,  # Action_Equip_Ammo (#6421)
+    0x7000252D,  # Variant equip action (ddo_korthos.pcapng)
+    0x7000252F,  # Variant equip action
+    0x700029BF,  # Variant equip action
+    0x7000459C,  # Variant equip action
+    0x70005D79,  # Variant equip action
+})
+
+# Weapon combat style & damage table for Jeets starter weapons + ammo
+# (hand_right enum, combat_style enum, damage_max, is_ammo, display_name)
+_WEAPON_STYLE_BY_DID: dict[int, tuple[int, int, int, bool, str]] = {
+    0x7000B8F0: (3, 3, 12, False, "Rusty Great Axe"),
+    0x7000B8F1: (11, 9, 8, False, "Moldy Quarterstaff"),
+    0x7000B8F2: (2, 1, 8, False, "Rusty Heavy Mace"),
+    0x7000B8F3: (2, 1, 8, False, "Rusty Longsword"),
+    0x7000B8F4: (2, 1, 7, False, "Rusty Rapier"),
+    0x7001580E: (8, 5, 8, False, "Moldy Crossbow"),
+    0x70018C06: (5, 4, 8, False, "Moldy Longbow"),
+    0x700033FB: (0, 0, 0, True, "Moldy Bolts"),
+    0x700033FA: (0, 0, 0, True, "Moldy Arrows"),
+}
 
 # Base level-1 stat profiles by class name (real DDO tabletop defaults)
 _CLASS_PROFILES: dict[str, dict[str, int]] = {
@@ -143,6 +195,59 @@ def build_entity_prop_sub_object(
     data = b"\x00" + encode_prop_id(prop_id) + value_bytes
     prefix = b"\x04\x00\x01\x00" + struct.pack("<H", seq_u16 & 0xFFFF) + entity_iid[:8] + b"\x5F"
     return _encode_compact_len_5f(prefix, len(data)) + data
+
+
+def build_private_prop_sub_object(seq_u16: int, prop_id: int, value_bytes: bytes) -> bytes:
+    """Build a `02 40 01 00 <seq> 5e <len> 00 <prop_id> <val>` private player property update (e.g. CachedSlot)."""
+    data = b"\x00" + encode_prop_id(prop_id) + value_bytes
+    prefix = b"\x02\x40\x01\x00" + struct.pack("<H", seq_u16 & 0xFFFF) + b"\x5E"
+    return _encode_compact_len_5f(prefix, len(data)) + data
+
+
+def build_entity_attach_53_sub_object(
+    seq_u16: int,
+    item_iid: bytes,
+    player_iid: bytes,
+    attach: bool = True,
+    game_time: Optional[float] = None,
+) -> bytes:
+    """Build a `03 00 02 <seq> <item_iid> 53` 3D hand-attach / detach transform (matches live #6085 & #5928)."""
+    t_val = float(game_time) if game_time is not None else turbine_server_time()
+    if attach:
+        # Exact match to live #6085: attach weapon mesh to player's right hand bone
+        data = b"\x00\x04" + struct.pack("<d", t_val) + b"\x0C" + player_iid[:8] + bytes.fromhex("1001000000010000")
+    else:
+        # Exact match to live #5928: detach item mesh back into inventory container
+        data = b"\x00\x04" + struct.pack("<d", t_val) + b"\x04" + player_iid[:8] + bytes.fromhex("900000")
+    hdr = b"\x03\x00\x02" + struct.pack("<H", seq_u16 & 0xFFFF) + item_iid[:8] + b"\x53" + struct.pack("<H", len(data))
+    return hdr + data
+
+
+def parse_equip_actions(sub_body: bytes) -> list[tuple[int, bytes, bytes]]:
+    """Extract ordered `(action_did, item_iid, action_ts_8b)` tuples for all equip/unequip actions in `sub_body`.
+
+    Handles packets carrying multiple chained actions (e.g. `Action_Unequip` followed by `Action_Equip`
+    when swapping into a two-handed Quarterstaff or replacing a held weapon).
+    """
+    out: list[tuple[int, bytes, bytes]] = []
+    pos = 0
+    n = len(sub_body)
+    while True:
+        idx = sub_body.find(b"\x5A\x75", pos)
+        if idx == -1 or idx + 16 > n:
+            break
+        if sub_body[idx + 6 : idx + 8] == b"\x5F\xC1":
+            adid = struct.unpack_from("<I", sub_body, idx + 2)[0]
+            if adid in ACTION_EQUIP_DIDS or adid in ACTION_UNEQUIP_DIDS:
+                item_iid = sub_body[idx + 8 : idx + 16]
+                # Action timestamp sits right after `64 8d <8B target_iid>` (~95 bytes after 5a 75)
+                ts_bytes = b""
+                p64 = sub_body.find(b"\x64\x8D", idx + 16, min(n, idx + 140))
+                if p64 != -1 and p64 + 18 <= n:
+                    ts_bytes = sub_body[p64 + 10 : p64 + 18]
+                out.append((adid, item_iid, ts_bytes))
+        pos = idx + 2
+    return out
 
 
 def build_server_chat_sub_object(seq_u16: int, msg_counter: int, text: str) -> bytes:
@@ -262,18 +367,29 @@ def build_physics_ack_75_sub_object(
 ) -> bytes:
     """Build a live-verified `03 40 05 <seq> 75` Server Physics Reconciliation ACK!
 
-    - Standing (`vx == 0 and vy == 0`): 45B (`flags=0x0000`, `75 2d 00`, matching `#01266`/`#05131`)
-    - Moving (`vx != 0 or vy != 0`): 53B (`flags=0x0600`, `75 35 00` + `vx, vy` floats, matching `#05160`!)
+    Exact SSG bitmask flags verified from `ddo_korthos.pcapng`:
+      - Standing (`vx == 0 and vy == 0`): 45B (`flags=0x0000`, `75 2d 00`, 0 floats, `#1318`)
+      - Strafe only (`vx != 0 and vy == 0`): 49B (`flags=0x0200`, `75 31 00`, 1 float `vx`, `#5149`)
+      - Forward/back only (`vx == 0 and vy != 0`): 49B (`flags=0x0400`, `75 31 00`, 1 float `vy`, `#5239`)
+      - Diagonal (`vx != 0 and vy != 0`): 53B (`flags=0x0600`, `75 35 00`, 2 floats `vx, vy`, `#5161`)
     """
-    if vx != 0.0 or vy != 0.0:
+    has_vx = abs(float(vx)) >= 1e-3
+    has_vy = abs(float(vy)) >= 1e-3
+    if has_vx or has_vy:
+        fl_hi = (0x02 if has_vx else 0x00) | (0x04 if has_vy else 0x00)
+        vel_bytes = b""
+        if has_vx:
+            vel_bytes += struct.pack("<f", float(vx))
+        if has_vy:
+            vel_bytes += struct.pack("<f", float(vy))
         body = (
-            b"\x00\x06"
+            bytes([0x00, fl_hi])
             + struct.pack("<II", client_tick & 0xFFFFFFFF, cell_id & 0xFFFFFFFF)
             + b"\x00"
             + struct.pack("<fff", float(x), float(y), float(z))
             + bytes([yaw_byte & 0xFF])
             + b"\x01"
-            + struct.pack("<ff", float(vx), float(vy))
+            + vel_bytes
             + _PHYSICS_75_MOVING_TRAILER
         )
     else:
@@ -336,17 +452,25 @@ class LiveZoneCombatState:
     sub_seq_0340_05: int = 0x000D
     sub_seq_0400: int = 0x0100
     entity_seqs: dict[bytes, int] = field(default_factory=dict)
+    entity_0300_seqs: dict[bytes, int] = field(default_factory=dict)
     msg_seq: int = 0x0800
     cell_id: int = 0x578C65DF
     pos_x: float = 48.0
     pos_y: float = 121.0
     pos_z: float = 208.5
+    vel_x: float = 0.0
+    vel_y: float = 0.0
     yaw_byte: int = 0xEA
     last_physics_tick: int = -1
     last_ack_tick: int = -1
     last_ack_wall: float = 0.0
     was_moving: bool = False
     last_attack_ts: float = 0.0
+    equipped_weapon_iid: bytes = b""
+    equipped_ammo_iid: bytes = b""
+    registered_items: dict[bytes, tuple[int, str]] = field(default_factory=dict)
+    processed_equip_keys: set[tuple[int, bytes, bytes]] = field(default_factory=set)
+    next_backpack_slot: int = 5
     monsters: dict[bytes, LiveMonster] = field(default_factory=dict)
     spawn_names: dict[bytes, tuple[int, str]] = field(default_factory=dict)
 
@@ -378,6 +502,23 @@ class LiveZoneCombatState:
         v = self.sub_seq_0400
         self.sub_seq_0400 = (self.sub_seq_0400 + 1) & 0xFFFF or 1
         return v
+
+    def next_entity_0300_seq(self, entity_iid: bytes) -> int:
+        """Next contiguous `03 00 02` entity transform/attach sequence number for `entity_iid`."""
+        key = entity_iid[:8]
+        v = self.entity_0300_seqs.get(key, 1)
+        self.entity_0300_seqs[key] = (v + 1) & 0xFFFF or 1
+        return v
+
+    def register_item(self, item_iid: bytes, item_did: int, name: str = "") -> None:
+        """Record an inventory item's entity DID & display name so live Equip sets the exact stance & damage."""
+        if len(item_iid) >= 8 and item_did:
+            self.registered_items[item_iid[:8]] = (int(item_did), str(name or ""))
+
+    def _alloc_backpack_slot(self) -> int:
+        slot_num = self.next_backpack_slot
+        self.next_backpack_slot = 5 + ((self.next_backpack_slot - 4) % 16)
+        return SLOT_BACKPACK_BASE | slot_num
 
     def next_msg_seq(self) -> int:
         self.msg_seq = (self.msg_seq + 1) & 0xFFFF
@@ -492,49 +633,83 @@ class LiveZoneCombatState:
                 dt = diff
         self.last_physics_tick = client_tick
 
-        # Integrate EVERY tick we haven't simulated yet using that tick's own input and heading.
-        # (Using only the newest slot for all `dt` ticks made the server drift from the client whenever
-        # the player turned, started or stopped between packets -> the snap/slide after stopping.)
+        # Integrate EVERY tick we haven't simulated yet using smooth trapezoidal velocity integration
+        # (matching live DDO's ~1.8-tick acceleration ramp, ~0.6-tick braking ramp, backpedal/strafe
+        # speed ratios, and uphill cos^2(slope) speed projection measured from `ddo_korthos.pcapng`).
         if dt <= len(ticks):
             sim_ticks = ticks[-dt:]
         else:
             sim_ticks = [ticks[0]] * (dt - len(ticks)) + ticks
-        run_speed_mps = 6.93  # Live DDO run speed from `#05148`/`#05160`
-        speed_per_tick = run_speed_mps / 10.0  # client physics runs at 10 ticks/sec (measured)
+        run_speed_mps = 6.93  # Live DDO flat run speed (`#5239`/`#5387`)
+        tick_sec = 0.1        # client physics runs at 10 ticks/sec
+        max_accel_dv = run_speed_mps / 1.8
+        max_decel_dv = run_speed_mps / 0.6
         moved = False
         for mb, yb in sim_ticks:
             f_in, s_in = decode_c2s_move_byte(mb)
-            if f_in == 0.0 and s_in == 0.0:
-                continue
+            if f_in < 0.0:
+                f_in *= 0.65  # DDO backpedal speed
+            s_in *= 0.95      # DDO strafe speed
             mag_in = math.hypot(f_in, s_in)
-            nf = f_in / mag_in if mag_in > 1.0 else f_in
-            ns = s_in / mag_in if mag_in > 1.0 else s_in
+            if mag_in > 1.0:
+                f_in /= mag_in
+                s_in /= mag_in
             theta = (yb / 256.0) * (2.0 * math.pi)
-            # World displacement: Forward = (sin(theta), cos(theta)), Right = (cos(theta), -sin(theta))
-            self.pos_x += (nf * math.sin(theta) + ns * math.cos(theta)) * speed_per_tick
-            self.pos_y += (nf * math.cos(theta) - ns * math.sin(theta)) * speed_per_tick
-            moved = True
+            # World velocity target: Forward = (sin(theta), cos(theta)), Right = (cos(theta), -sin(theta))
+            tvx = (f_in * math.sin(theta) + s_in * math.cos(theta)) * run_speed_mps
+            tvy = (f_in * math.cos(theta) - s_in * math.sin(theta)) * run_speed_mps
+            # Uphill slope projection: moving up terrain of slope alpha slows horizontal progress by cos^2(alpha)
+            if tvx != 0.0 or tvy != 0.0:
+                probe_x = self.pos_x + tvx * tick_sec
+                probe_y = self.pos_y + tvy * tick_sec
+                probe_z = sample_zone_ground_z(self.zone_slug, probe_x, probe_y, self.pos_z)
+                dz_up = probe_z - self.pos_z
+                if dz_up > 0.01:
+                    horiz = max(0.2, math.hypot(tvx, tvy) * tick_sec)
+                    cos2 = (horiz * horiz) / (horiz * horiz + dz_up * dz_up)
+                    tvx *= cos2
+                    tvy *= cos2
+            dvx = tvx - self.vel_x
+            dvy = tvy - self.vel_y
+            dvm = math.hypot(dvx, dvy)
+            max_dv = max_decel_dv if (tvx == 0.0 and tvy == 0.0) else max_accel_dv
+            if dvm > max_dv:
+                nvx = self.vel_x + dvx * (max_dv / dvm)
+                nvy = self.vel_y + dvy * (max_dv / dvm)
+            else:
+                nvx, nvy = tvx, tvy
+            dx = 0.5 * (self.vel_x + nvx) * tick_sec
+            dy = 0.5 * (self.vel_y + nvy) * tick_sec
+            self.vel_x, self.vel_y = nvx, nvy
+            if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                self.pos_x += dx
+                self.pos_y += dy
+                self.pos_z = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
+                moved = True
         self.yaw_byte = last_yaw
-        if moved:
-            self.pos_z = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
 
-        # Velocity reported in the ACK reflects the NEWEST input only.
+        # Velocity reported in the ACK reflects current local velocity (snapped cleanly to exact SSG axis flags).
         fwd, strafe = decode_c2s_move_byte(ticks[-1][0])
-        local_vx = 0.0
-        local_vy = 0.0
-        if fwd != 0.0 or strafe != 0.0:
-            mag_in = math.hypot(fwd, strafe)
-            local_vx = (strafe / mag_in if mag_in > 1.0 else strafe) * run_speed_mps
-            local_vy = (fwd / mag_in if mag_in > 1.0 else fwd) * run_speed_mps
+        theta_now = (last_yaw / 256.0) * (2.0 * math.pi)
+        local_vx = self.vel_x * math.cos(theta_now) - self.vel_y * math.sin(theta_now)
+        local_vy = self.vel_x * math.sin(theta_now) + self.vel_y * math.cos(theta_now)
+        if strafe == 0.0 and abs(local_vx) < 0.6:
+            local_vx = 0.0
+        if fwd == 0.0 and abs(local_vy) < 0.6:
+            local_vy = 0.0
+        if fwd == 0.0 and strafe == 0.0 and math.hypot(self.vel_x, self.vel_y) < 0.2:
+            self.vel_x = 0.0
+            self.vel_y = 0.0
+            local_vx = 0.0
+            local_vy = 0.0
 
-        # Throttle authoritative `03 40 05 ... 75` physics ACKs: every 6 ticks while moving, every 8 ticks
-        # while idle (~0.8s, well inside DDO's ~29-tick unacked prediction window so standing still while
-        # reading NPC dialogue NEVER fills the client buffer and locks movement!). Also send immediately
-        # when the player stops so the client settles cleanly without drifting.
-        is_moving = fwd != 0.0 or strafe != 0.0
+        # Throttle authoritative `03 40 05 ... 75` physics ACKs: every 5 ticks while moving (matching SSG's
+        # 4-6 tick cadence in `ddo_korthos.pcapng`), every 8 ticks while idle (~0.8s, well inside DDO's
+        # ~29-tick unacked prediction window). Send immediately once movement finishes settling to rest.
+        is_moving = (fwd != 0.0 or strafe != 0.0 or abs(local_vx) > 0.0 or abs(local_vy) > 0.0)
         just_stopped = (not is_moving) and self.was_moving
         self.was_moving = is_moving
-        min_gap = 6 if is_moving else 8
+        min_gap = 5 if is_moving else 8
         if (
             not just_stopped
             and self.last_ack_tick >= 0
@@ -555,6 +730,260 @@ class LiveZoneCombatState:
             vy=local_vy,
         )
         return pack_combat_sub_objects(session, [sub75])
+
+    def handle_equip_actions(
+        self,
+        session: TurbineSession,
+        player_iid: bytes,
+        sub_body: bytes,
+    ) -> list[bytes]:
+        """Process live C->S `Action_Equip` / `Action_Unequip` actions and emit SSG-accurate S->C updates!
+
+        Updates `Container_Slot` (`0x07C7`), `Inventory_CachedSlot_Weapon1/Ammo` (`0x10000F8B`/`0x10000F8D`),
+        3D hand attachment (`03 00 02 ... 53`), `Render_DrawMeshes`/`Render_Opacity`, `CL_HandRight` &
+        `CL_CombatStyle`, and clears `Action@Agent.m_didCurrentAction` (`0x10001A74`).
+        """
+        raw_actions = parse_equip_actions(sub_body)
+        if not raw_actions:
+            return []
+
+        # Deduplicate DDO's 4-tick 0x27 ring buffer using (action_did, item_iid, action_ts_bytes)
+        actions: list[tuple[int, bytes]] = []
+        for adid, item_iid, ts_b in raw_actions:
+            dedup_key = (adid, item_iid, ts_b)
+            if dedup_key in self.processed_equip_keys:
+                continue
+            self.processed_equip_keys.add(dedup_key)
+            if len(self.processed_equip_keys) > 256:
+                self.processed_equip_keys.clear()
+                self.processed_equip_keys.add(dedup_key)
+            actions.append((adid, item_iid))
+        if not actions:
+            return []
+
+        will_equip_weapon = any(
+            adid in ACTION_EQUIP_DIDS and adid not in ACTION_EQUIP_AMMO_DIDS
+            and not self._is_ammo_item(item_iid, adid)
+            for adid, item_iid in actions
+        )
+        subs: list[bytes] = []
+        unequipped_iids: set[bytes] = set()
+
+        for adid, item_iid in actions:
+            if adid in ACTION_UNEQUIP_DIDS:
+                unequipped_iids.add(item_iid)
+                bp_slot = self._alloc_backpack_slot()
+                subs.append(
+                    build_entity_prop_sub_object(
+                        self.next_entity_seq(item_iid),
+                        item_iid,
+                        PROP_CONTAINER_SLOT,
+                        struct.pack("<I", 0),
+                    )
+                )
+                subs.append(
+                    build_entity_prop_sub_object(
+                        self.next_entity_seq(item_iid),
+                        item_iid,
+                        PROP_CONTAINER_SLOT,
+                        struct.pack("<I", bp_slot),
+                    )
+                )
+                subs.append(
+                    build_entity_attach_53_sub_object(
+                        self.next_entity_0300_seq(item_iid),
+                        item_iid,
+                        player_iid,
+                        attach=False,
+                    )
+                )
+                if item_iid == self.equipped_weapon_iid:
+                    self.equipped_weapon_iid = b""
+                    if not will_equip_weapon:
+                        subs.append(
+                            build_private_prop_sub_object(
+                                self.next_chat_seq(),
+                                PROP_CACHED_WEAPON1,
+                                b"\x00" * 8,
+                            )
+                        )
+                        subs.append(
+                            build_self_prop_sub_object(
+                                self.next_sub_seq(),
+                                PROP_CL_HAND_RIGHT,
+                                struct.pack(">H", 0),
+                            )
+                        )
+                        subs.append(
+                            build_self_prop_sub_object(
+                                self.next_sub_seq(),
+                                PROP_CL_COMBAT_STYLE,
+                                struct.pack(">H", 12),  # Unarmed
+                            )
+                        )
+                elif item_iid == self.equipped_ammo_iid:
+                    self.equipped_ammo_iid = b""
+                    subs.append(
+                        build_private_prop_sub_object(
+                            self.next_chat_seq(),
+                            PROP_CACHED_AMMO,
+                            b"\x00" * 8,
+                        )
+                    )
+            elif adid in ACTION_EQUIP_DIDS:
+                is_ammo = self._is_ammo_item(item_iid, adid)
+                item_did, reg_name = self.registered_items.get(item_iid, (0, ""))
+                hand_right, combat_style, dmg_max, _, style_name = _WEAPON_STYLE_BY_DID.get(
+                    item_did,
+                    (8 if adid == 0x70005D78 else 2, 5 if adid == 0x70005D78 else 1, 8, is_ammo, reg_name or "Weapon"),
+                )
+                display_name = reg_name or style_name
+
+                if is_ammo:
+                    if self.equipped_ammo_iid and self.equipped_ammo_iid != item_iid and self.equipped_ammo_iid not in unequipped_iids:
+                        old_ammo = self.equipped_ammo_iid
+                        subs.append(
+                            build_entity_prop_sub_object(
+                                self.next_entity_seq(old_ammo),
+                                old_ammo,
+                                PROP_CONTAINER_SLOT,
+                                struct.pack("<I", self._alloc_backpack_slot()),
+                            )
+                        )
+                    subs.append(
+                        build_entity_prop_sub_object(
+                            self.next_entity_seq(item_iid),
+                            item_iid,
+                            PROP_CONTAINER_SLOT,
+                            struct.pack("<I", SLOT_EQUIP_AMMO),
+                        )
+                    )
+                    subs.append(
+                        build_private_prop_sub_object(
+                            self.next_chat_seq(),
+                            PROP_CACHED_AMMO,
+                            item_iid[:8],
+                        )
+                    )
+                    self.equipped_ammo_iid = item_iid
+                else:
+                    # Auto-unequip previous Weapon1 back to backpack if it wasn't already unequipped
+                    if self.equipped_weapon_iid and self.equipped_weapon_iid != item_iid and self.equipped_weapon_iid not in unequipped_iids:
+                        old_w = self.equipped_weapon_iid
+                        subs.append(
+                            build_entity_prop_sub_object(
+                                self.next_entity_seq(old_w),
+                                old_w,
+                                PROP_CONTAINER_SLOT,
+                                struct.pack("<I", 0),
+                            )
+                        )
+                        subs.append(
+                            build_entity_prop_sub_object(
+                                self.next_entity_seq(old_w),
+                                old_w,
+                                PROP_CONTAINER_SLOT,
+                                struct.pack("<I", self._alloc_backpack_slot()),
+                            )
+                        )
+                        subs.append(
+                            build_entity_attach_53_sub_object(
+                                self.next_entity_0300_seq(old_w),
+                                old_w,
+                                player_iid,
+                                attach=False,
+                            )
+                        )
+                    # Attach 3D weapon mesh to player's hand & update Main Hand slot + combat style (#6085/#6086)
+                    subs.append(
+                        build_entity_attach_53_sub_object(
+                            self.next_entity_0300_seq(item_iid),
+                            item_iid,
+                            player_iid,
+                            attach=True,
+                        )
+                    )
+                    subs.append(
+                        build_entity_prop_sub_object(
+                            self.next_entity_seq(item_iid),
+                            item_iid,
+                            PROP_RENDER_ORIENTATION_FRAME,
+                            b"\x00\x00",
+                        )
+                    )
+                    subs.append(
+                        build_entity_prop_sub_object(
+                            self.next_entity_seq(item_iid),
+                            item_iid,
+                            PROP_CONTAINER_SLOT,
+                            struct.pack("<I", SLOT_EQUIP_WEAPON1),
+                        )
+                    )
+                    subs.append(
+                        build_private_prop_sub_object(
+                            self.next_chat_seq(),
+                            PROP_CACHED_WEAPON1,
+                            item_iid[:8],
+                        )
+                    )
+                    subs.append(
+                        build_self_prop_sub_object(
+                            self.next_sub_seq(),
+                            PROP_CL_HAND_RIGHT,
+                            struct.pack(">H", hand_right),
+                        )
+                    )
+                    subs.append(
+                        build_self_prop_sub_object(
+                            self.next_sub_seq(),
+                            PROP_CL_COMBAT_STYLE,
+                            struct.pack(">H", combat_style),
+                        )
+                    )
+                    subs.append(
+                        build_entity_prop_sub_object(
+                            self.next_entity_seq(item_iid),
+                            item_iid,
+                            PROP_RENDER_DRAW_MESHES,
+                            b"\x01",
+                        )
+                    )
+                    subs.append(
+                        build_entity_prop_sub_object(
+                            self.next_entity_seq(item_iid),
+                            item_iid,
+                            PROP_RENDER_OPACITY,
+                            struct.pack("<f", 1.0),
+                        )
+                    )
+                    self.equipped_weapon_iid = item_iid
+                    self.weapon_name = display_name
+                    if dmg_max > 0:
+                        self.weapon_damage_max = dmg_max
+
+        # Always clear current action lock so the player can immediately swing/cast/equip again
+        subs.append(
+            build_self_prop_sub_object(
+                self.next_sub_seq(),
+                PROP_CURRENT_ACTION,
+                b"\x00\x00\x00\x00",
+            )
+        )
+
+        # Pack in chunks of up to 8 sub-objects per datagram to stay well below UDP MTU
+        packets: list[bytes] = []
+        for i in range(0, len(subs), 8):
+            packets.append(pack_combat_sub_objects(session, subs[i : i + 8]))
+        return packets
+
+    def _is_ammo_item(self, item_iid: bytes, action_did: int) -> bool:
+        if action_did in ACTION_EQUIP_AMMO_DIDS:
+            return True
+        item_did, _ = self.registered_items.get(item_iid, (0, ""))
+        style = _WEAPON_STYLE_BY_DID.get(item_did)
+        if style is not None:
+            return bool(style[3])
+        return item_iid[:8] == bytes.fromhex("dadb17b004002a03")
 
     def build_pending_physics_ack_if_stale(
         self,

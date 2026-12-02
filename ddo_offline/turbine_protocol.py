@@ -1359,6 +1359,8 @@ class TurbineHandshakeHandler:
                         if (shdr.action[3] & 0x04) and len(spayload) > cursor:
                             from .ddo_login_flow import update_roster_progress
                             from .ddo_world_flow import (
+                                JEETS_GRANT_AMMO_IID,
+                                JEETS_GRANT_WEAPON_IID,
                                 JEETS_SHIMIS_IID,
                                 JEETS_WEAPON_GRANT_STEP,
                                 PendingZoneTransfer,
@@ -1510,10 +1512,34 @@ class TurbineHandshakeHandler:
                                         )
                                     replies.extend(j_pkts)
 
+                            # 2c-equip) Live Weapon / Ammo Equip & Unequip (`5a 75 <action_did> 5f c1 <item_iid>`)
+                            equip_triggered = False
+                            if (
+                                not portal_triggered
+                                and combat_st is not None
+                                and session.zone_transfer is not None
+                                and b"\x5a\x75" in sub_body
+                                and b"\x5f\xc1" in sub_body
+                            ):
+                                eq_pkts = combat_st.handle_equip_actions(
+                                    session,
+                                    player_iid=session.zone_transfer.char_iid,
+                                    sub_body=sub_body,
+                                )
+                                if eq_pkts:
+                                    equip_triggered = True
+                                    if not self.quiet:
+                                        print(
+                                            f"  [ZONE:EQUIP] Handled live equip/unequip action "
+                                            f"(weapon={combat_st.weapon_name!r}) -> Sending {len(eq_pkts)} packet(s)!"
+                                        )
+                                    replies.extend(eq_pkts)
+
                             # 2c-combat) Live 3D Melee / Ranged Attack (`5a 75 b7 56 00 70` or attack `0x27` with target!)
                             if (
                                 not portal_triggered
                                 and not jeets_triggered
+                                and not equip_triggered
                                 and combat_st is not None
                                 and session.zone_transfer is not None
                                 and b"\x5a\x75\xb7\x56\x00\x70" in sub_body
@@ -1565,6 +1591,10 @@ class TurbineHandshakeHandler:
                                         )
                                     if w_did is not None:
                                         weapon_did, ammo_did = w_did, w_ammo
+                                        if combat_st is not None:
+                                            combat_st.register_item(JEETS_GRANT_WEAPON_IID, w_did, w_name)
+                                            if w_ammo is not None:
+                                                combat_st.register_item(JEETS_GRANT_AMMO_IID, w_ammo, "Ammo")
                                     elif combat_st is not None:
                                         replies.append(
                                             build_server_chat_packet(
