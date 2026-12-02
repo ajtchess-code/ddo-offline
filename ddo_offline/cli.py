@@ -294,10 +294,15 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         cmd, proc = launch_offline_client(cfg, prefer_64bit=not args.x86, dry_run=False)
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        print("Check `ddo_install_dir` in config.json (e.g. C:\\Program Files (x86)\\StandingStoneGames\\Dungeons & Dragons Online).", file=sys.stderr)
         if udp:
             udp.stop()
         if gls:
             gls.stop()
+        try:
+            input("Press Enter to close...")
+        except EOFError:
+            pass
         return 1
 
     print(f"[Client] Launched DDO (PID {proc.pid if proc else '?'}) -> {cfg.world_name}")

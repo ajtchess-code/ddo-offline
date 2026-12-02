@@ -118,6 +118,7 @@ function Create-Shortcut {
     if ($WorkDir) { $sc.WorkingDirectory = $WorkDir }
     if ($IconPath -and (Test-Path $IconPath)) { $sc.IconLocation = "$IconPath,0" }
     if ($Description) { $sc.Description = $Description }
+    $sc.WindowStyle = 7
     $sc.Save()
 }
 
@@ -282,7 +283,7 @@ function Invoke-DdoInstall {
     $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $launchPs1 = Join-Path $TargetDir "installer\Launch-DDO-Offline.ps1"
     $uninstPs1 = Join-Path $TargetDir "installer\Uninstall-DDO-Offline.ps1"
-    $launchArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launchPs1`""
+    $launchArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$launchPs1`""
     $uninstArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$uninstPs1`""
 
     if ($CreateDesktop) {

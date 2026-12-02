@@ -9,6 +9,10 @@
          with COMMUNITY & SUPPORT links, DDO Offline world selection, live GitHub patch notes,
          and one-click PLAY!
 #>
+param(
+    [switch]$SmokeTest
+)
+
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -16,8 +20,23 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+$AppRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $AppRoot
+
+trap {
+    $errMsg = "DDO Offline Launcher failed to start:`r`n$($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)"
+    try { Set-Content -Path (Join-Path $AppRoot "launcher_error.log") -Value ($errMsg + "`r`n" + $_.ScriptStackTrace) -Encoding UTF8 } catch {}
+    if (-not $SmokeTest) {
+        try { [System.Windows.Forms.MessageBox]::Show($errMsg, "DDO Offline Launcher Error", "OK", "Error") | Out-Null } catch {}
+    } else {
+        Write-Error $errMsg
+    }
+    exit 1
+}
+
 # Win32 borderless window drag helper
-Add-Type @"
+if (-not ([System.Management.Automation.PSTypeName]"WinDrag").Type) {
+    Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class WinDrag {
@@ -25,9 +44,7 @@ public static class WinDrag {
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
 }
 "@
-
-$AppRoot = Split-Path -Parent $PSScriptRoot
-Set-Location $AppRoot
+}
 
 function Load-Config {
     $cfgPath = Join-Path $AppRoot "config.json"
@@ -202,10 +219,17 @@ $form.StartPosition = "CenterScreen"
 $form.Size = New-Object System.Drawing.Size(771, 573)
 $form.BackColor = [System.Drawing.Color]::FromArgb(10, 8, 10)
 $form.ForeColor = [System.Drawing.Color]::White
-$form.DoubleBuffered = $true
+# Set protected DoubleBuffered property safely via reflection (direct assignment throws in PS!)
+try {
+    $prop = $form.GetType().GetProperty("DoubleBuffered", [System.Reflection.BindingFlags]"Instance,NonPublic")
+    if ($prop) { $prop.SetValue($form, $true, $null) }
+} catch {}
 
-# Set native DDO icon on taskbar
-foreach ($ic in @((Join-Path $DdoDir "dndlauncher.exe"), (Join-Path $AppRoot "installer\ddo_offline.ico"))) {
+# Set native DDO icon on taskbar (guard against empty $DdoDir)
+$iconCands = @()
+if ($DdoDir) { $iconCands += (Join-Path $DdoDir "dndlauncher.exe") }
+$iconCands += (Join-Path $AppRoot "installer\ddo_offline.ico")
+foreach ($ic in $iconCands) {
     if ($ic -and (Test-Path $ic)) {
         try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($ic); break } catch {}
     }
@@ -603,6 +627,10 @@ $form.Add_Shown({
     $splash.Dispose()
     Load-GitHubNews
     Run-PatchCheckAndApply -ForceUpdate $false
+    if ($SmokeTest) {
+        Write-Host "LAUNCHER_SMOKE_TEST_OK"
+        $form.Close()
+    }
 })
 
 [void]$form.ShowDialog()

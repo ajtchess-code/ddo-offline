@@ -204,6 +204,15 @@ At runtime on your PC, `installer/Launch-DDO-Offline.ps1` reads the theme images
 </details>
 
 <details>
+<summary><b>Why does Windows SmartScreen show "Unknown publisher" on Setup.exe?</b></summary>
+
+<br>
+
+`DDO-Offline-Setup.exe` is an open-source, unsigned community executable compiled directly from [`installer/SetupApp.cs`](installer/SetupApp.cs) (no commercial code-signing certificate). Click **More info → Run anyway**, or inspect the source and compile it yourself in 1 second via `installer\build_installer_exe.ps1`, or run the transparent PowerShell one-liner above.
+
+</details>
+
+<details>
 <summary><b>How do I uninstall DDO Offline without losing my characters?</b></summary>
 
 <br>
