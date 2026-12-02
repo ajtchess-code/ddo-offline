@@ -1,78 +1,230 @@
-# Dungeons & Dragons Online — Offline Edition
+<p align="center">
+  <img src="docs/img/banner.jpg" alt="DDO Offline — Open-Source Local Server for Eberron" width="100%">
+</p>
 
-An open-source, clean-room local offline server emulator and Turbine asset toolkit for **Dungeons & Dragons Online (DDO)** written in pure Python 3 stdlib + SQLite.
+<p align="center">
+  <b>A single-player, offline local server for the unmodified Dungeons &amp; Dragons Online client — with a native DDO-styled launcher, built-in GitHub auto-updater, and web dashboard.</b>
+</p>
 
-Runs completely locally on `127.0.0.1` alongside your **unmodified** installed copy of DDO (`dndclient64.exe`).
+<p align="center">
+  <a href="https://github.com/ajtchess-code/ddo-offline/releases/latest"><img src="https://img.shields.io/github/v/release/ajtchess-code/ddo-offline?label=release&color=D9A441" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/Python-3.10%2B%20(stdlib)-3776AB?logo=python&logoColor=white" alt="Python 3.10+ stdlib">
+  <img src="https://img.shields.io/badge/database-SQLite-003B57?logo=sqlite&logoColor=white" alt="SQLite">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-161925" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/zones-18%20zones%20%C2%B7%2019%20portals-9C1616" alt="18 Zones, 19 Portals">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-38C172" alt="GPL-3.0 License"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#in-game-commands">Commands &amp; tips</a> ·
+  <a href="#updates">Auto-updates</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#for-developers">Developers</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#legal">Legal</a>
+</p>
 
 ---
 
-## One-Click Windows Installation (Recommended)
+## What is DDO Offline?
 
-1. Make sure you have **Dungeons & Dragons Online** installed on your PC.
-2. Download **`DDO-Offline-Setup.exe`** from the [Latest Release](https://github.com/ajtchess-code/ddo-offline/releases/latest) and double-click it — **no admin rights, Python, or Git required!**
-   - The DDO-themed setup wizard automatically detects your DDO folder, downloads a portable Python 3.12 runtime if you don't already have Python 3.10+, installs into `%LOCALAPPDATA%\DDO-Offline`, seeds all 18 zones, and creates **Play DDO Offline** shortcuts on your Desktop and Start Menu.
+**DDO Offline** runs a clean-room Turbine v2 game server locally on `127.0.0.1` and launches your **unmodified Dungeons & Dragons Online client** (`dndclient64.exe`) against it. Play solo, completely offline, at your own pace: your client never contacts live servers, your characters are saved in a single portable SQLite file on your PC, and your official DDO installation is never patched or altered.
 
-Or install directly from PowerShell in one line:
-```powershell
-irm https://raw.githubusercontent.com/ajtchess-code/ddo-offline/main/installer/Install-DDO-Offline.ps1 | iex
-```
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>⚔️ Eberron, offline</h3>
+      Create any race, class, archetype, or iconic with all 507 VIP unlocks, explore 18 Stormreach &amp; Korthos zones with 19 live portals, talk to Jeets Shimis, and fight live monsters on the unmodified 64-bit client.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🛡️ Native DDO-styled launcher</h3>
+      One-click <b>PLAY</b> with no login credentials required, a classic DDO patching screen for updates, quick-spawn world selection, an in-game Offline DDO Store (<code>Ctrl+S</code>, 0 DP), and a browser dashboard at <code>127.0.0.1:8080/ui</code>.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🔄 Self-updating &amp; zero setup</h3>
+      No Admin rights, no Git, and no Python required — the Windows installer sets up a portable Python runtime automatically and every installed copy picks up new updates straight from GitHub while keeping your saves untouched.
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Automatic Updates
+## Quick start
 
-Every installed copy automatically checks `github.com/ajtchess-code/ddo-offline` for new updates whenever you open **Play DDO Offline**:
-- Downloads and applies updated server code and new zone data automatically.
-- **Strictly preserves** your `config.json`, saved characters (`data/ddo_offline.db`), and local captures (`captures/`).
-- You can also trigger an update manually anytime via the **Web Dashboard** (`http://127.0.0.1:8080/ui` → **Check Updates**) or CLI:
+1. **Download [`DDO-Offline-Setup.exe`](https://github.com/ajtchess-code/ddo-offline/releases/latest)** from the Releases page and double-click it.
+2. **Follow the setup wizard:** accept the GPL-3.0 license and confirm your existing Dungeons &amp; Dragons Online folder (auto-detected automatically for SSG, Steam, and custom paths).
+3. **Click Play DDO Offline** from your Desktop or Start Menu.
+4. **Press PLAY** on the DDO Offline launcher — the local server starts, `dndclient64.exe` launches directly into Character Select, and everything shuts down cleanly when you exit the game.
+
+> Or install directly from PowerShell in one line:
+> ```powershell
+> irm https://raw.githubusercontent.com/ajtchess-code/ddo-offline/main/installer/Install-DDO-Offline.ps1 | iex
+> ```
+
+| You need | Details |
+| --- | --- |
+| **Windows 10 or 11 (64-bit)** | Installs cleanly to `%LOCALAPPDATA%\DDO-Offline` with **no Administrator prompt** |
+| **Dungeons &amp; Dragons Online** | Not included. Use your own installed copy (`dndclient64.exe` + `.dat` archives) — never modified |
+| **Python 3.10+** | *Optional* — if you don't have Python installed, the installer automatically downloads a self-contained portable Python 3.12 runtime (~10 MB) |
+| **Zero pip dependencies** | 100% pure Python standard library + built-in SQLite |
+
+---
+
+## Features
+
+| Area | What works today |
+| --- | --- |
+| **Protocol &amp; Server** | Clean-room GLS HTTP/SOAP auth (`:8080`), Turbine v2 UDP World (`:9000`), Zone (`:9001`), and Chat (`:2900`) servers with exact ISAAC cipher, split checksums, and C→S Huffman decompression from your local `client_general.dat`. |
+| **Character Creation &amp; Unlocks** | All 15 classes, 10 archetypes, 30 races &amp; iconics, 32-point builds, 50 character slots, VIP + all 507 billing unlocks, full 3D head/hair/appearance splicing, character delete, and persistent SQLite roster. |
+| **18 Zones &amp; 19 Live Portals** | The Grotto, Shipwreck Shore, Korthos Village, The Harbor, The Marketplace, Houses Jorasco / Kundarak / Cannith / Deneith / Phiarlan, Inspired Quarter, Gatekeepers Grove, Hall of Heroes, The Leaky Dinghy, Heyton's Rest, The Storehouse's Secret, and more — with live `00000802` zone handoffs. |
+| **Movement &amp; Starter Quest** | Smooth 4-tick ring-buffer movement physics, 16-zone terrain heightmaps, and Jeets Shimis' full 11-step beach-to-camp quest (48-frame paced camp walk + all 7/7 starter weapons with real inventory icons). |
+| **Live Combat &amp; Vitals** | Real `04 40` HP/SP/Ability Score sync, d20 melee &amp; spellcasting, live monster HP/death updates (`04 00`), and real-time in-game combat log chat. |
+| **In-Game Offline DDO Store** | Press **`Ctrl+S`** in-game to open the native CEF Store redirected locally to `127.0.0.1:8080/store/` — every item costs **0 DDO Points**, delivers live in-game, and renders real official **105×105 artwork** decoded directly from your local `client_surface.dat`. |
+| **Web Dashboard &amp; `.dat` Toolkit** | Live browser control panel at `http://127.0.0.1:8080/ui` for zone teleports, active UDP session telemetry, character sheets, rules DB search, `.dat` archive inspection, and `.pcapng` zone importing. |
+
+---
+
+## In-game commands
+
+Type these in local **Say** chat while in-game:
+
+| Command | Effect |
+| --- | --- |
+| `!tp <zone>` | Live Zone Handoff teleport — e.g. `!tp harbor`, `!tp marketplace`, `!tp korthos`, `!tp grotto`, `!tp jorasco`, `!tp cannith`, `!tp hall` |
+| `!rest` / `!heal` | Instantly restore 100% Hit Points and Spell Points |
+| `!stats` | Print your live level, HP/SP, XP, gold, and kill count |
+| `!zones` | List available zones you can teleport to |
+| `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis |
+| `Ctrl+S` | Open the local **Offline DDO Store** (0 DP, live delivery) |
+
+---
+
+## Updates
+
+Every installed copy automatically checks this repository whenever you open **Play DDO Offline**. When new commits are pushed to `main`, the launcher displays DDO's classic green patching screen, downloads the update, refreshes static zone data, and shows the latest commit notes right in the launcher news box.
+
+<details>
+<summary><b>How auto-updates work</b></summary>
+
+<br>
+
+- **Installed via Setup.exe / ZIP (no Git needed):** downloads the latest GitHub archive, replaces managed code (`ddo_offline/`, `installer/`, static `data/*.json*` &amp; `data/zones/`), prunes removed scripts, and re-seeds `data/zone_catalog.json.gz` into SQLite.
+- **Cloned with Git (developer checkouts):** skips automatic overwrites when `.git/` is detected so your local work is never clobbered — use `git pull` (or pass `--force` to override).
+- **Your personal data is never touched:** `config.json`, `data/ddo_offline.db` (your saved characters &amp; store history), `captures/`, and `runtime/` are strictly protected on every update.
+- You can also update manually anytime from the Web Dashboard (**Check Updates**) or CLI:
   ```powershell
   python -m ddo_offline update --check
   python -m ddo_offline update
   ```
 
----
-
-## What Works Today
-
-- **Local GLS Auth + Turbine v2 UDP Server** (`:8080` HTTP/SOAP, `:9000` World, `:9001` Zone, `:2900` Chat) with exact ISAAC cipher, split checksums, and C→S Huffman decompression (`client_general.dat`).
-- **Full Character Select & Creation** — VIP + all 507 unlocks (all races, classes, archetypes, iconics, 32-point builds), 3D head/appearance splicing, character delete, and SQLite persistence.
-- **18 Playable Zones & 19 Live Portals** — The Grotto, Shipwreck Shore, Korthos Village, The Harbor, The Marketplace, Houses Jorasco/Kundarak/Cannith/Deneith/Phiarlan, Hall of Heroes, and more. Type `!tp harbor` (or `!tp marketplace`, `!tp korthos`, `!tp grotto`) in local Say chat or teleport from the Web Dashboard.
-- **Smooth Movement & Scripted Starter Quest** — 4-tick input ring-buffer physics integration, 16-zone terrain heightmap, Jeets Shimis 11-step beach-to-camp quest with all 7 starter weapons + real icons.
-- **Live Combat & Vitals Prototype** — Real HP/SP/Abilities sync, d20 melee & spellcasting, monster HP/death, combat log, `!rest` / `!stats` / `!zones`.
-- **In-Game Offline DDO Store (`Ctrl+S`)** — Redirected locally to `http://127.0.0.1:8080/store/` with official 105×105 artwork decoded live from your local `client_surface.dat` (0 DDO Points, live delivery).
+</details>
 
 ---
 
-## Developer / Source Usage
+## Roadmap
+
+DDO Offline is actively developed in the open. Contributions, packet analyses, and bug reports are very welcome!
+
+<details>
+<summary><b>What's next on the roadmap</b></summary>
+
+<br>
+
+1. **Inventory, Equipment &amp; Hotbar Manager** — general bag slot moves, weapon/armor equip visual swaps (`0x895A`), consumable potions/scrolls, and persistent inventory across relogs.
+2. **Monster AI, Aggro &amp; Dungeon Scripting** — proximity aggro, NPC/monster pathing (`03 00 02 ... 53`), counter-attacks on a timer, dungeon doors/levers/traps, and full Grotto completion.
+3. **In-Game Character Progression** — Class Trainers (level-up RPCs), Enhancement Tree AP spend/reset, and spellbook memorization at taverns &amp; rest shrines.
+4. **Economy &amp; World Systems** — Vendors (buy/sell/repair), treasure chests &amp; loot windows, interactive rest/resurrection shrines, and shared bank storage.
+5. **Procedural Zone Spawner** — decoding `client_cell_*.dat` / `client_gamelogic.dat` area layouts to spawn any dungeon or wilderness zone without needing a prior packet capture.
+
+</details>
+
+---
+
+## For developers
 
 ```powershell
 git clone https://github.com/ajtchess-code/ddo-offline.git
 cd ddo-offline
 
-# One-click: auto-check updates, start server, launch dndclient64.exe
-python -m ddo_offline play
+# One-click: start local server & launch dndclient64.exe
+python -m ddo_offline play --no-update
 
-# Or run server and client in separate terminals:
+# Or run server and client in separate terminals (for live logs):
 python -m ddo_offline serve
 python -m ddo_offline launch
 
-# Run the full unit test suite (zero external dependencies)
+# Run all 52 unit tests (zero external dependencies)
 python -m unittest discover -s tests -v
 
-# Rebuild the Windows .exe installer (uses built-in Windows iexpress.exe)
+# Rebuild dist/DDO-Offline-Setup.exe using built-in Windows .NET csc.exe
 powershell -ExecutionPolicy Bypass -File installer\build_installer_exe.ps1
 ```
 
+<details>
+<summary><b>Architecture &amp; where your data lives</b></summary>
+
+<br>
+
+DDO Offline intentionally uses **pure Python 3 standard library + SQLite** with zero third-party `pip` packages so anyone can inspect, modify, test, and package the entire emulator in seconds.
+
+| Path | Contents |
+| --- | --- |
+| `ddo_offline/` | Core GLS HTTP/SOAP server, Turbine v2 UDP protocol, combat/movement engine, `.dat` &amp; `0x41` icon decoder, Web UI/Store, and GitHub updater |
+| `installer/` | Native DDO-styled Windows Setup Wizard, Launcher/Patcher, Uninstaller, and `Setup.exe` builder |
+| `data/zones/` | Lightweight compressed zone load streams + `zone_catalog.json.gz` seed (auto-loaded on first run) |
+| `data/ddo_offline.db` | Local SQLite database containing your saved characters (`offline_roster`), store history, and seeded zones (never committed to Git or overwritten by updates) |
+| `config.json` | Your local DDO folder path, server name, ports, and `community_url` / `support_url` links |
+| `captures/` | Local UDP packet capture logs (`ddo_udp_*.jsonl`) created while playing (gitignored) |
+| `runtime/` | Optional portable Python 3.12 runtime downloaded by the installer if system Python isn't present |
+
+</details>
+
 ---
 
-## Architecture
+## FAQ
 
-- **Language:** Pure Python 3.10+ standard library (zero third-party `pip` dependencies).
-- **Storage:** Embedded SQLite (`data/ddo_offline.db`, auto-seeded from `data/zone_catalog.json.gz`).
-- **Clean-Room & Legal Notice:** This project never modifies, patches, or redistributes proprietary Standing Stone Games / Turbine binaries, `.dat` archives, or artwork. All client textures, strings, and Huffman tables are read locally at runtime from your own DDO installation.
+<details>
+<summary><b>Does this modify my official Dungeons &amp; Dragons Online installation?</b></summary>
+
+<br>
+
+**No.** Your DDO folder is opened strictly read-only. DDO Offline launches your unmodified `dndclient64.exe` with command-line arguments pointing it at `127.0.0.1` instead of live servers.
+
+</details>
+
+<details>
+<summary><b>Why does the launcher look like DDO's native launcher without shipping DDO art on GitHub?</b></summary>
+
+<br>
+
+At runtime on your PC, `installer/Launch-DDO-Offline.ps1` reads the theme images directly from your own installed `<DDO>\themes\DDO\` folder (and the Store decodes item icons live from your own `client_surface.dat`). Nothing proprietary is stored in this repository.
+
+</details>
+
+<details>
+<summary><b>How do I uninstall DDO Offline without losing my characters?</b></summary>
+
+<br>
+
+Use **Uninstall DDO Offline** in your Start Menu or Windows **Add or Remove Programs**. When prompted, click **Yes** to automatically back up your saved characters (`ddo_offline.db`) and `config.json` to `Documents\DDO-Offline-Backup`.
+
+</details>
 
 ---
 
-## License
+## Community
 
-Licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for the full text.
+- **Bug reports &amp; feature requests:** [GitHub Issues](https://github.com/ajtchess-code/ddo-offline/issues)
+- **Discord:** Community &amp; Support Discord links will be wired directly into the launcher's `COMMUNITY` and `SUPPORT` buttons once open!
+
+---
+
+## Legal
+
+DDO Offline is an independent, clean-room, open-source preservation project for personal offline use. It is **not affiliated with, endorsed by, or supported by** Standing Stone Games LLC, Daybreak Game Company, Wizards of the Coast LLC, or Hasbro, Inc.
+
+*Dungeons &amp; Dragons Online*, the client executables, `.dat` archives, artwork, audio, and game text belong to their respective owners. This repository does not distribute any proprietary game client files, binaries, or `.dat` assets — all game assets are read locally at runtime from your own legally installed copy of the game. Do not use this software to interfere with or connect to official live servers.
+
+All original source code in this repository is licensed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**, provided *as is* without warranty of any kind.
