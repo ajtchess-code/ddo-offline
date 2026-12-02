@@ -96,7 +96,7 @@ Type these in local **Say** chat while in-game:
 | `!rest` / `!heal` | Instantly restore 100% Hit Points and Spell Points |
 | `!stats` | Print your live level, HP/SP, XP, gold, and kill count |
 | `!zones` | List available zones you can teleport to |
-| `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis |
+| `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis (start with `play --capture`) |
 | `Ctrl+S` | Open the local **Offline DDO Store** (0 DP, live delivery) |
 
 ---
@@ -176,7 +176,7 @@ DDO Offline intentionally uses **pure Python 3 standard library + SQLite** with 
 | `data/zones/` | Lightweight compressed zone load streams + `zone_catalog.json.gz` seed (auto-loaded on first run) |
 | `data/ddo_offline.db` | Local SQLite database containing your saved characters (`offline_roster`), store history, and seeded zones (never committed to Git or overwritten by updates) |
 | `config.json` | Your local DDO folder path, server name, ports, and `community_url` / `support_url` links |
-| `captures/` | Local UDP packet capture logs (`ddo_udp_*.jsonl`) created while playing (gitignored) |
+| `captures/` | Local UDP packet capture logs (`ddo_udp_*.jsonl`), written by `serve` or `play --capture`, capped at 256 MB per session (gitignored) |
 | `runtime/` | Optional portable Python 3.12 runtime downloaded by the installer if system Python isn't present |
 
 </details>

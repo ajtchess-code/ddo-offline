@@ -38,7 +38,9 @@ from .turbine_protocol import (
 )
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "ddo_offline.db"
+from .config import default_db_path  # noqa: E402
+
+DEFAULT_DB_PATH = default_db_path()
 DEFAULT_ZONES_DIR = DEFAULT_DATA_DIR / "zones"
 
 

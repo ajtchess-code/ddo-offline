@@ -308,7 +308,7 @@ def pack_world_packet(
         data_checksum_override=data_chk,
     )
     if store:
-        session.sent_packets[seq] = pkt
+        session.cache_sent(seq, pkt)
     session.packets_tx += 1
     return pkt
 
@@ -699,7 +699,8 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
             elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
                 eiid = h[6:14]
                 eseq = struct.unpack_from("<H", h, 4)[0]
-                if eseq > entity_max.get(eiid, 0):
+                # `-1` default: an entity whose only update is #0 must still be recorded (next = 1).
+                if eseq > entity_max.get(eiid, -1):
                     entity_max[eiid] = eseq
             elif len(h) >= 6 and h[:3] == b"\x03\x40\x05":
                 max_0340_05 = max(max_0340_05, struct.unpack_from("<H", h, 3)[0])

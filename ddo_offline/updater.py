@@ -215,6 +215,115 @@ def _is_protected(rel_posix: str) -> bool:
     return first in PROTECTED_TOP_DIRS
 
 
+class _UpdateTransaction:
+    """Back up every file an update overwrites or deletes so a failed update can be rolled back.
+
+    Windows often locks a file mid-update (antivirus, an open editor, a running exe). Without this,
+    the install was left half old / half new and the exception crashed the launcher.
+    """
+
+    def __init__(self, app_root: Path, backup_dir: Path) -> None:
+        self.app_root = app_root
+        self.backup_dir = backup_dir
+        self.backed_up: list[Path] = []   # rel paths whose original was saved
+        self.created: list[Path] = []     # rel paths that did not exist before
+
+    def _backup(self, target: Path) -> None:
+        rel = target.relative_to(self.app_root)
+        if rel in self.backed_up or rel in self.created:
+            return
+        if target.exists():
+            dst = self.backup_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, dst)
+            self.backed_up.append(rel)
+        else:
+            self.created.append(rel)
+
+    def copy(self, src: Path, target: Path) -> None:
+        self._backup(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+
+    def unlink(self, target: Path) -> None:
+        self._backup(target)
+        target.unlink()
+
+    def rollback(self) -> list[str]:
+        problems: list[str] = []
+        for rel in self.created:
+            try:
+                (self.app_root / rel).unlink(missing_ok=True)
+            except OSError as exc:
+                problems.append(f"{rel}: {exc}")
+        for rel in self.backed_up:
+            try:
+                shutil.copy2(self.backup_dir / rel, self.app_root / rel)
+            except OSError as exc:
+                problems.append(f"{rel}: {exc}")
+        return problems
+
+
+def _copy_update_files(src_root: Path, app_root: Path, txn: _UpdateTransaction) -> tuple[int, int]:
+    """Copy managed files from the extracted archive onto `app_root` through `txn` (rollback-able)."""
+    files_updated = 0
+    files_removed = 0
+    # 1. Replace managed code/installer/test directories cleanly
+    for dname in MANAGED_DIRS:
+        src_dir = src_root / dname
+        if not src_dir.is_dir():
+            continue
+        dst_dir = app_root / dname
+        dst_dir.mkdir(parents=True, exist_ok=True)
+
+        # Collect relative files in upstream dir so deleted files are pruned cleanly
+        upstream_files: set[Path] = set()
+        for f in src_dir.rglob("*"):
+            if f.is_file() and "__pycache__" not in f.parts:
+                rel = f.relative_to(src_dir)
+                upstream_files.add(rel)
+                rel_posix = (Path(dname) / rel).as_posix()
+                if _is_protected(rel_posix):
+                    continue
+                txn.copy(f, dst_dir / rel)
+                files_updated += 1
+
+        for existing in list(dst_dir.rglob("*")):
+            if existing.is_file() and "__pycache__" not in existing.parts:
+                rel = existing.relative_to(dst_dir)
+                if rel not in upstream_files and existing.suffix in (".py", ".ps1", ".cmd", ".bat"):
+                    try:
+                        txn.unlink(existing)
+                        files_removed += 1
+                    except OSError:
+                        pass
+
+    # 2. Update root documentation/project metadata files
+    for fname in MANAGED_ROOT_FILES:
+        src_f = src_root / fname
+        if src_f.is_file():
+            txn.copy(src_f, app_root / fname)
+            files_updated += 1
+
+    # 3. Update static game data assets inside `data/` while NEVER touching `ddo_offline.db` or `install_meta.json`
+    src_data = src_root / "data"
+    if src_data.is_dir():
+        dst_data = app_root / "data"
+        dst_data.mkdir(parents=True, exist_ok=True)
+        for f in src_data.rglob("*"):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(src_data)
+            rel_posix = (Path("data") / rel).as_posix()
+            if _is_protected(rel_posix):
+                continue
+            if f.suffix.lower() not in MANAGED_DATA_EXTS:
+                continue
+            txn.copy(f, dst_data / rel)
+            files_updated += 1
+    return files_updated, files_removed
+
+
 def apply_zip_update(
     zip_bytes: bytes,
     app_root: Path = DEFAULT_APP_ROOT,
@@ -230,13 +339,18 @@ def apply_zip_update(
     staging_parent = app_root / ".update_staging"
     staging_parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix="stage_", dir=str(staging_parent)))
+    backup_dir = Path(tempfile.mkdtemp(prefix="backup_", dir=str(staging_parent)))
+    txn = _UpdateTransaction(app_root, backup_dir)
     files_updated = 0
     files_removed = 0
 
     try:
         say("Extracting update archive ...")
-        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-            zf.extractall(tmp_dir)
+        try:
+            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                zf.extractall(tmp_dir)
+        except (zipfile.BadZipFile, OSError) as exc:
+            return {"ok": False, "error": f"Invalid or incomplete update archive: {exc}"}
 
         # GitHub zipballs wrap everything in a single `<owner>-<repo>-<sha>/` top directory.
         entries = [p for p in tmp_dir.iterdir() if p.is_dir()]
@@ -244,63 +358,15 @@ def apply_zip_update(
         if not (src_root / "ddo_offline" / "__init__.py").is_file():
             return {"ok": False, "error": "Invalid update archive: missing ddo_offline/__init__.py"}
 
-        # 1. Replace managed code/installer/test directories cleanly
-        for dname in MANAGED_DIRS:
-            src_dir = src_root / dname
-            if not src_dir.is_dir():
-                continue
-            dst_dir = app_root / dname
-            dst_dir.mkdir(parents=True, exist_ok=True)
-
-            # Collect relative files in upstream dir so deleted files are pruned cleanly
-            upstream_files: set[Path] = set()
-            for f in src_dir.rglob("*"):
-                if f.is_file() and "__pycache__" not in f.parts:
-                    rel = f.relative_to(src_dir)
-                    upstream_files.add(rel)
-                    rel_posix = (Path(dname) / rel).as_posix()
-                    if _is_protected(rel_posix):
-                        continue
-                    target = dst_dir / rel
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(f, target)
-                    files_updated += 1
-
-            for existing in list(dst_dir.rglob("*")):
-                if existing.is_file() and "__pycache__" not in existing.parts:
-                    rel = existing.relative_to(dst_dir)
-                    if rel not in upstream_files and existing.suffix in (".py", ".ps1", ".cmd", ".bat"):
-                        try:
-                            existing.unlink()
-                            files_removed += 1
-                        except OSError:
-                            pass
-
-        # 2. Update root documentation/project metadata files
-        for fname in MANAGED_ROOT_FILES:
-            src_f = src_root / fname
-            if src_f.is_file():
-                shutil.copy2(src_f, app_root / fname)
-                files_updated += 1
-
-        # 3. Update static game data assets inside `data/` while NEVER touching `ddo_offline.db` or `install_meta.json`
-        src_data = src_root / "data"
-        if src_data.is_dir():
-            dst_data = app_root / "data"
-            dst_data.mkdir(parents=True, exist_ok=True)
-            for f in src_data.rglob("*"):
-                if not f.is_file():
-                    continue
-                rel = f.relative_to(src_data)
-                rel_posix = (Path("data") / rel).as_posix()
-                if _is_protected(rel_posix):
-                    continue
-                if f.suffix.lower() not in MANAGED_DATA_EXTS:
-                    continue
-                target = dst_data / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(f, target)
-                files_updated += 1
+        try:
+            files_updated, files_removed = _copy_update_files(src_root, app_root, txn)
+        except Exception as exc:
+            problems = txn.rollback()
+            msg = f"Update could not be applied ({type(exc).__name__}: {exc}); previous version restored."
+            if problems:
+                msg += f" Some files could not be restored: {'; '.join(problems[:5])}"
+            say(msg)
+            return {"ok": False, "error": msg}
 
         # 4. Re-seed static zone catalog (`imported_zones`, `zone_portals`, `zone_spawns`) in SQLite
         #    without touching `offline_roster`, `characters`, or `offline_store_purchases`!
@@ -344,6 +410,7 @@ def apply_zip_update(
         }
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)
         try:
             if staging_parent.exists() and not any(staging_parent.iterdir()):
                 staging_parent.rmdir()

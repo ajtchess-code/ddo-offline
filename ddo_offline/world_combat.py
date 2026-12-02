@@ -25,6 +25,7 @@ from typing import Optional
 
 from .ddo_world_flow import inspect_zone_stream_state, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
+from .character_service import HEROIC_XP_TABLE
 from .wire_properties import (
     CLASS_DID_INFO,
     encode_packed_uint,
@@ -32,7 +33,9 @@ from .wire_properties import (
 )
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "ddo_offline.db"
+from .config import default_db_path  # noqa: E402
+
+DEFAULT_DB_PATH = default_db_path()
 
 # Verified DDO 2026 Property IDs (from `ddo_properties` & live `#08755`/`#08760`/`0x8084`)
 PROP_HIT_POINTS = 0x1000080D         # 48 0d (Player current HP)
@@ -91,6 +94,9 @@ ACTION_EQUIP_DIDS: frozenset[int] = frozenset({
     0x70005D79,  # Variant equip action
 })
 
+# Equip/unequip actions without a timestamp are treated as client resends only within this window.
+EQUIP_RESEND_WINDOW_SEC = 1.0
+
 # Weapon combat style & damage table for Jeets starter weapons + ammo
 # (hand_right enum, combat_style enum, damage_max, is_ammo, display_name)
 _WEAPON_STYLE_BY_DID: dict[int, tuple[int, int, int, bool, str]] = {
@@ -104,6 +110,40 @@ _WEAPON_STYLE_BY_DID: dict[int, tuple[int, int, int, bool, str]] = {
     0x700033FB: (0, 0, 0, True, "Moldy Bolts"),
     0x700033FA: (0, 0, 0, True, "Moldy Arrows"),
 }
+
+# Weapon crit threat range (lowest d20 that threatens) & multiplier, and ranged flag, by weapon DID.
+_WEAPON_CRIT_BY_DID: dict[int, tuple[int, int, bool]] = {
+    0x7000B8F0: (20, 3, False),  # Great Axe
+    0x7000B8F1: (20, 2, False),  # Quarterstaff
+    0x7000B8F2: (20, 2, False),  # Heavy Mace
+    0x7000B8F3: (19, 2, False),  # Longsword
+    0x7000B8F4: (18, 2, False),  # Rapier
+    0x7001580E: (19, 2, True),   # Crossbow
+    0x70018C06: (20, 3, True),   # Longbow
+}
+# Two-handed melee weapons add 1.5x Strength to damage.
+_TWO_HANDED_DIDS = frozenset({0x7000B8F0, 0x7000B8F1})
+
+# Monster behaviour
+MONSTER_SWING_SEC = 2.0        # time between a monster's attacks once it is fighting you
+MONSTER_FIRST_SWING_SEC = 1.0  # delay before its first attack after you engage it
+MONSTER_LEASH_SEC = 20.0       # gives up (and heals) after this long without being hit
+MONSTER_LEASH_DIST = 35.0      # ...or when you run this far from where it spawned
+
+# Base attack bonus progression by class (DDO / D&D 3.5): full, 3/4, 1/2 per level
+_FULL_BAB = {"Fighter", "Paladin", "Barbarian", "Ranger"}
+_HALF_BAB = {"Wizard", "Sorcerer"}
+_HIT_DIE = {"Barbarian": 12, "Fighter": 10, "Paladin": 10, "Ranger": 8, "Cleric": 8, "Monk": 8, "Favored Soul": 8,
+            "Druid": 8, "Bard": 6, "Rogue": 6, "Warlock": 6, "Artificer": 6, "Alchemist": 6, "Wizard": 4, "Sorcerer": 4}
+
+
+def _base_attack_bonus(class_name: str, level: int) -> int:
+    if class_name in _FULL_BAB:
+        return level
+    if class_name in _HALF_BAB:
+        return level // 2
+    return (level * 3) // 4
+
 
 # Base level-1 stat profiles by class name (real DDO tabletop defaults)
 _CLASS_PROFILES: dict[str, dict[str, int]] = {
@@ -423,6 +463,11 @@ class LiveMonster:
     xp_reward: int
     gold_reward: int
     alive: bool = True
+    # Engagement (monsters now fight back on their own cadence instead of only when you swing)
+    engaged: bool = False
+    next_swing_ts: float = 0.0
+    last_player_hit_ts: float = 0.0
+    home: Optional[tuple[float, float, float]] = None
 
 
 @dataclass
@@ -469,10 +514,14 @@ class LiveZoneCombatState:
     equipped_weapon_iid: bytes = b""
     equipped_ammo_iid: bytes = b""
     registered_items: dict[bytes, tuple[int, str]] = field(default_factory=dict)
-    processed_equip_keys: set[tuple[int, bytes, bytes]] = field(default_factory=set)
+    # (action_did, item_iid, action_ts) -> wall time first seen; used to drop the client's resends.
+    processed_equip_keys: dict[tuple[int, bytes, bytes], float] = field(default_factory=dict)
     next_backpack_slot: int = 5
     monsters: dict[bytes, LiveMonster] = field(default_factory=dict)
     spawn_names: dict[bytes, tuple[int, str]] = field(default_factory=dict)
+    spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
+    weapon_did: int = 0
+    deaths: int = 0
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -493,10 +542,15 @@ class LiveZoneCombatState:
         return v
 
     def next_entity_seq(self, entity_iid: Optional[bytes] = None) -> int:
-        """Next contiguous `04 00` entity property-delta sequence number for `entity_iid`."""
+        """Next contiguous `04 00` entity property-delta sequence number for `entity_iid`.
+
+        Each entity has its own ordered channel. In every capture an entity's first update after it is
+        created is #0, so an entity the zone stream never updated starts at 0 (starting at 1 made the
+        client wait forever for #0, e.g. monster HP/death updates never showed).
+        """
         if entity_iid is not None and len(entity_iid) >= 8:
             key = entity_iid[:8]
-            v = self.entity_seqs.get(key, 1)
+            v = self.entity_seqs.get(key, 0)
             self.entity_seqs[key] = (v + 1) & 0xFFFF or 1
             return v
         v = self.sub_seq_0400
@@ -747,16 +801,22 @@ class LiveZoneCombatState:
         if not raw_actions:
             return []
 
-        # Deduplicate DDO's 4-tick 0x27 ring buffer using (action_did, item_iid, action_ts_bytes)
+        # Deduplicate DDO's 4-tick 0x27 ring buffer using (action_did, item_iid, action_ts_bytes).
+        # When the action timestamp could not be found, every equip of the same item has the same key,
+        # so only treat it as a resend inside a short window (the ring buffer repeats within ~0.4s);
+        # otherwise equip -> unequip -> equip of the same weapon was ignored the second time.
+        now = time.time()
         actions: list[tuple[int, bytes]] = []
         for adid, item_iid, ts_b in raw_actions:
             dedup_key = (adid, item_iid, ts_b)
-            if dedup_key in self.processed_equip_keys:
+            seen_at = self.processed_equip_keys.get(dedup_key)
+            if seen_at is not None and (ts_b or now - seen_at < EQUIP_RESEND_WINDOW_SEC):
                 continue
-            self.processed_equip_keys.add(dedup_key)
+            self.processed_equip_keys[dedup_key] = now
             if len(self.processed_equip_keys) > 256:
-                self.processed_equip_keys.clear()
-                self.processed_equip_keys.add(dedup_key)
+                cutoff = now - 60.0
+                for k in [k for k, t in self.processed_equip_keys.items() if t < cutoff]:
+                    del self.processed_equip_keys[k]
             actions.append((adid, item_iid))
         if not actions:
             return []
@@ -799,6 +859,7 @@ class LiveZoneCombatState:
                 )
                 if item_iid == self.equipped_weapon_iid:
                     self.equipped_weapon_iid = b""
+                    self.weapon_did = 0
                     if not will_equip_weapon:
                         subs.append(
                             build_private_prop_sub_object(
@@ -957,6 +1018,7 @@ class LiveZoneCombatState:
                         )
                     )
                     self.equipped_weapon_iid = item_iid
+                    self.weapon_did = item_did
                     self.weapon_name = display_name
                     if dmg_max > 0:
                         self.weapon_damage_max = dmg_max
@@ -1023,16 +1085,18 @@ class LiveZoneCombatState:
         conn = sqlite3.connect(str(db_path))
         try:
             rows = conn.execute(
-                "SELECT entity_iid, entity_did, name FROM zone_spawns WHERE zone_slug = ?",
+                "SELECT entity_iid, entity_did, name, x, y, z FROM zone_spawns WHERE zone_slug = ?",
                 (self.zone_slug,),
             ).fetchall()
-            for iid_hex, did, nm in rows:
+            for iid_hex, did, nm, sx, sy, sz in rows:
                 try:
                     iid_b = bytes.fromhex(iid_hex)
                 except ValueError:
                     continue
                 if len(iid_b) == 8:
                     self.spawn_names[iid_b] = (int(did), str(nm or ""))
+                    if sx is not None and sy is not None:
+                        self.spawn_pos[iid_b] = (float(sx), float(sy), float(sz or 0.0))
         except sqlite3.Error:
             pass
         finally:
@@ -1067,6 +1131,7 @@ class LiveZoneCombatState:
             damage_max=mdmg,
             xp_reward=mxp,
             gold_reward=mgold,
+            home=self.spawn_pos.get(target_iid),
         )
         self.monsters[target_iid] = mob
         return mob
@@ -1116,6 +1181,39 @@ class LiveZoneCombatState:
         ]
         return [pack_combat_sub_objects(session, subs)]
 
+    # ------------------------------------------------------------------ player attacks
+
+    def _weapon_profile(self) -> tuple[int, int, bool, bool]:
+        """(crit_threat_min, crit_mult, is_ranged, two_handed) for the equipped weapon."""
+        crit_min, crit_mult, ranged = _WEAPON_CRIT_BY_DID.get(self.weapon_did, (20, 2, False))
+        return crit_min, crit_mult, ranged, self.weapon_did in _TWO_HANDED_DIDS
+
+    def _attack_bonus_for(self, ranged: bool) -> int:
+        """Class BAB + STR (melee) or DEX (ranged / Rapier finesse) modifier, never below the profile value."""
+        str_mod = (self.abilities["STR"] - 10) // 2
+        dex_mod = (self.abilities["DEX"] - 10) // 2
+        mod = dex_mod if (ranged or self.weapon_did == 0x7000B8F4) else str_mod
+        base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), self.level)
+        # `attack_bonus` holds the class profile's level-1 to-hit (already includes STR); keep it as a floor
+        # for melee so existing characters never get weaker, and add level progression on top.
+        if ranged or self.weapon_did == 0x7000B8F4:
+            return base + mod
+        lvl1_base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 1)
+        return max(self.attack_bonus + (base - lvl1_base), base + mod)
+
+    def _roll_weapon_damage(self, r: random.Random, ranged: bool, two_handed: bool) -> int:
+        str_mod = (self.abilities["STR"] - 10) // 2
+        dmg = r.randint(1, max(1, self.weapon_damage_max))
+        if not ranged:
+            dmg += int(str_mod * 1.5) if (two_handed and str_mod > 0) else str_mod
+        return max(1, dmg)
+
+    def _engage(self, mob: LiveMonster, now: float) -> None:
+        mob.last_player_hit_ts = now
+        if not mob.engaged:
+            mob.engaged = True
+            mob.next_swing_ts = now + MONSTER_FIRST_SWING_SEC
+
     def handle_attack(
         self,
         session: TurbineSession,
@@ -1123,7 +1221,12 @@ class LiveZoneCombatState:
         target_iid: bytes,
         rng: Optional[random.Random] = None,
     ) -> list[bytes]:
-        """Resolve a live 3D melee/ranged attack against `target_iid` and emit HP/death/combat-log packets."""
+        """Resolve a live 3D melee/ranged attack against `target_iid` and emit HP/death/combat-log packets.
+
+        d20 + BAB + STR (melee) / DEX (ranged, Rapier) vs the monster's AC; natural 1 always misses,
+        natural 20 always hits; rolls in the weapon's threat range crit on a confirming hit, for the
+        weapon's multiplier. The monster then fights back on its own timer (see `tick`).
+        """
         if not target_iid or len(target_iid) != 8 or target_iid == b"\x00" * 8 or target_iid == player_iid:
             return []
         now = time.time()
@@ -1136,50 +1239,100 @@ class LiveZoneCombatState:
             return []
 
         r = rng or random
+        crit_min, crit_mult, ranged, two_handed = self._weapon_profile()
+        atk = self._attack_bonus_for(ranged)
         d20 = r.randint(1, 20)
-        total_atk = d20 + self.attack_bonus
+        total_atk = d20 + atk
         subs: list[bytes] = [
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"),
-            build_entity_prop_sub_object(self.next_sub_seq(), mob.iid, PROP_NPC_ENEMY, player_iid[:8]),
+            build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]),
         ]
+        self._engage(mob, now)
+        verb = "shoot at" if ranged else "swing at"
 
         if d20 == 1 or (d20 != 20 and total_atk < mob.ac):
             subs.append(
                 build_server_chat_sub_object(
-                    self.next_sub_seq(),
+                    self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Combat] You swing at {mob.name} (Roll {d20}+{self.attack_bonus}={total_atk} vs AC {mob.ac}): Miss!",
+                    f"[Combat] You {verb} {mob.name} (Roll {d20}+{atk}={total_atk} vs AC {mob.ac}): Miss!",
                 )
             )
-        else:
-            crit = d20 >= 19
-            base_dmg = r.randint(2, max(2, self.weapon_damage_max)) + max(0, (self.abilities["STR"] - 10) // 2)
-            dmg = base_dmg * 2 if crit else base_dmg
-            mob.hp = max(0, mob.hp - dmg)
-            crit_tag = " CRITICAL HIT!" if crit else ""
-            subs.append(
-                build_entity_prop_sub_object(
-                    self.next_sub_seq(),
-                    mob.iid,
-                    PROP_HIT_POINTS_SHARED,
-                    encode_signed_int32_wire(mob.hp),
-                )
-            )
-            subs.append(
-                build_server_chat_sub_object(
-                    self.next_sub_seq(),
-                    self.next_msg_seq(),
-                    f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag} "
-                    f"(Roll {d20}+{self.attack_bonus}={total_atk}, HP {mob.hp}/{mob.max_hp})",
-                )
-            )
-            if mob.hp <= 0:
-                subs.extend(self._finish_monster_kill(mob))
-                return [pack_combat_sub_objects(session, subs)]
+            return [pack_combat_sub_objects(session, subs)]
 
-        # Monster counter-attack if still alive!
-        subs.extend(self._monster_counter_attack(mob, r))
+        crit = False
+        if d20 >= crit_min:
+            confirm = r.randint(1, 20)
+            crit = confirm == 20 or (confirm != 1 and confirm + atk >= mob.ac)
+        dmg = self._roll_weapon_damage(r, ranged, two_handed)
+        if crit:
+            dmg = sum(self._roll_weapon_damage(r, ranged, two_handed) for _ in range(crit_mult - 1)) + dmg
+        mob.hp = max(0, mob.hp - dmg)
+        crit_tag = f" CRITICAL HIT (x{crit_mult})!" if crit else ""
+        subs.append(
+            build_entity_prop_sub_object(
+                self.next_entity_seq(mob.iid),
+                mob.iid,
+                PROP_HIT_POINTS_SHARED,
+                encode_signed_int32_wire(mob.hp),
+            )
+        )
+        subs.append(
+            build_server_chat_sub_object(
+                self.next_chat_seq(),
+                self.next_msg_seq(),
+                f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag} "
+                f"(Roll {d20}+{atk}={total_atk}, HP {mob.hp}/{mob.max_hp})",
+            )
+        )
+        if mob.hp <= 0:
+            subs.extend(self._finish_monster_kill(mob))
         return [pack_combat_sub_objects(session, subs)]
+
+    # ------------------------------------------------------------------ monster behaviour
+
+    def tick(self, session: TurbineSession, now: Optional[float] = None, rng: Optional[random.Random] = None) -> list[bytes]:
+        """Run monster AI: engaged monsters attack on their own timer, and give up (healing back to full)
+        when you stop fighting them or run far from where they spawned. Called ~20x/sec."""
+        now = time.time() if now is None else now
+        r = rng or random
+        subs: list[bytes] = []
+        for mob in list(self.monsters.values()):
+            if not (mob.alive and mob.engaged):
+                continue
+            far = False
+            if mob.home is not None:
+                far = math.hypot(self.pos_x - mob.home[0], self.pos_y - mob.home[1]) > MONSTER_LEASH_DIST
+            if far or (now - mob.last_player_hit_ts) > MONSTER_LEASH_SEC:
+                subs.extend(self._disengage(mob, reset_hp=True, reason="loses interest" if not far else "gives up the chase"))
+                continue
+            if now >= mob.next_swing_ts:
+                mob.next_swing_ts = now + MONSTER_SWING_SEC
+                subs.extend(self._monster_counter_attack(mob, r))
+        if subs and not any(m.alive and m.engaged for m in self.monsters.values()):
+            subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"))
+        if not subs:
+            return []
+        packets: list[bytes] = []
+        for i in range(0, len(subs), 8):
+            packets.append(pack_combat_sub_objects(session, subs[i : i + 8]))
+        return packets
+
+    def _disengage(self, mob: LiveMonster, reset_hp: bool, reason: str = "") -> list[bytes]:
+        mob.engaged = False
+        out = [build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, b"\x00" * 8)]
+        if reset_hp and mob.hp < mob.max_hp:
+            mob.hp = mob.max_hp
+            out.append(
+                build_entity_prop_sub_object(
+                    self.next_entity_seq(mob.iid), mob.iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(mob.hp)
+                )
+            )
+        if reason:
+            out.append(
+                build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), f"[Combat] {mob.name} {reason}.")
+            )
+        return out
 
     def handle_spell_cast(
         self,
@@ -1217,15 +1370,15 @@ class LiveZoneCombatState:
             dmg = r.randint(6, 14) + max(0, (max(self.abilities["INT"], self.abilities["CHA"], self.abilities["WIS"]) - 10) // 2)
             mob.hp = max(0, mob.hp - dmg)
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"))
-            subs.append(build_entity_prop_sub_object(self.next_sub_seq(), mob.iid, PROP_NPC_ENEMY, player_iid[:8]))
+            subs.append(build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]))
             subs.append(
                 build_entity_prop_sub_object(
-                    self.next_sub_seq(), mob.iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(mob.hp)
+                    self.next_entity_seq(mob.iid), mob.iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(mob.hp)
                 )
             )
             subs.append(
                 build_server_chat_sub_object(
-                    self.next_sub_seq(),
+                    self.next_chat_seq(),
                     self.next_msg_seq(),
                     f"[Spell] Cast ability 0x{ability_did:08X} on {mob.name} for {dmg} Force damage! "
                     f"(SP {self.sp}/{self.max_sp}, Foe HP {mob.hp}/{mob.max_hp})",
@@ -1234,7 +1387,7 @@ class LiveZoneCombatState:
             if mob.hp <= 0:
                 subs.extend(self._finish_monster_kill(mob))
             else:
-                subs.extend(self._monster_counter_attack(mob, r))
+                self._engage(mob, time.time())
             return [pack_combat_sub_objects(session, subs)]
 
         # Otherwise treat as self-heal / buff!
@@ -1253,29 +1406,31 @@ class LiveZoneCombatState:
 
     def _finish_monster_kill(self, mob: LiveMonster) -> list[bytes]:
         mob.alive = False
+        mob.engaged = False
         mob.hp = -10
         self.kills += 1
         self.xp += mob.xp_reward
         self.gold += mob.gold_reward
         lvl_msg = ""
-        next_lvl_xp = self.level * 1000
-        if self.xp >= next_lvl_xp and self.level < 20:
+        # Real DDO heroic XP thresholds (HEROIC_XP_TABLE[n] = XP needed for level n+1).
+        while self.level < 20 and self.xp >= HEROIC_XP_TABLE[self.level]:
             self.level += 1
-            self.max_hp += 10
+            base_cls = _ARCHETYPE_BASE.get(self.class_name, self.class_name)
+            hd = _HIT_DIE.get(base_cls, 8)
+            self.max_hp += max(1, hd // 2 + 1 + (self.abilities["CON"] - 10) // 2)
             self.hp = self.max_hp
             if self.max_sp > 0:
                 self.max_sp += 35
                 self.sp = self.max_sp
-            self.attack_bonus += 1
             lvl_msg = f" LEVEL UP! Now Level {self.level} (Max HP {self.max_hp}, Max SP {self.max_sp})!"
 
         out = [
-            build_entity_prop_sub_object(self.next_sub_seq(), mob.iid, PROP_DEATH_LIFE_STATE, b"\x00\x03"),
-            build_entity_prop_sub_object(self.next_sub_seq(), mob.iid, PROP_DEATH_LIFE_STATE, b"\x00\x02"),
+            build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_DEATH_LIFE_STATE, b"\x00\x03"),
+            build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_DEATH_LIFE_STATE, b"\x00\x02"),
             build_entity_prop_sub_object(
-                self.next_sub_seq(), mob.iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(-10)
+                self.next_entity_seq(mob.iid), mob.iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(-10)
             ),
-            build_entity_prop_sub_object(self.next_sub_seq(), mob.iid, PROP_NPC_ENEMY, b"\x00" * 8),
+            build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, b"\x00" * 8),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
             build_server_chat_sub_object(
                 self.next_chat_seq(),
@@ -1293,24 +1448,39 @@ class LiveZoneCombatState:
         return out
 
     def _monster_counter_attack(self, mob: LiveMonster, r: random.Random) -> list[bytes]:
+        """One attack by `mob` against the player (d20 + its attack bonus vs your AC)."""
         m_roll = r.randint(1, 20)
         m_tot = m_roll + mob.attack_bonus
         if m_roll == 1 or (m_roll != 20 and m_tot < self.player_ac):
-            return []
+            return [
+                build_server_chat_sub_object(
+                    self.next_chat_seq(),
+                    self.next_msg_seq(),
+                    f"[Combat] {mob.name} attacks you and misses (Roll {m_roll}+{mob.attack_bonus}={m_tot} vs AC {self.player_ac}).",
+                )
+            ]
         m_dmg = r.randint(1, max(1, mob.damage_max))
         self.hp -= m_dmg
         if self.hp <= 0:
+            # Defeated: the Spirit Binder revives you, and every monster fighting you resets.
+            self.deaths += 1
             self.hp = self.max_hp
             self.sp = self.max_sp
-            return [
+            out: list[bytes] = []
+            for other in self.monsters.values():
+                if other.alive and other.engaged:
+                    out.extend(self._disengage(other, reset_hp=True))
+            out += [
                 build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
                 build_self_prop_sub_object(self.next_sub_seq(), PROP_SPELL_POINTS, encode_signed_int32_wire(self.sp)),
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
                 build_server_chat_sub_object(
-                    self.next_sub_seq(),
+                    self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Shrine] {mob.name} hit you for {m_dmg} — Spirit Binder revived you at full HP/SP!",
+                    f"[Defeated] {mob.name} hit you for {m_dmg} and you fell! The Spirit Binder revived you at full HP/SP.",
                 ),
             ]
+            return out
         return [
             build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
             build_server_chat_sub_object(

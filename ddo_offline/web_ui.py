@@ -636,7 +636,7 @@ class OfflineWebRouter:
                     kind = (qs.get("type") or ["entities"])[0]
                     q = (qs.get("q") or [""])[0]
                     cat = (qs.get("category") or [None])[0] or None
-                    limit = min(100, int((qs.get("limit") or ["30"])[0]))
+                    limit = max(1, min(100, int((qs.get("limit") or ["30"])[0])))
                     if kind == "props":
                         res = db.search_properties(q, limit=limit)
                     elif kind == "enums":
@@ -947,6 +947,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </section>
 </main>
 <script>
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"'`]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[ch]));
+}
 const ABILITIES = ["Strength","Dexterity","Constitution","Intelligence","Wisdom","Charisma"];
 let selectedCharId = null;
 let charCache = [];
@@ -977,9 +980,9 @@ async function initCreator() {
     fetch('/api/classes').then(r => r.json()),
     fetch('/api/encounters').then(r => r.json()),
   ]);
-  document.getElementById('c-race').innerHTML = races.map(r => `<option value="${r.name}">${r.name}</option>`).join('');
-  document.getElementById('c-class').innerHTML = classes.map(c => `<option value="${c.name}">${c.name} (d${c.hit_die})</option>`).join('');
-  document.getElementById('combat-enemy').innerHTML = encs.map(e => `<option value="${e.id}">${e.name} (CR ${e.cr}, ${e.max_hp} HP, AC ${e.ac}) &mdash; ${e.zone}</option>`).join('');
+  document.getElementById('c-race').innerHTML = races.map(r => `<option value="${esc(r.name)}">${esc(r.name)}</option>`).join('');
+  document.getElementById('c-class').innerHTML = classes.map(c => `<option value="${esc(c.name)}">${esc(c.name)} (d${c.hit_die})</option>`).join('');
+  document.getElementById('combat-enemy').innerHTML = encs.map(e => `<option value="${e.id}">${esc(e.name)} (CR ${e.cr}, ${e.max_hp} HP, AC ${e.ac}) &mdash; ${esc(e.zone)}</option>`).join('');
 }
 
 async function refreshStatus() {
@@ -998,7 +1001,7 @@ async function refreshStatus() {
     if (!data.sessions.length) {
       tb.innerHTML = '<tr><td colspan="8" class="sub">No active UDP sessions. Launch dndclient64.exe via <code>python -m ddo_offline launch</code>.</td></tr>';
     } else {
-      tb.innerHTML = data.sessions.map(s => `<tr><td>${s.channel.toUpperCase()}</td><td>${s.session_id}</td><td>${s.endpoint}</td><td>${s.subscription}</td><td>${s.client_version}</td><td>${s.seq_server} / ${s.last_confirmed_server_seq}</td><td>${s.client_uptime_sec}s</td><td>${s.packets_rx} / ${s.packets_tx}</td></tr>`).join('');
+      tb.innerHTML = data.sessions.map(s => `<tr><td>${esc(s.channel.toUpperCase())}</td><td>${esc(s.session_id)}</td><td>${esc(s.endpoint)}</td><td>${esc(s.subscription)}</td><td>${esc(s.client_version)}</td><td>${s.seq_server} / ${s.last_confirmed_server_seq}</td><td>${s.client_uptime_sec}s</td><td>${s.packets_rx} / ${s.packets_tx}</td></tr>`).join('');
     }
   } catch (e) {}
 }
@@ -1014,8 +1017,8 @@ async function loadCharacters() {
     return;
   }
   if (!selectedCharId || !charCache.find(c => c.id === selectedCharId)) selectedCharId = charCache[0].id;
-  list.innerHTML = charCache.map(c => `<div class="char-item ${c.id===selectedCharId?'selected':''}" onclick="selectChar(${c.id})"><strong>${c.name}</strong> &mdash; L${c.level} ${c.race} ${c.primary_class}<div class="sub">${c.zone_name} &bull; HP ${c.current_hp}/${c.max_hp} &bull; SP ${c.current_sp}/${c.max_sp} &bull; XP ${c.xp.toLocaleString()}</div></div>`).join('');
-  sel.innerHTML = charCache.map(c => `<option value="${c.id}" ${c.id===selectedCharId?'selected':''}>${c.name} (L${c.level} ${c.race} ${c.primary_class})</option>`).join('');
+  list.innerHTML = charCache.map(c => `<div class="char-item ${c.id===selectedCharId?'selected':''}" onclick="selectChar(${c.id})"><strong>${esc(c.name)}</strong> &mdash; L${c.level} ${esc(c.race)} ${esc(c.primary_class)}<div class="sub">${esc(c.zone_name)} &bull; HP ${c.current_hp}/${c.max_hp} &bull; SP ${c.current_sp}/${c.max_sp} &bull; XP ${c.xp.toLocaleString()}</div></div>`).join('');
+  sel.innerHTML = charCache.map(c => `<option value="${c.id}" ${c.id===selectedCharId?'selected':''}>${esc(c.name)} (L${c.level} ${esc(c.race)} ${esc(c.primary_class)})</option>`).join('');
   renderSheet();
 }
 
@@ -1028,9 +1031,9 @@ function renderSheet() {
   card.style.display = 'block';
   document.getElementById('sheet-title').textContent = `${c.name} — Level ${c.level} ${c.race} ${c.primary_class} (${c.zone_name})`;
   const abs = ABILITIES.map(a => `<span class="stat-pill"><strong>${a.slice(0,3).toUpperCase()}</strong> ${c.abilities[a]} (${c.ability_mods[a]>=0?'+':''}${c.ability_mods[a]})</span>`).join('');
-  const w = c.equipped_weapon ? `${c.equipped_weapon.name} (${c.equipped_weapon.w_mult}[${c.equipped_weapon.dice_num}d${c.equipped_weapon.dice_sides}] +${c.equipped_weapon.enhancement}, crit x${c.equipped_weapon.crit_mult})` : 'Unarmed';
-  const spells = c.spells.length ? c.spells.slice(0, 12).map(s => `<span class="stat-pill">${s.name} (L${s.level}, ${s.cost} SP)</span>`).join('') : '<span class="sub">None (non-caster)</span>';
-  const feats = c.feats.slice(0, 14).map(f => `<span class="stat-pill">${f}</span>`).join('');
+  const w = c.equipped_weapon ? `${esc(c.equipped_weapon.name)} (${c.equipped_weapon.w_mult}[${c.equipped_weapon.dice_num}d${c.equipped_weapon.dice_sides}] +${c.equipped_weapon.enhancement}, crit x${c.equipped_weapon.crit_mult})` : 'Unarmed';
+  const spells = c.spells.length ? c.spells.slice(0, 12).map(s => `<span class="stat-pill">${esc(s.name)} (L${s.level}, ${s.cost} SP)</span>`).join('') : '<span class="sub">None (non-caster)</span>';
+  const feats = c.feats.slice(0, 14).map(f => `<span class="stat-pill">${esc(f)}</span>`).join('');
   document.getElementById('sheet-body').innerHTML = `
     <div>${abs}</div>
     <div style="margin-top:8px;">
@@ -1107,16 +1110,16 @@ async function runSearch() {
   if (!rows.length) { box.innerHTML = '<div class="sub">No matches found.</div>'; return; }
   if (t === 'props') {
     box.innerHTML = '<table><thead><tr><th>Prop ID</th><th>Type</th><th>Name</th><th>Enum DID</th></tr></thead><tbody>' +
-      rows.map(r => `<tr><td>0x${r.prop_id.toString(16).toUpperCase().padStart(8,'0')}</td><td>${r.type_name}</td><td>${r.name}</td><td>${r.enum_did ? '0x'+r.enum_did.toString(16).toUpperCase().padStart(8,'0') : ''}</td></tr>`).join('') + '</tbody></table>';
+      rows.map(r => `<tr><td>0x${r.prop_id.toString(16).toUpperCase().padStart(8,'0')}</td><td>${esc(r.type_name)}</td><td>${esc(r.name)}</td><td>${r.enum_did ? '0x'+r.enum_did.toString(16).toUpperCase().padStart(8,'0') : ''}</td></tr>`).join('') + '</tbody></table>';
   } else if (t === 'enums') {
     box.innerHTML = '<table><thead><tr><th>Enum Table</th><th>Value ID</th><th>Name</th></tr></thead><tbody>' +
-      rows.map(r => `<tr><td>0x${r.enum_did.toString(16).toUpperCase().padStart(8,'0')}</td><td>${r.value_id}</td><td>${r.name}</td></tr>`).join('') + '</tbody></table>';
+      rows.map(r => `<tr><td>0x${r.enum_did.toString(16).toUpperCase().padStart(8,'0')}</td><td>${r.value_id}</td><td>${esc(r.name)}</td></tr>`).join('') + '</tbody></table>';
   } else if (t === 'strings') {
     box.innerHTML = '<table><thead><tr><th>Table : Token</th><th>Localized English Text</th></tr></thead><tbody>' +
-      rows.map(r => `<tr><td>0x${r.table_did.toString(16).toUpperCase().padStart(8,'0')}:0x${r.token_id.toString(16).toUpperCase().padStart(8,'0')}</td><td>${r.text}</td></tr>`).join('') + '</tbody></table>';
+      rows.map(r => `<tr><td>0x${r.table_did.toString(16).toUpperCase().padStart(8,'0')}:0x${r.token_id.toString(16).toUpperCase().padStart(8,'0')}</td><td>${esc(r.text)}</td></tr>`).join('') + '</tbody></table>';
   } else {
     box.innerHTML = '<table><thead><tr><th>Category</th><th>Name</th><th>Description</th></tr></thead><tbody>' +
-      rows.map(r => `<tr><td>${r.category}</td><td><strong>${r.name}</strong></td><td>${(r.description||'').slice(0,140)}</td></tr>`).join('') + '</tbody></table>';
+      rows.map(r => `<tr><td>${esc(r.category)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc((r.description||'').slice(0,140))}</td></tr>`).join('') + '</tbody></table>';
   }
 }
 
@@ -1160,11 +1163,11 @@ async function loadZones() {
     return;
   }
   tb.innerHTML = rows.map(z => `<tr>
-    <td><strong>${z.name}</strong></td>
-    <td><code>${z.slug}</code></td>
+    <td><strong>${esc(z.name)}</strong></td>
+    <td><code>${esc(z.slug)}</code></td>
     <td>${z.packet_count}</td>
     <td>${z.spawn_count}</td>
-    <td><button class="secondary" onclick="teleportZone('${z.slug}')">Teleport / Set Start</button></td>
+    <td><button class="secondary" onclick="teleportZone(${esc(JSON.stringify(z.slug))})">Teleport / Set Start</button></td>
   </tr>`).join('');
 }
 
@@ -1454,6 +1457,9 @@ OFFLINE_STORE_HTML = """<!DOCTYPE html>
 
 <div class="toast" id="toast"></div>
 <script>
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"'`]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[ch]));
+}
 let currentCat = 'Specials';
 let lastItems = [];
 let dpBalance = 999999;
@@ -1602,15 +1608,15 @@ function renderGrid() {
       ? `<span class="disc-badge">-100%</span><span class="orig-dp">${it.orig_dp.toLocaleString()}</span>`
       : '';
     const plaqueInner = it.icon_did
-      ? `<img src="/api/store/icon/${it.icon_did}.png" alt="" onerror="this.parentNode.innerHTML=itemArtSvg('${it.art}')">`
+      ? `<img src="/api/store/icon/${esc(it.icon_did)}.png" alt="" onerror="this.parentNode.innerHTML=itemArtSvg(${esc(JSON.stringify(it.art))})">`
       : itemArtSvg(it.art);
     return `
       <div class="scard">
         ${saleTag}
-        <button class="wish-star ${saved ? 'saved' : ''}" onclick="toggleWish('${it.id}', event)">${saved ? '&#9733;' : '&#9734;'}</button>
+        <button class="wish-star ${saved ? 'saved' : ''}" onclick="toggleWish(${esc(JSON.stringify(it.id))}, event)">${saved ? '&#9733;' : '&#9734;'}</button>
         <div class="plaque">${plaqueInner}</div>
-        <div class="item-link" onclick="buyNow(${idx})">${it.name}</div>
-        <div class="item-sub">${it.description}</div>
+        <div class="item-link" onclick="buyNow(${idx})">${esc(it.name)}</div>
+        <div class="item-sub">${esc(it.description)}</div>
         <div>
           <div class="disc-row">${discHtml}</div>
           <button class="coin-btn" onclick="buyNow(${idx})">
@@ -1660,7 +1666,7 @@ async function openHistoryModal() {
   const rows = await fetch('/api/store/history').then(r => r.json());
   const tb = document.getElementById('hist-body');
   tb.innerHTML = rows.length
-    ? rows.map(r => `<tr><td><strong>${r.item_name}</strong></td><td>${r.category}</td><td style="color:var(--gold-txt);">0</td><td>${r.purchased_at}</td></tr>`).join('')
+    ? rows.map(r => `<tr><td><strong>${esc(r.item_name)}</strong></td><td>${esc(r.category)}</td><td style="color:var(--gold-txt);">0</td><td>${esc(r.purchased_at)}</td></tr>`).join('')
     : '<tr><td colspan="4" style="color:var(--muted);">No purchases yet.</td></tr>';
   document.getElementById('hist-modal').classList.add('open');
 }

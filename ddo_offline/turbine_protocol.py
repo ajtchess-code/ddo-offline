@@ -405,6 +405,17 @@ class TurbineSession:
         self.isaac_server = IsaacGenerator(self.checksum_seed_server)
         self.isaac_client = IsaacGenerator(self.checksum_seed_client)
 
+    # Packets kept for client resend requests. The client only re-requests recent sequence numbers,
+    # so keep the newest SENT_CACHE_MAX (the cache used to grow for the whole session).
+    SENT_CACHE_MAX = 4096
+
+    def cache_sent(self, seq: int, raw: bytes) -> None:
+        cache = self.sent_packets
+        cache.pop(seq, None)
+        cache[seq] = raw
+        while len(cache) > self.SENT_CACHE_MAX:
+            del cache[next(iter(cache))]
+
     def next_server_xor(self, seq: int) -> int:
         return self.isaac_server.xor_for_sequence(seq)
 
@@ -451,7 +462,7 @@ class TurbineSession:
         )
         raw = hdr.pack_raw20(payload, data_checksum_override=data_chk, xor_value=xor_val)
         if store:
-            self.sent_packets[seq] = raw
+            self.cache_sent(seq, raw)
         self.packets_tx += 1
         return raw
 
@@ -819,6 +830,13 @@ class TurbineHandshakeHandler:
                 stale_ack = session.combat_state.build_pending_physics_ack_if_stale(session, now)
                 if stale_ack is not None:
                     out.append((session.channel, session.endpoint, stale_ack))
+                # Monster AI: engaged monsters attack on their own timer / give up when left behind.
+                try:
+                    for mpkt in session.combat_state.tick(session, now):
+                        out.append((session.channel, session.endpoint, mpkt))
+                except Exception as exc:  # never let combat AI stall the server tick
+                    if not self.quiet:
+                        print(f"  [ZONE:COMBAT] Monster tick error: {exc!r}")
             if (
                 session.channel == "zone"
                 and session.pending_npc_script
@@ -949,7 +967,7 @@ class TurbineHandshakeHandler:
                         variants = session.sent_variants.get(missing_seq)
                         if variants and retry_idx < len(variants):
                             vname, vpkt = variants[retry_idx]
-                            session.sent_packets[missing_seq] = vpkt
+                            session.cache_sent(missing_seq, vpkt)
                             if not self.quiet:
                                 print(f"  [SESSION:{rec.channel.upper()}] Trying seq={missing_seq} variant #{retry_idx+1}: {vname}")
                             replies.append(vpkt)
@@ -1539,12 +1557,13 @@ class TurbineHandshakeHandler:
                             if (
                                 not portal_triggered
                                 and not jeets_triggered
-                                and not equip_triggered
                                 and combat_st is not None
                                 and session.zone_transfer is not None
                                 and b"\x5a\x75\xb7\x56\x00\x70" in sub_body
                             ):
-                                atk_target = used_iid or session.active_target_iid
+                                # An equip action in the same packet owns the first `64 8d` target, so use
+                                # the selected target for the attack instead of dropping the attack.
+                                atk_target = (session.active_target_iid if equip_triggered else used_iid) or session.active_target_iid
                                 if atk_target and atk_target != JEETS_SHIMIS_IID:
                                     atk_pkts = combat_st.handle_attack(
                                         session,

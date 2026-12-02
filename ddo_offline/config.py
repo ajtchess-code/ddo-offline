@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
+
+
+def default_db_path() -> Path:
+    """Player save database. `DDO_OFFLINE_DB_PATH` overrides it (the test suite uses this so
+    running tests never writes into a real install's `data/ddo_offline.db`)."""
+    override = os.environ.get("DDO_OFFLINE_DB_PATH", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / "data" / "ddo_offline.db"
 
 COMMON_DDO_PATHS = [
     Path(r"C:\Program Files (x86)\StandingStoneGames\Dungeons & Dragons Online"),

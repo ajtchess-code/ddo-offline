@@ -38,7 +38,9 @@ from .wire_properties import (
 )
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "ddo_offline.db"
+from .config import default_db_path  # noqa: E402
+
+DEFAULT_DB_PATH = default_db_path()
 
 _BILLING_ROLES_CACHE: dict[str, bytes] = {}
 _BILLING_SKIP_SUBSTRINGS = (
@@ -57,13 +59,18 @@ _BILLING_SKIP_SUBSTRINGS = (
 )
 
 
-# Complete verified 86-byte `Account_BillingRoles` (0x06F6) wire bitfield unlocking all 507
+# Complete verified 86-byte `Account_BillingRoles` (0x06F6) wire bitfield unlocking all 511
 # DDO 2026 races, classes, archetypes, iconics, 32-pt builds, VIP perks, banks & adventure packs
 # so fresh player installs get full unlocks immediately even before importing `ddo_enums`.
 DEFAULT_ALL_UNLOCKED_BILLING_ROLES_WIRE = bytes.fromhex(
     "82a000007ffffffffffff7ffffffffffffffffffffffffff1f00f8fffffffffefffffffffffffffe"
     "ffffc33f2778e07ffcff07fefc2700ff0ac4ffffffff071c7ef80380bffbf8e0adbfff87fdc1dffb03007fee7cf0"
 )
+
+
+def _db_for(data_dir: Path) -> Path:
+    """The save DB for `data_dir` (the configured default DB when `data_dir` is the bundled data folder)."""
+    return DEFAULT_DB_PATH if Path(data_dir).resolve() == DEFAULT_DATA_DIR.resolve() else Path(data_dir) / "ddo_offline.db"
 
 
 def build_all_unlocked_billing_roles(db_path: Path = DEFAULT_DB_PATH) -> bytes:
@@ -474,7 +481,7 @@ def build_ddo_phase3_charselect(
     world_cfg_bytes = cfg_path.read_bytes() if cfg_path.exists() else b"\x00" * 16
     if store_url:
         world_cfg_bytes = patch_world_config_store_url(world_cfg_bytes, store_url=store_url)
-    roster_db_path = db_path if db_path is not None else (data_dir / "ddo_offline.db")
+    roster_db_path = db_path if db_path is not None else _db_for(data_dir)
 
     frags = build_multi_fragment_chunks(
         opcode=b"\x81\x07",
@@ -510,7 +517,7 @@ def build_ddo_phase3_charselect(
     #   [0x00 RPC prefix][uint32 LE num_chars][CharacterSummary * num_chars][packed_uint prop_count][Account props]
     # When saved characters exist, also include `0x7F6A` (LastPlayedCharacterIID) so Character Select
     # immediately highlights the most recent character on the 3D pedestal!
-    billing_roles_wire = build_all_unlocked_billing_roles(db_path=data_dir / "ddo_offline.db")
+    billing_roles_wire = build_all_unlocked_billing_roles(db_path=_db_for(data_dir))
     acct_prop_count = 9 if saved else 8
     last_played_prop = (b"\x7F\x6A" + saved[-1][0][:8]) if saved else b""
     acct36_data = (
@@ -562,7 +569,7 @@ def build_saved_roster_packets(
     Sent once the client mounts 3D Character Select and sends `0x8106` (Ready)!
     """
     acct = session.subscription or "DDO_OFFLINE_SUB"
-    saved = load_roster_characters(acct, db_path=data_dir / "ddo_offline.db")
+    saved = load_roster_characters(acct, db_path=_db_for(data_dir))
     packets: list[bytes] = []
     max_id_offset = 0
     for char_iid, char_name, roster_blob in saved:

@@ -9,13 +9,16 @@ hair, beard, head mesh, eye/skin/hair colors, facial variants), Stats, and Name!
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "ddo_offline.db"
+from .config import default_db_path  # noqa: E402
+
+DEFAULT_DB_PATH = default_db_path()
 
 # Exact 58-byte trailer observed at the end of live DDO 2026 `0x34` Character Roster entries
 # (scale floats 0.7 / 0.7, starting location DID 0x0400068b, flags).
@@ -159,6 +162,12 @@ _FALLBACK_PROP_TYPES: dict[int, tuple[str, str]] = {
     0x1000DE34: ("ExperienceTable_Version", "Enum"),
 }
 
+# Every roster `0x34` entry carries a `Character_<Class>Level` property. Without these in the fallback
+# table, walking a `0x34` blob stopped at that property on installs without the full schema, so the
+# appearance/name splice into `0x8083` silently failed (wrong head/colors in-world).
+for _cls_did, (_lvl_pid, _cls_name, _hd, _sp) in CLASS_DID_INFO.items():
+    _FALLBACK_PROP_TYPES.setdefault(_lvl_pid, (f"Character_{_cls_name.replace(' ', '')}Level", "Int32"))
+
 
 class PropertySchemaCache:
     """Lazy-loaded map of all 51,035 DDO property IDs -> (name, type_name).
@@ -170,6 +179,13 @@ class PropertySchemaCache:
     """
 
     _cache: dict[str, dict[int, tuple[str, str]]] = {}
+    # Set by `play`/`serve` from config so the `.dat` autoload honors `--config` / `ddo_install_dir`.
+    install_dir: Optional[Path] = None
+    _warned_missing_dat: bool = False
+
+    @classmethod
+    def configure(cls, install_dir: Optional[Path]) -> None:
+        cls.install_dir = Path(install_dir) if install_dir else None
 
     @classmethod
     def get(cls, db_path: Path = DEFAULT_DB_PATH) -> dict[int, tuple[str, str]]:
@@ -193,12 +209,13 @@ class PropertySchemaCache:
                 pass
 
         # Fresh install fallback: load all 51k+ property definitions straight from local client_gamelogic.dat!
-        if db_loaded < 1000:
+        # (`DDO_OFFLINE_NO_DAT_AUTOLOAD=1` disables this, e.g. for the test suite.)
+        if db_loaded < 1000 and not os.environ.get("DDO_OFFLINE_NO_DAT_AUTOLOAD"):
             try:
                 from .config import OfflineConfig
                 from .property_schema import load_ddo_property_definitions
 
-                install_dir = OfflineConfig.load().find_ddo_install()
+                install_dir = cls.install_dir or OfflineConfig.load().find_ddo_install()
                 gl_dat = (install_dir / "client_gamelogic.dat") if install_dir else None
                 if gl_dat is not None and gl_dat.exists():
                     rows_to_save: list[tuple[int, str, int, str, int, int, int, int, str]] = []
@@ -232,10 +249,16 @@ class PropertySchemaCache:
                                     rows_to_save,
                                 )
                                 rdb.conn.commit()
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+                        except Exception as exc:
+                            print(f"[Schema] Loaded properties from client_gamelogic.dat but could not cache them in {db_path}: {exc!r}")
+                elif not cls._warned_missing_dat:
+                    cls._warned_missing_dat = True
+                    print(
+                        "[Schema] WARNING: full DDO property list unavailable (client_gamelogic.dat not found). "
+                        "Character creation/appearance may be incomplete; set ddo_install_dir in config.json."
+                    )
+            except Exception as exc:
+                print(f"[Schema] WARNING: failed to load DDO properties from client_gamelogic.dat: {exc!r}")
 
         cls._cache[key] = table
         return table
@@ -767,4 +790,21 @@ def build_character_roster_34_payload(
     for pid, tname, val in prop_list:
         out.extend(encode_prop(pid, tname, val))
     out.extend(trailer)
+    _register_written_prop_types(prop_list)
     return bytes(out)
+
+
+def _register_written_prop_types(prop_list: list) -> None:
+    """Make every property we write readable again even without the full DDO schema.
+
+    The `0x34` blob is later re-walked (e.g. to splice name/appearance into `0x8083`); a single
+    property unknown to the schema stops that walk, so register the types we know we wrote.
+    """
+    for pid, tname, val in prop_list:
+        if pid not in _FALLBACK_PROP_TYPES:
+            entry = (f"Prop_{pid:08X}", tname)
+            _FALLBACK_PROP_TYPES[pid] = entry
+            for table in PropertySchemaCache._cache.values():
+                table.setdefault(pid, entry)
+        if tname in ("Struct", "Array") and isinstance(val, list):
+            _register_written_prop_types([v for v in val if isinstance(v, tuple) and len(v) == 3])

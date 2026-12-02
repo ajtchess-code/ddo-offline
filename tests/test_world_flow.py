@@ -186,6 +186,10 @@ class TestWorldFlow(unittest.TestCase):
         assert isinstance(m_replies, list) and len(m_replies) == 2  # ConfirmSeq + live player stats sync packet!
         self.assertEqual(_verify_zone_pkts(m_replies), 1)
 
+    @unittest.skipUnless(
+        len(__import__("ddo_offline.wire_properties", fromlist=["x"]).PropertySchemaCache.get()) > 1000,
+        "needs the full DDO property schema (import client_gamelogic.dat properties into the DB)",
+    )
     def test_0x8083_inner_length_and_3d_head_appearance_splicing(self) -> None:
         from ddo_offline.ddo_world_flow import PendingZoneTransfer, build_enter_world_logon_packets
         from ddo_offline.turbine_protocol import TurbineSession
