@@ -452,15 +452,13 @@ namespace DdoOfflineSetup
             {
                 if (chkLaunchNow.Checked)
                 {
-                    string launcher = Path.Combine(installedDir, @"installer\Launch-DDO-Offline.ps1");
-                    if (File.Exists(launcher))
+                    string launcherExe = Path.Combine(installedDir, "DDO-Offline-Launcher.exe");
+                    if (File.Exists(launcherExe))
                     {
                         Process.Start(new ProcessStartInfo
                         {
-                            FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe"),
-                            Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + launcher + "\"",
+                            FileName = launcherExe,
                             WorkingDirectory = installedDir,
-                            WindowStyle = ProcessWindowStyle.Minimized,
                             UseShellExecute = true
                         });
                     }
@@ -512,7 +510,7 @@ namespace DdoOfflineSetup
             return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
         }
 
-        private static void CreateShortcut(string lnkPath, string target, string args, string workDir, string iconPath, string desc)
+        private static void CreateShortcut(string lnkPath, string target, string args, string workDir, string iconPath, string desc, int winStyle = 1)
         {
             Type t = Type.GetTypeFromProgID("WScript.Shell");
             dynamic shell = Activator.CreateInstance(t);
@@ -522,8 +520,36 @@ namespace DdoOfflineSetup
             if (!string.IsNullOrEmpty(workDir)) sc.WorkingDirectory = workDir;
             if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath)) sc.IconLocation = iconPath + ",0";
             if (!string.IsNullOrEmpty(desc)) sc.Description = desc;
-            sc.WindowStyle = 7; // Minimized console host for clean GUI appearance
+            sc.WindowStyle = winStyle;
             sc.Save();
+        }
+
+        private static bool CompileLauncherExe(string targetDir, string iconPath)
+        {
+            string csPath = Path.Combine(targetDir, @"installer\LauncherApp.cs");
+            if (!File.Exists(csPath)) return false;
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string csc = Path.Combine(winDir, @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+            if (!File.Exists(csc)) csc = Path.Combine(winDir, @"Microsoft.NET\Framework\v4.0.30319\csc.exe");
+            if (!File.Exists(csc)) return false;
+            string outExe = Path.Combine(targetDir, "DDO-Offline-Launcher.exe");
+            string icoArg = (!string.IsNullOrEmpty(iconPath) && iconPath.EndsWith(".ico", StringComparison.OrdinalIgnoreCase) && File.Exists(iconPath))
+                ? " /win32icon:\"" + iconPath + "\""
+                : "";
+            var psi = new ProcessStartInfo
+            {
+                FileName = csc,
+                Arguments = "/nologo /target:winexe /optimize+ /out:\"" + outExe + "\"" + icoArg +
+                            " /reference:System.Windows.Forms.dll /reference:System.Drawing.dll \"" + csPath + "\"",
+                WorkingDirectory = targetDir,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using (var p = Process.Start(psi))
+            {
+                p.WaitForExit(15000);
+                return p.ExitCode == 0 && File.Exists(outExe);
+            }
         }
 
         private static WebClient NewClient()
@@ -681,8 +707,13 @@ namespace DdoOfflineSetup
             };
             using (var sp = Process.Start(seedPsi)) sp.WaitForExit(15000);
 
+            // Compile native C# DDO-Offline-Launcher.exe (zero PowerShell!)
+            ReportProgress(90, "Building native DDO Offline Launcher...");
+            string customIco = Path.Combine(targetDir, @"installer\ddo_offline.ico");
+            CompileLauncherExe(targetDir, customIco);
+
             // Shortcuts & Add/Remove Programs
-            ReportProgress(92, "Creating Desktop & Start Menu shortcuts...");
+            ReportProgress(94, "Creating Desktop & Start Menu shortcuts...");
             string iconPath = "";
             if (!string.IsNullOrEmpty(ddoPath))
             {
@@ -692,30 +723,25 @@ namespace DdoOfflineSetup
                     if (File.Exists(cp)) { iconPath = cp; break; }
                 }
             }
-            if (string.IsNullOrEmpty(iconPath))
-            {
-                string ico = Path.Combine(targetDir, @"installer\ddo_offline.ico");
-                if (File.Exists(ico)) iconPath = ico;
-            }
+            if (string.IsNullOrEmpty(iconPath) && File.Exists(customIco)) iconPath = customIco;
 
             string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-            string launchPs1 = Path.Combine(targetDir, @"installer\Launch-DDO-Offline.ps1");
+            string launcherExe = Path.Combine(targetDir, "DDO-Offline-Launcher.exe");
             string uninstPs1 = Path.Combine(targetDir, @"installer\Uninstall-DDO-Offline.ps1");
-            string launchArgs = "-NoProfile -ExecutionPolicy Bypass -File \"" + launchPs1 + "\"";
             string uninstArgs = "-NoProfile -ExecutionPolicy Bypass -File \"" + uninstPs1 + "\"";
 
             if (createDesk)
             {
                 string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                CreateShortcut(Path.Combine(desk, "Play DDO Offline.lnk"), psExe, launchArgs, targetDir, iconPath, "Launch DDO Offline");
+                CreateShortcut(Path.Combine(desk, "Play DDO Offline.lnk"), launcherExe, "", targetDir, iconPath, "Launch DDO Offline");
             }
             if (createStart)
             {
                 string sm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "DDO Offline");
                 Directory.CreateDirectory(sm);
-                CreateShortcut(Path.Combine(sm, "Play DDO Offline.lnk"), psExe, launchArgs, targetDir, iconPath, "Launch DDO Offline");
+                CreateShortcut(Path.Combine(sm, "Play DDO Offline.lnk"), launcherExe, "", targetDir, iconPath, "Launch DDO Offline");
                 CreateShortcut(Path.Combine(sm, "Update DDO Offline.lnk"), Path.Combine(targetDir, @"installer\Update-DDO-Offline.cmd"), "", targetDir, iconPath, "Update DDO Offline");
-                CreateShortcut(Path.Combine(sm, "Uninstall DDO Offline.lnk"), psExe, uninstArgs, targetDir, iconPath, "Uninstall DDO Offline");
+                CreateShortcut(Path.Combine(sm, "Uninstall DDO Offline.lnk"), psExe, uninstArgs, targetDir, iconPath, "Uninstall DDO Offline", 7);
             }
 
             using (var rk = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\DDOOffline"))

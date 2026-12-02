@@ -63,3 +63,25 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutExe)) {
 Remove-Item $ManPath -Force -ErrorAction SilentlyContinue
 $sz = (Get-Item $OutExe).Length
 Write-Host "Built $OutExe ($sz bytes) successfully!"
+
+# Also compile DDO-Offline-Launcher.exe for verification / standalone use
+$LauncherCs  = Join-Path $SrcDir "LauncherApp.cs"
+$LauncherExe = Join-Path $DistDir "DDO-Offline-Launcher.exe"
+if (Test-Path $LauncherCs) {
+    $lArgs = @(
+        "/nologo",
+        "/target:winexe",
+        "/optimize+",
+        "/out:$LauncherExe",
+        "/reference:System.Windows.Forms.dll",
+        "/reference:System.Drawing.dll"
+    )
+    if (Test-Path $IcoPath) { $lArgs += "/win32icon:$IcoPath" }
+    $lArgs += $LauncherCs
+    Write-Host "Compiling pure native C# launcher $LauncherExe ..."
+    & $csc @lArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $LauncherExe)) {
+        throw "csc.exe failed building LauncherApp.cs with exit code $LASTEXITCODE"
+    }
+    Write-Host "Built $LauncherExe ($((Get-Item $LauncherExe).Length) bytes) successfully!"
+}
