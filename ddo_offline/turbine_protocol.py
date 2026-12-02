@@ -1262,14 +1262,7 @@ class TurbineHandshakeHandler:
                                     replies.extend(cs.build_rest_packets(session))
                                 elif eff == "xp":
                                     cs.xp += max(100, val)
-                                    while cs.xp >= cs.level * 1000 and cs.level < 20:
-                                        cs.level += 1
-                                        cs.max_hp += 10
-                                        cs.hp = cs.max_hp
-                                        if cs.max_sp > 0:
-                                            cs.max_sp += 35
-                                            cs.sp = cs.max_sp
-                                        cs.attack_bonus += 1
+                                    cs.check_level_ups()
                                     if session.zone_transfer is not None:
                                         update_roster_progress(
                                             session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
@@ -1911,6 +1904,17 @@ class TurbineHandshakeHandler:
                                 player_name=session.zone_transfer.char_name,
                                 class_did=getattr(session.zone_transfer, "class_did", 0x70000004),
                             )
+                            from .ddo_login_flow import load_roster_progress
+
+                            saved_prog = load_roster_progress(session.zone_transfer.char_iid)
+                            if saved_prog is not None:
+                                session.combat_state.apply_saved_progress(**saved_prog)
+                                if not self.quiet:
+                                    print(
+                                        f"  [ZONE:PROGRESS] Restored {session.zone_transfer.char_name!r}: "
+                                        f"Level {session.combat_state.level}, XP {session.combat_state.xp}, "
+                                        f"{session.combat_state.gold} gp"
+                                    )
                             session.stats_synced = False
                             z_pkts, z_done = build_zone_stage_packets(
                                 session, transfer=session.zone_transfer, stage=0

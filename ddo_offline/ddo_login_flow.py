@@ -290,17 +290,52 @@ def update_roster_progress(
                     stats = json.loads(row[0])
                 except Exception:
                     stats = {}
-            stats["xp"] = int(xp)
+            # Progress only ever goes up in this game; never let a stale/default state overwrite it.
+            saved_level = conn.execute(
+                "SELECT level FROM offline_roster WHERE char_iid_hex = ?", (char_iid[:8].hex(),)
+            ).fetchone()
+            stats["xp"] = max(int(xp), int(stats.get("xp", 0) or 0))
             stats["gold"] = int(gold)
+            new_level = max(int(level), int(saved_level[0]) if saved_level and saved_level[0] else 1)
             conn.execute(
                 "UPDATE offline_roster SET level = ?, stats_json = ? WHERE char_iid_hex = ?",
-                (int(level), json.dumps(stats), char_iid[:8].hex()),
+                (new_level, json.dumps(stats), char_iid[:8].hex()),
             )
             conn.commit()
         finally:
             conn.close()
     except sqlite3.Error:
         pass
+
+
+def load_roster_progress(char_iid: bytes, db_path: Optional[Path] = None) -> Optional[dict[str, int]]:
+    """Saved `{level, xp, gold}` for a character from `offline_roster`, or None if not saved."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_roster_table(conn)
+            row = conn.execute(
+                "SELECT level, stats_json FROM offline_roster WHERE char_iid_hex = ?",
+                (char_iid[:8].hex(),),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    try:
+        stats = json.loads(row[1] or "{}")
+    except ValueError:
+        stats = {}
+    return {
+        "level": int(row[0] or 1),
+        "xp": int(stats.get("xp", 0) or 0),
+        "gold": int(stats.get("gold", 0) or 0),
+    }
 
 
 def build_raw_object(hdr: bytes, data: bytes) -> tuple[bytes, int]:

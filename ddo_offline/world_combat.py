@@ -574,6 +574,41 @@ class LiveZoneCombatState:
         self.next_backpack_slot = 5 + ((self.next_backpack_slot - 4) % 16)
         return SLOT_BACKPACK_BASE | slot_num
 
+    # ------------------------------------------------------------------ levels & saved progress
+
+    def _gain_level(self) -> None:
+        """Advance one level: class hit die (average) + CON modifier HP, +35 SP for casters, full heal."""
+        self.level += 1
+        hd = _HIT_DIE.get(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 8)
+        self.max_hp += max(1, hd // 2 + 1 + (self.abilities["CON"] - 10) // 2)
+        self.hp = self.max_hp
+        if self.max_sp > 0:
+            self.max_sp += 35
+            self.sp = self.max_sp
+
+    def check_level_ups(self) -> bool:
+        """Level up while XP meets the real DDO heroic table (HEROIC_XP_TABLE[n] = XP for level n+1)."""
+        gained = False
+        while self.level < 20 and self.xp >= HEROIC_XP_TABLE[self.level]:
+            self._gain_level()
+            gained = True
+        return gained
+
+    def apply_saved_progress(self, level: int, xp: int, gold: int) -> None:
+        """Restore a character's saved level/XP/gold (from `offline_roster`) when entering a zone.
+
+        Without this every zone change or relog restarted combat at level 1 / 0 XP, and the next
+        kill then overwrote the saved progress with those values.
+        """
+        target = max(1, min(20, int(level)))
+        while self.level < target:
+            self._gain_level()
+        self.xp = max(self.xp, int(xp))
+        self.gold = max(self.gold, int(gold))
+        self.check_level_ups()
+        self.hp = self.max_hp
+        self.sp = self.max_sp
+
     def next_msg_seq(self) -> int:
         self.msg_seq = (self.msg_seq + 1) & 0xFFFF
         if self.msg_seq == 0:
@@ -1412,16 +1447,7 @@ class LiveZoneCombatState:
         self.xp += mob.xp_reward
         self.gold += mob.gold_reward
         lvl_msg = ""
-        # Real DDO heroic XP thresholds (HEROIC_XP_TABLE[n] = XP needed for level n+1).
-        while self.level < 20 and self.xp >= HEROIC_XP_TABLE[self.level]:
-            self.level += 1
-            base_cls = _ARCHETYPE_BASE.get(self.class_name, self.class_name)
-            hd = _HIT_DIE.get(base_cls, 8)
-            self.max_hp += max(1, hd // 2 + 1 + (self.abilities["CON"] - 10) // 2)
-            self.hp = self.max_hp
-            if self.max_sp > 0:
-                self.max_sp += 35
-                self.sp = self.max_sp
+        if self.check_level_ups():
             lvl_msg = f" LEVEL UP! Now Level {self.level} (Max HP {self.max_hp}, Max SP {self.max_sp})!"
 
         out = [

@@ -638,3 +638,40 @@ class TestMonsterBehaviour(unittest.TestCase):
         st._finish_monster_kill(mob)
         self.assertEqual(st.level, 2)
         self.assertGreater(st.max_hp, hp_before)
+
+
+class TestSavedProgress(unittest.TestCase):
+    def test_progress_survives_zone_change_and_is_never_lowered(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from ddo_offline.character_service import HEROIC_XP_TABLE
+        from ddo_offline.ddo_login_flow import (
+            load_roster_progress,
+            save_roster_character,
+            update_roster_progress,
+        )
+        from ddo_offline.wire_properties import CreatedCharacterSpec
+        from ddo_offline.world_combat import LiveZoneCombatState
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "ddo_offline.db"
+            db.touch()
+            iid = bytes.fromhex("e114080000002a02")
+            save_roster_character("SUB", iid, CreatedCharacterSpec(name="Hero"), b"\x00", db_path=db)
+
+            # Earn level 3 in one zone
+            xp = HEROIC_XP_TABLE[2] + 50
+            update_roster_progress(iid, 3, xp, 77, db_path=db)
+
+            # Enter a new zone: fresh combat state is restored from the save
+            st = LiveZoneCombatState(zone_slug="the_grotto", player_name="Hero", class_name="Fighter", max_hp=40, hp=40)
+            st.apply_saved_progress(**load_roster_progress(iid, db_path=db))
+            self.assertEqual((st.level, st.xp, st.gold), (3, xp, 77))
+            self.assertGreater(st.max_hp, 40)
+            self.assertEqual(st.hp, st.max_hp)
+
+            # A stale level-1 state can no longer wipe the save
+            update_roster_progress(iid, 1, 0, 77, db_path=db)
+            prog = load_roster_progress(iid, db_path=db)
+            self.assertEqual((prog["level"], prog["xp"]), (3, xp))
