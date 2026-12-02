@@ -181,7 +181,7 @@ function Invoke-DdoInstall {
         $cInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -Headers $hdrs -TimeoutSec 15
         if ($cInfo -and $cInfo.sha) {
             $remoteSha = [string]$cInfo.sha
-            $zipUrl = "https://api.github.com/repos/$Repo/zipball/$remoteSha"
+            $zipUrl = "https://github.com/$Repo/archive/$remoteSha.zip"
             & $report 45 ("Found latest commit: " + $remoteSha.Substring(0, 7))
         }
     } catch {

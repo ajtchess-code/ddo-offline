@@ -526,6 +526,14 @@ namespace DdoOfflineSetup
             sc.Save();
         }
 
+        private static WebClient NewClient()
+        {
+            var wc = new WebClient();
+            wc.Headers.Add("User-Agent", "ddo-offline-setup/0.2.1");
+            wc.Headers.Add("Accept", "*/*");
+            return wc;
+        }
+
         private string RunInstall(string targetDir, string ddoPath, bool createDesk, bool createStart, bool allowEmbed)
         {
             ReportProgress(5, "Preparing installation directory: " + targetDir);
@@ -537,84 +545,85 @@ namespace DdoOfflineSetup
             if (string.IsNullOrEmpty(pyExe) && File.Exists(embedPy)) pyExe = embedPy;
             string remoteSha = "";
 
-            using (var wc = new WebClient())
+            if (string.IsNullOrEmpty(pyExe))
             {
-                wc.Headers.Add("User-Agent", "ddo-offline-setup");
-                wc.Headers.Add("Accept", "application/vnd.github+json");
-
-                if (string.IsNullOrEmpty(pyExe))
+                if (!allowEmbed) throw new InvalidOperationException("Python 3.10+ not found and portable runtime download is disabled.");
+                ReportProgress(15, "Downloading portable Python 3.12 runtime (~10 MB)...");
+                string pyZip = Path.Combine(Path.GetTempPath(), "ddo_offline_py312.zip");
+                using (var wc = NewClient()) wc.DownloadFile(PythonEmbedUrl, pyZip);
+                ReportProgress(28, "Extracting portable Python 3.12 runtime...");
+                string rtDir = Path.Combine(targetDir, "runtime");
+                if (Directory.Exists(rtDir)) Directory.Delete(rtDir, true);
+                ZipFile.ExtractToDirectory(pyZip, rtDir);
+                try { File.Delete(pyZip); } catch { }
+                foreach (string pth in Directory.GetFiles(rtDir, "python*._pth"))
                 {
-                    if (!allowEmbed) throw new InvalidOperationException("Python 3.10+ not found and portable runtime download is disabled.");
-                    ReportProgress(15, "Downloading portable Python 3.12 runtime (~10 MB)...");
-                    string pyZip = Path.Combine(Path.GetTempPath(), "ddo_offline_py312.zip");
-                    wc.DownloadFile(PythonEmbedUrl, pyZip);
-                    ReportProgress(28, "Extracting portable Python 3.12 runtime...");
-                    string rtDir = Path.Combine(targetDir, "runtime");
-                    if (Directory.Exists(rtDir)) Directory.Delete(rtDir, true);
-                    ZipFile.ExtractToDirectory(pyZip, rtDir);
-                    try { File.Delete(pyZip); } catch { }
-                    foreach (string pth in Directory.GetFiles(rtDir, "python*._pth"))
-                    {
-                        var lines = new List<string> { ".." };
-                        lines.AddRange(File.ReadAllLines(pth));
-                        lines.Add("import site");
-                        File.WriteAllLines(pth, lines.ToArray(), Encoding.ASCII);
-                        break;
-                    }
-                    pyExe = embedPy;
-                    ReportProgress(35, "Portable Python ready: " + pyExe);
+                    var lines = new List<string> { ".." };
+                    lines.AddRange(File.ReadAllLines(pth));
+                    lines.Add("import site");
+                    File.WriteAllLines(pth, lines.ToArray(), Encoding.ASCII);
+                    break;
                 }
-                else
-                {
-                    ReportProgress(30, "Using Python runtime: " + pyExe);
-                }
+                pyExe = embedPy;
+                ReportProgress(35, "Portable Python ready: " + pyExe);
+            }
+            else
+            {
+                ReportProgress(30, "Using Python runtime: " + pyExe);
+            }
 
-                // Query GitHub for latest commit SHA
-                string zipUrl = "https://github.com/" + Repo + "/archive/refs/heads/" + Branch + ".zip";
-                try
+            // Optional commit SHA lookup (non-fatal if GitHub API is rate-limited)
+            try
+            {
+                ReportProgress(40, "Checking latest build on GitHub (" + Repo + ")...");
+                using (var wc = NewClient())
                 {
-                    ReportProgress(40, "Querying GitHub (" + Repo + " @ " + Branch + ")...");
+                    wc.Headers["Accept"] = "application/vnd.github+json";
                     string json = wc.DownloadString("https://api.github.com/repos/" + Repo + "/commits/" + Branch);
                     var m = Regex.Match(json, "\"sha\"\\s*:\\s*\"([0-9a-f]{40})\"");
                     if (m.Success)
                     {
                         remoteSha = m.Groups[1].Value;
-                        zipUrl = "https://api.github.com/repos/" + Repo + "/zipball/" + remoteSha;
-                        ReportProgress(46, "Found latest commit: " + remoteSha.Substring(0, 7));
+                        ReportProgress(46, "Latest commit: " + remoteSha.Substring(0, 7));
                     }
                 }
-                catch
-                {
-                    ReportProgress(46, "Falling back to branch archive...");
-                }
-
-                string srcZip = Path.Combine(Path.GetTempPath(), "ddo_offline_src_" + Guid.NewGuid().ToString("N") + ".zip");
-                ReportProgress(52, "Downloading DDO Offline from GitHub...");
-                wc.DownloadFile(zipUrl, srcZip);
-
-                ReportProgress(66, "Extracting files (preserving any existing saves & config)...");
-                string stage = Path.Combine(Path.GetTempPath(), "ddo_offline_stage_" + Guid.NewGuid().ToString("N"));
-                ZipFile.ExtractToDirectory(srcZip, stage);
-                try { File.Delete(srcZip); } catch { }
-
-                string[] topDirs = Directory.GetDirectories(stage);
-                string srcRoot = (topDirs.Length == 1 && Directory.Exists(Path.Combine(topDirs[0], "ddo_offline"))) ? topDirs[0] : stage;
-
-                var protectedRel = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                {
-                    "config.json", @"data\ddo_offline.db", @"data\ddo_offline.db-wal", @"data\ddo_offline.db-shm", @"data\install_meta.json"
-                };
-                foreach (string srcFile in Directory.GetFiles(srcRoot, "*", SearchOption.AllDirectories))
-                {
-                    string rel = srcFile.Substring(srcRoot.Length).TrimStart('\\');
-                    if (protectedRel.Contains(rel)) continue;
-                    if (rel.IndexOf("__pycache__", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    string dstFile = Path.Combine(targetDir, rel);
-                    Directory.CreateDirectory(Path.GetDirectoryName(dstFile));
-                    File.Copy(srcFile, dstFile, true);
-                }
-                try { Directory.Delete(stage, true); } catch { }
             }
+            catch
+            {
+                ReportProgress(46, "Downloading directly from GitHub archive...");
+            }
+
+            // Always download from github.com/archive (no API rate limit and never 403s!)
+            string zipUrl = !string.IsNullOrEmpty(remoteSha)
+                ? "https://github.com/" + Repo + "/archive/" + remoteSha + ".zip"
+                : "https://github.com/" + Repo + "/archive/refs/heads/" + Branch + ".zip";
+
+            string srcZip = Path.Combine(Path.GetTempPath(), "ddo_offline_src_" + Guid.NewGuid().ToString("N") + ".zip");
+            ReportProgress(52, "Downloading DDO Offline from GitHub...");
+            using (var wc = NewClient()) wc.DownloadFile(zipUrl, srcZip);
+
+            ReportProgress(66, "Extracting files (preserving any existing saves & config)...");
+            string stage = Path.Combine(Path.GetTempPath(), "ddo_offline_stage_" + Guid.NewGuid().ToString("N"));
+            ZipFile.ExtractToDirectory(srcZip, stage);
+            try { File.Delete(srcZip); } catch { }
+
+            string[] topDirs = Directory.GetDirectories(stage);
+            string srcRoot = (topDirs.Length == 1 && Directory.Exists(Path.Combine(topDirs[0], "ddo_offline"))) ? topDirs[0] : stage;
+
+            var protectedRel = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "config.json", @"data\ddo_offline.db", @"data\ddo_offline.db-wal", @"data\ddo_offline.db-shm", @"data\install_meta.json"
+            };
+            foreach (string srcFile in Directory.GetFiles(srcRoot, "*", SearchOption.AllDirectories))
+            {
+                string rel = srcFile.Substring(srcRoot.Length).TrimStart('\\');
+                if (protectedRel.Contains(rel)) continue;
+                if (rel.IndexOf("__pycache__", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                string dstFile = Path.Combine(targetDir, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dstFile));
+                File.Copy(srcFile, dstFile, true);
+            }
+            try { Directory.Delete(stage, true); } catch { }
 
             // Write config.json if missing (or update ddo_install_dir if user chose one)
             ReportProgress(76, "Writing local configuration...");

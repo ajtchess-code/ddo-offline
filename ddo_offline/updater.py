@@ -162,7 +162,11 @@ def check_for_updates(
         msg = str(c_obj.get("message") or "").splitlines()[0].strip()
         c_date = str((c_obj.get("committer") or {}).get("date") or "")
         html_url = str(commit_info.get("html_url") or f"https://github.com/{target_repo}")
-        dl_url = f"https://api.github.com/repos/{target_repo}/zipball/{sha or branch}"
+        dl_url = (
+            f"https://github.com/{target_repo}/archive/{sha}.zip"
+            if sha
+            else f"https://github.com/{target_repo}/archive/refs/heads/{branch}.zip"
+        )
 
         # Also check latest release tag if available (non-fatal)
         remote_ver = local_ver
