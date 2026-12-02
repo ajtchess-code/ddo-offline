@@ -625,6 +625,10 @@ $btnPlay.Add_Click({
 $form.Add_Shown({
     $splash.Close()
     $splash.Dispose()
+    $form.WindowState = "Normal"
+    $form.TopMost = $true
+    $form.Activate()
+    $form.TopMost = $false
     Load-GitHubNews
     Run-PatchCheckAndApply -ForceUpdate $false
     if ($SmokeTest) {

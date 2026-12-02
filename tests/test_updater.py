@@ -91,6 +91,22 @@ class TestUpdaterAndSeed(unittest.TestCase):
             meta = load_install_meta(root)
             self.assertEqual(meta["commit_sha"], "abc1234567890")
 
+    def test_utf8_bom_config_and_meta_load_cleanly(self) -> None:
+        from ddo_offline.config import OfflineConfig
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_p = root / "config.json"
+            cfg_p.write_bytes(b'\xef\xbb\xbf{"world_name": "BOM Eberron"}')
+            cfg = OfflineConfig.load(cfg_p)
+            self.assertEqual(cfg.world_name, "BOM Eberron")
+
+            meta_p = root / "data" / "install_meta.json"
+            meta_p.parent.mkdir(parents=True)
+            meta_p.write_bytes(b'\xef\xbb\xbf{"version": "0.2.1", "commit_sha": "deadbeef"}')
+            meta = load_install_meta(root)
+            self.assertEqual(meta["commit_sha"], "deadbeef")
+
 
 if __name__ == "__main__":
     unittest.main()

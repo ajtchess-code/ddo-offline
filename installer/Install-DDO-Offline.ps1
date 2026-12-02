@@ -239,7 +239,8 @@ function Invoke-DdoInstall {
             support_url         = "https://github.com/$Repo/issues"
         }
     }
-    ($cfg | ConvertTo-Json -Depth 4) | Set-Content -Path $cfgPath -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 4), $utf8NoBom)
 
     # Record install_meta.json so built-in auto-updater knows installed commit
     $initPy = Join-Path $TargetDir "ddo_offline\__init__.py"
@@ -256,7 +257,7 @@ function Invoke-DdoInstall {
         python_exe = $pyExe
         updated_at = (Get-Date).ToUniversalTime().ToString("o")
     }
-    ($meta | ConvertTo-Json -Depth 3) | Set-Content -Path (Join-Path $TargetDir "data\install_meta.json") -Encoding UTF8
+    [System.IO.File]::WriteAllText((Join-Path $TargetDir "data\install_meta.json"), ($meta | ConvertTo-Json -Depth 3), $utf8NoBom)
 
     # 4. Seed SQLite zone catalog (18 zones, 19 portals, 1,968 spawns) cleanly
     & $report 84 "Seeding 18 Stormreach & Korthos zones into local database..."

@@ -44,7 +44,7 @@ class OfflineConfig:
         cfg_path = Path(path) if path else DEFAULT_CONFIG_PATH
         if not cfg_path.exists():
             return cls()
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         valid_fields = {f for f in cls.__dataclass_fields__}
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
         return cls(**filtered)

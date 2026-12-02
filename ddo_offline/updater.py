@@ -68,7 +68,7 @@ def load_install_meta(app_root: Path = DEFAULT_APP_ROOT) -> dict[str, Any]:
     meta_path = app_root / META_REL_PATH
     if meta_path.exists():
         try:
-            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            data = json.loads(meta_path.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 return data
         except (OSError, ValueError):

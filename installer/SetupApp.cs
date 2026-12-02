@@ -647,10 +647,10 @@ namespace DdoOfflineSetup
                     "  \"community_url\": \"https://github.com/" + Repo + "\",\n" +
                     "  \"support_url\": \"https://github.com/" + Repo + "/issues\"\n" +
                     "}\n";
-                File.WriteAllText(cfgPath, cfgJson, Encoding.UTF8);
+                File.WriteAllText(cfgPath, cfgJson, new UTF8Encoding(false));
             }
 
-            string version = "0.2.0";
+            string version = "0.2.1";
             string initPy = Path.Combine(targetDir, @"ddo_offline\__init__.py");
             if (File.Exists(initPy))
             {
@@ -667,7 +667,7 @@ namespace DdoOfflineSetup
                 "  \"python_exe\": \"" + JsonEscape(pyExe) + "\",\n" +
                 "  \"updated_at\": \"" + DateTime.UtcNow.ToString("o") + "\"\n" +
                 "}\n";
-            File.WriteAllText(Path.Combine(targetDir, @"data\install_meta.json"), metaJson, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(targetDir, @"data\install_meta.json"), metaJson, new UTF8Encoding(false));
 
             // Seed 18 zones + 19 portals into SQLite
             ReportProgress(84, "Seeding 18 Stormreach & Korthos zones into SQLite...");
