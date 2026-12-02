@@ -161,7 +161,13 @@ _FALLBACK_PROP_TYPES: dict[int, tuple[str, str]] = {
 
 
 class PropertySchemaCache:
-    """Lazy-loaded map of all 51,035 DDO property IDs -> (name, type_name)."""
+    """Lazy-loaded map of all 51,035 DDO property IDs -> (name, type_name).
+
+    Reads from `ddo_properties` in SQLite when populated; on a fresh player install
+    where `ddo_properties` is empty, automatically parses Master PropertyList
+    (`0x34000000`) directly from the player's local `client_gamelogic.dat` and caches
+    it into SQLite so Character Creation works immediately for EVERY race/class/iconic!
+    """
 
     _cache: dict[str, dict[int, tuple[str, str]]] = {}
 
@@ -171,6 +177,7 @@ class PropertySchemaCache:
         if key in cls._cache:
             return cls._cache[key]
         table = dict(_FALLBACK_PROP_TYPES)
+        db_loaded = 0
         if db_path.exists():
             try:
                 conn = sqlite3.connect(str(db_path))
@@ -179,10 +186,57 @@ class PropertySchemaCache:
                         "SELECT prop_id, name, type_name FROM ddo_properties"
                     ):
                         table[int(pid)] = (str(name), str(tname))
+                        db_loaded += 1
                 finally:
                     conn.close()
             except sqlite3.Error:
                 pass
+
+        # Fresh install fallback: load all 51k+ property definitions straight from local client_gamelogic.dat!
+        if db_loaded < 1000:
+            try:
+                from .config import OfflineConfig
+                from .property_schema import load_ddo_property_definitions
+
+                install_dir = OfflineConfig.load().find_ddo_install()
+                gl_dat = (install_dir / "client_gamelogic.dat") if install_dir else None
+                if gl_dat is not None and gl_dat.exists():
+                    rows_to_save: list[tuple[int, str, int, str, int, int, int, int, str]] = []
+                    for pdef in load_ddo_property_definitions(gl_dat).values():
+                        tname = pdef.type_name
+                        table[int(pdef.prop_id)] = (pdef.name, tname)
+                        rows_to_save.append(
+                            (
+                                int(pdef.prop_id),
+                                pdef.name,
+                                int(pdef.data_type),
+                                tname,
+                                int(pdef.group_id),
+                                int(pdef.usage_scope),
+                                int(pdef.enum_did),
+                                int(pdef.flags),
+                                "[]",
+                            )
+                        )
+                    if rows_to_save and db_path.exists():
+                        try:
+                            from .rules_db import OfflineRulesDB
+
+                            with OfflineRulesDB(db_path) as rdb:
+                                rdb.conn.executemany(
+                                    """
+                                    INSERT OR REPLACE INTO ddo_properties
+                                        (prop_id, name, data_type, type_name, group_id, usage_scope, enum_did, flags, children_json)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    """,
+                                    rows_to_save,
+                                )
+                                rdb.conn.commit()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
         cls._cache[key] = table
         return table
 
