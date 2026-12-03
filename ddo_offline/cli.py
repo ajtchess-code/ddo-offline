@@ -259,6 +259,32 @@ def _refresh_strings_if_incomplete(cfg: OfflineConfig, install_dir: Optional[Pat
         print(f"[Server] String import skipped: {exc}")
 
 
+def _refresh_enums_if_missing(cfg: OfflineConfig, install_dir: Optional[Path]) -> None:
+    """Import the client's enum tables once (account unlock names for billing roles and the PANEL)."""
+    if install_dir is None:
+        return
+    dat_path = install_dir / "client_general.dat"
+    if not dat_path.exists():
+        return
+    try:
+        with OfflineRulesDB(cfg.resolve_path(cfg.database_path)) as db:
+            if db.enum_count() > 0:
+                return
+            print("[Server] Importing the game's enum tables (one time) ...")
+            batch: list[tuple[int, int, str]] = []
+            total = 0
+            for row in iter_enum_entries(dat_path):
+                batch.append(row)
+                if len(batch) >= 5000:
+                    total += db.bulk_upsert_enums(batch)
+                    batch.clear()
+            if batch:
+                total += db.bulk_upsert_enums(batch)
+            print(f"[Server] {total:,} enum values imported (unlocks, races, classes)")
+    except Exception as exc:  # never block play on this
+        print(f"[Server] Enum import skipped: {exc}")
+
+
 PLAY_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 _HIDDEN = False
 
@@ -347,6 +373,7 @@ def _cmd_panel(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         pass
     from .panel import serve_panel
 
+    _refresh_enums_if_missing(cfg, cfg.find_ddo_install())
     return serve_panel(cfg, port=args.port, open_browser=not args.no_browser)
 
 
@@ -491,6 +518,7 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         n_props = len(PropertySchemaCache.get(cfg.resolve_path(cfg.database_path)))
         print(f"[Server] Property schema ready ({n_props:,} properties)")
         _refresh_strings_if_incomplete(cfg, install_dir)
+        _refresh_enums_if_missing(cfg, install_dir)
         hosting = bool(getattr(args, "host", False))
         udp_cfg = cfg
         if hosting:

@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from ddo_offline.coop_world import HIDDEN_Z, coop_tick, relay_say_chat
+from ddo_offline.coop_world import coop_tick, relay_say_chat
 from ddo_offline.ddo_world_flow import PendingZoneTransfer, parse_entity_53
 from ddo_offline.turbine_protocol import TurbineSession
 from ddo_offline.world_combat import LiveZoneCombatState
@@ -31,6 +31,31 @@ def _player(sid: int, iid_lo: int, name: str, zone: str = "the_harbor", host: st
     return s
 
 
+def _subs(packets: list[bytes]) -> list[tuple[bytes, bytes]]:
+    from ddo_offline.ddo_world_flow import split_world_packet
+
+    out = []
+    for pkt in packets:
+        pieces, _ = split_world_packet(pkt[4:8], pkt[20:])
+        out.extend(pieces)
+    return out
+
+
+def _creations(pieces, iid):
+    """Reassembled `80 83` creations addressed to `iid` (single `04 00` or `04 10` fragments)."""
+    frags: dict[int, bytes] = {}
+    out = []
+    for h, d in pieces:
+        if h[:2] == b"\x04\x00" and h[6:14] == iid and h[14:16] == b"\x80\x83":
+            out.append((struct.unpack_from("<H", h, 2)[0], d))
+        elif h[:2] == b"\x04\x10" and h[8:16] == iid:
+            frags[h[6]] = d
+            if len(frags) == h[7]:
+                out.append((struct.unpack_from("<H", h, 2)[0], b"".join(frags[i] for i in range(h[7]))))
+                frags = {}
+    return out
+
+
 class TestCoopWorld(unittest.TestCase):
     def test_players_in_the_same_zone_see_each_other_move(self):
         a = _player(1, 0x1408E0, "Alpha")
@@ -38,19 +63,37 @@ class TestCoopWorld(unittest.TestCase):
         b.combat_state.pos_x, b.combat_state.pos_y = 12.5, -3.25
         out = coop_tick([a, b], now=100.0)
         self.assertEqual({o[1] for o in out}, {a.endpoint, b.endpoint})
-        to_a = b"".join(o[2] for o in out if o[1] == a.endpoint)
         iid_b = b.zone_transfer.char_iid
-        # Alpha's client is sent Bravo's avatar (creation on Bravo's instance id) and position.
-        self.assertIn(b"\x04\x00\x02\x00\x00\x00" + iid_b + b"\x80\x83", to_a)
-        self.assertIn("Bravo".encode("utf-16-le"), to_a)
-        k = to_a.index(b"\x03\x00\x02")
-        self.assertEqual(to_a[k + 5 : k + 13], iid_b)
+        to_a = _subs([o[2] for o in out if o[1] == a.endpoint])
+        [(channel, body)] = _creations(to_a, iid_b)
+        # Live's other-player layout: header, 0x73 + length, `00 <count> <props>`, equipment section.
+        self.assertEqual(body[:5], bytes.fromhex("000480810d"))
+        self.assertEqual(struct.unpack_from("<I", body, 9)[0], 0x70000212)
+        self.assertEqual(body[21], 0x73)
+        inner = struct.unpack_from("<I", body, 22)[0]
+        self.assertEqual(body[26], 0x00)
+        self.assertEqual(body[26 + inner :], bytes.fromhex("7402000000000000020e15"))
+        self.assertIn("Bravo".encode("utf-16-le"), body)
+        moves = [d for h, d in to_a if h[:3] == b"\x03\x00\x02" and h[5:13] == iid_b]
+        self.assertAlmostEqual(parse_entity_53(moves[0])["x"], 12.5)
 
         # Nothing new when nobody moved; a move is relayed.
         self.assertEqual(coop_tick([a, b], now=100.2), [])
         b.combat_state.pos_x = 20.0
         out = coop_tick([a, b], now=100.4)
         self.assertEqual([o[1] for o in out], [a.endpoint])
+
+    def test_template_has_no_personal_properties(self):
+        import json
+
+        from ddo_offline.ddo_world_flow import DEFAULT_DATA_DIR
+
+        tpl = json.loads((DEFAULT_DATA_DIR / "coop_player_template.json").read_text(encoding="utf-8"))
+        names = [p[1] for p in tpl["props"]]
+        for bad in ("Name", "Name_Qualified", "Character_IID", "Currency_TotalValue", "Communication_TradeChatRoomID"):
+            self.assertNotIn(bad, names)
+        self.assertFalse([p for p in tpl["props"] if p[2] in ("InstanceID", "String", "StringInfo")])
+        self.assertEqual(tpl["header"][18:26], "00000000", "entity DID is filled in per guest")
 
     def test_move_update_decodes_with_live_format(self):
         a = _player(1, 0x1408E0, "Alpha")
@@ -63,24 +106,22 @@ class TestCoopWorld(unittest.TestCase):
         info = parse_entity_53(sub[16 : 16 + n])
         self.assertAlmostEqual(info["x"], 1.5)
         self.assertAlmostEqual(info["z"], 3.5)
-        hidden = build_other_player_move(a.combat_state, b.combat_state, b.zone_transfer.char_iid, hidden=True)
-        self.assertAlmostEqual(parse_entity_53(hidden[16:])["z"], HIDDEN_Z)
 
-    def test_other_zones_are_not_shared_and_leavers_are_hidden(self):
+    def test_leaving_removes_the_player_and_returning_recreates_on_a_new_channel(self):
         a = _player(1, 0x1408E0, "Alpha", zone="the_harbor")
         b = _player(2, 0x1508E0, "Bravo", zone="the_harbor")
-        coop_tick([a, b], now=1.0)
+        first = _creations(_subs([o[2] for o in coop_tick([a, b], now=1.0) if o[1] == a.endpoint]), b.zone_transfer.char_iid)
+        self.assertEqual(first[0][0], 1)
         b.zone_transfer.zone_slug = "the_marketplace"
         out = coop_tick([a, b], now=1.1)
-        # Both sides hide the other (moved out of sight), nothing else is sent.
         self.assertEqual(sorted(o[1] for o in out), sorted([a.endpoint, b.endpoint]))
-        to_a = b"".join(o[2] for o in out if o[1] == a.endpoint)
-        self.assertNotIn(b"\x80\x83", to_a)
+        to_a = _subs([o[2] for o in out if o[1] == a.endpoint])
+        self.assertEqual([(h[:6], h[6:14], h[14], d) for h, d in to_a],
+                         [(b"\x04\x04\x01\x00\x01\x00", b.zone_transfer.char_iid, 0x6C, b"\x00")])
         self.assertEqual(coop_tick([a, b], now=1.15), [])
-        # Coming back shows the same avatar again without creating it twice.
         b.zone_transfer.zone_slug = "the_harbor"
-        again = b"".join(o[2] for o in coop_tick([a, b], now=1.2) if o[1] == a.endpoint)
-        self.assertNotIn(b"\x80\x83", again)
+        again = _creations(_subs([o[2] for o in coop_tick([a, b], now=1.2) if o[1] == a.endpoint]), b.zone_transfer.char_iid)
+        self.assertEqual(again[0][0], 2, "re-created on the next channel, like live")
 
     def test_say_chat_reaches_players_in_the_same_zone(self):
         a = _player(1, 0x1408E0, "Alpha")

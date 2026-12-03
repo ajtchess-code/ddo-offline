@@ -4,15 +4,16 @@ The server already runs one independent zone session per connected client. This 
 sessions see each other:
 
 * **Spawn.** When two players are in the same zone, each client is sent a creation of the other
-  player's avatar: the same `0x8083` avatar object the server sends a player for themselves
-  (`enter_world_logon` #00751, patched with that character's entity, head/hair/colors and name), but
-  addressed to the other character's instance id on the regular entity channel
-  (`04 00 02 00 <seq> <iid> 80 83`), the way live creates every other object.
+  player's character the way the live server shows other players (decoded from 20 live creations):
+  `04 10 <channel> <seq 0> <frag> <count> <iid> 80 83` fragments of 436 bytes, a "remote view"
+  property collection (`00 <count> <props>`; data/coop_player_template.json, built from a real
+  captured player and scrubbed) with the guest's own name, head/hair/colours, level and hit points,
+  then the equipment section. Without the template it falls back to the player's own spawn message.
 * **Movement.** Each server tick, a player's position (tracked by their own physics, see
   `LiveZoneCombatState.handle_movement_packet`) is relayed to the others as a `03 00 02 <seq> <iid> 53`
   movement update, the message live uses for other players and monsters.
-* **Leaving.** No capture shows how live removes another player, so a player who leaves the zone is
-  moved far below the world (out of sight) instead.
+* **Leaving.** Removed like live removes any object: `04 04 <channel> <next seq> <iid> 6c 01 00`.
+  The next creation of that player uses the next channel number with sequence 0 (as live does).
 * **Chat.** Say chat is relayed to the other players in the same zone as a chat line with the name.
 
 Live sends other players with more state (equipment, animations, party membership) that is not decoded
@@ -21,6 +22,7 @@ yet; those are the next steps once two-player captures exist.
 
 from __future__ import annotations
 
+import json
 import struct
 import time
 from pathlib import Path
@@ -39,6 +41,77 @@ POSITION_REFRESH_SEC = 1.0
 HIDDEN_Z = -5000.0
 
 _SPAWN_TEMPLATE: Optional[tuple[bytes, bytes]] = None
+_REMOTE_TEMPLATE: Optional[dict] = None
+FRAGMENT_SIZE = 0x1B4  # live splits creations into 436-byte fragments
+# Properties the template must not carry over: the guest's own values replace them.
+_IDENTITY_NAMES = ("Name", "Name_Qualified", "Appearance_InstanceList", "Character_TotalLevel", "MaxHitPoints",
+                   "MaxHitPoints_Base", "SpellPoints")
+
+
+def _remote_template(data_dir: Path = DEFAULT_DATA_DIR) -> Optional[dict]:
+    global _REMOTE_TEMPLATE
+    if _REMOTE_TEMPLATE is None:
+        try:
+            _REMOTE_TEMPLATE = json.loads((data_dir / "coop_player_template.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _REMOTE_TEMPLATE = {}
+    return _REMOTE_TEMPLATE or None
+
+
+def build_remote_player_body(transfer, cs=None, data_dir: Path = DEFAULT_DATA_DIR) -> Optional[bytes]:
+    """The `80 83` body live sends for ANOTHER player, filled in with `transfer`'s character."""
+    from .ddo_world_flow import _APPEARANCE_AND_NAME_PIDS, _extract_raw_props_from_roster_34
+    from .wire_properties import encode_packed_uint, encode_prop
+
+    tpl = _remote_template(data_dir)
+    if tpl is None:
+        return None
+    guest = _extract_raw_props_from_roster_34(transfer.roster_34_blob) if transfer.roster_34_blob else {}
+    by_name = {name: (pid, ptype) for pid, name, ptype, _raw in tpl["props"]}
+    replaced = set(guest) | {by_name[n][0] for n in _IDENTITY_NAMES if n in by_name}
+    props = [bytes.fromhex(raw) for pid, _n, _t, raw in tpl["props"] if pid not in replaced]
+    props += [guest[pid] for pid in sorted(guest)]
+    level = int(getattr(cs, "level", 1) or 1)
+    for name, value in (("Character_TotalLevel", level),
+                        ("MaxHitPoints", getattr(cs, "max_hp", None)),
+                        ("MaxHitPoints_Base", getattr(cs, "max_hp", None)),
+                        ("SpellPoints", getattr(cs, "max_sp", None))):
+        if name in by_name and value is not None:
+            props.append(encode_prop(by_name[name][0], by_name[name][1], int(value)))
+    if 0x0000011C not in guest:  # no roster appearance: at least show the name
+        props.append(encode_prop(0x0000011C, "StringInfo", str(transfer.char_name or "Adventurer")))
+    coll = b"\x00" + encode_packed_uint(len(props)) + b"".join(props)
+    header = bytearray(bytes.fromhex(tpl["header"]))
+    struct.pack_into("<I", header, 9, int(transfer.entity_did) & 0xFFFFFFFF)
+    return bytes(header) + b"\x73" + struct.pack("<I", len(coll)) + coll + bytes.fromhex(tpl["tail"])
+
+
+def _len_after_2byte_op(prefix_len: int, n: int) -> bytes:
+    """Length after a 2-byte op, as live encodes it: u16 LE, or `0x80|hi lo` (+ pad to even) from 0x80."""
+    if n < 0x80:
+        return struct.pack("<H", n)
+    out = bytes([0x80 | ((n >> 8) & 0x7F), n & 0xFF])
+    return out + (b"\x00" if (prefix_len + 2) & 1 else b"")
+
+
+def build_remote_player_create(channel: int, iid: bytes, body: bytes) -> list[bytes]:
+    """`80 83` creation sub-objects: one `04 00` if it fits, else `04 10` fragments like live."""
+    if len(body) <= FRAGMENT_SIZE:
+        prefix = b"\x04\x00" + struct.pack("<HH", channel & 0xFFFF, 0) + iid[:8] + b"\x80\x83"
+        return [prefix + _len_after_2byte_op(len(prefix), len(body)) + body]
+    chunks = [body[i : i + FRAGMENT_SIZE] for i in range(0, len(body), FRAGMENT_SIZE)]
+    subs = []
+    for idx, chunk in enumerate(chunks):
+        prefix = b"\x04\x10" + struct.pack("<HH", channel & 0xFFFF, 0) + bytes([idx, len(chunks)]) + iid[:8]
+        if idx == 0:
+            prefix += b"\x80\x83"
+        subs.append(prefix + _len_after_2byte_op(len(prefix), len(chunk)) + chunk)
+    return subs
+
+
+def build_remote_player_remove(channel: int, seq: int, iid: bytes) -> bytes:
+    """`04 04 <channel> <seq> <iid> 6c 01 00`: live's 'remove this object' (bursts of them on zone exit)."""
+    return b"\x04\x04" + struct.pack("<HH", channel & 0xFFFF, seq & 0xFFFF) + iid[:8] + b"\x6c\x01\x00"
 
 
 def _self_spawn_template(data_dir: Path = DEFAULT_DATA_DIR) -> Optional[tuple[bytes, bytes]]:
@@ -131,7 +204,8 @@ def coop_tick(sessions: Iterable, now: Optional[float] = None, data_dir: Path = 
     players = [s for s in sessions if _in_world(s)]
     out: list[tuple] = []
     for viewer in players:
-        seen: dict[bytes, list] = viewer.__dict__.setdefault("coop_seen", {})
+        # iid -> {"shown", "channel", "pos", "sent"}: per viewer, the other players its client knows.
+        seen: dict[bytes, dict] = viewer.__dict__.setdefault("coop_seen", {})
         vcs = viewer.combat_state
         vt = viewer.zone_transfer
         subs: list[bytes] = []
@@ -145,25 +219,31 @@ def coop_tick(sessions: Iterable, now: Optional[float] = None, data_dir: Path = 
                 continue
             present.add(iid)
             ocs = other.combat_state
-            state = seen.get(iid)
-            if state is None or state[0] == "hidden":
-                if state is None:
-                    create = build_other_player_create(vcs.next_entity_seq(iid), ot, data_dir=data_dir)
-                    if create is None:
+            st = seen.get(iid)
+            if st is None or not st["shown"]:
+                channel = (st["channel"] + 1) if st else 1
+                body = build_remote_player_body(ot, ocs, data_dir=data_dir)
+                if body is not None:
+                    create = build_remote_player_create(channel, iid, body)
+                else:
+                    legacy = build_other_player_create(0, ot, data_dir=data_dir)
+                    if legacy is None:
                         continue
-                    subs.append(create)
-                state = ["shown", None, 0.0]
-                seen[iid] = state
+                    create = [legacy]
+                vcs.entity_0300_seqs.pop(iid, None)  # a new object's movement channel starts at #0
+                subs.extend(create)
+                st = {"shown": True, "channel": channel, "pos": None, "sent": 0.0}
+                seen[iid] = st
             pos = _position(ocs)
-            if pos != state[1] or now - state[2] >= POSITION_REFRESH_SEC:
+            if pos != st["pos"] or now - st["sent"] >= POSITION_REFRESH_SEC:
                 subs.append(build_other_player_move(vcs, ocs, iid))
-                state[1], state[2] = pos, now
-        for iid, state in seen.items():
-            if iid not in present and state[0] == "shown":
-                subs.append(build_other_player_move(vcs, vcs, iid, hidden=True))
-                state[0], state[1] = "hidden", None
+                st["pos"], st["sent"] = pos, now
+        for iid, st in seen.items():
+            if iid not in present and st["shown"]:
+                subs.append(build_remote_player_remove(st["channel"], 1, iid))
+                st["shown"], st["pos"] = False, None
         if subs:
-            # Keep each datagram well under the MTU (an avatar creation is ~400 bytes).
+            # Keep each datagram well under the MTU (a creation fragment is ~450 bytes).
             batch: list[bytes] = []
             size = 0
             for sub in subs:
