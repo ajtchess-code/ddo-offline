@@ -78,6 +78,9 @@ BEATS: list[dict] = [
     {"id": "antechamber", "kind": "area", "at": 602.35, "window": (602.30, 604.10)},
     {"id": "high_priestess", "kind": "kills", "between": (605.0, 620.0), "window": (620.10, 620.20)},
     {"id": "chest", "kind": "use", "iid": "0d000001384e1a04", "window": (640.70, 642.90), "optional": True},
+    # Taking the loot (`33 00 12 84 <item>`): items are created into the inventory. Outside the step order.
+    {"id": "take_loot", "kind": "request", "pattern": "0033001284", "after": "chest", "unordered": True,
+     "window": (644.62, 644.80)},
     {"id": "passage", "kind": "area", "at": 671.84, "window": (671.60, 671.90)},
     {"id": "search", "kind": "area", "at": 685.39, "window": (685.30, 687.85), "radius": 5.0},
     {"id": "secret_door", "kind": "use", "iid": "374b91b104002a03", "window": (688.80, 690.40)},
@@ -152,6 +155,21 @@ def deaths(recs: list[dict]) -> dict[str, float]:
     return died
 
 
+PROP_TOTAL_XP = 0x10000CDC
+
+
+def is_total_xp(h: bytes, d: bytes) -> bool:
+    """`02 40 .. 5e` player property update of Character_TotalXP (the live character's own total)."""
+    if h[:2] != b"\x02\x40" or len(h) < 7 or h[6] != 0x5E or len(d) < 3:
+        return False
+    from ddo_offline.wire_properties import read_prop_id
+
+    try:
+        return read_prop_id(d, 1)[0] == PROP_TOTAL_XP
+    except Exception:
+        return False
+
+
 def window_pieces(recs, t0: float, t1: float, base_t: float, monsters: set[str]) -> list[dict]:
     """Server responses in [t0, t1]: UI messages + non-monster entity state (+ new items)."""
     from ddo_offline.capture_decode import decode_ui_message
@@ -163,6 +181,8 @@ def window_pieces(recs, t0: float, t1: float, base_t: float, monsters: set[str])
         keep: list[list[str]] = []
         for h, d in _pieces(r):
             if h[:2] in (b"\x02\x40", b"\x02\x50"):
+                if is_total_xp(h, d):
+                    continue  # XP is awarded by the runner (offline character's own total)
                 ui = decode_ui_message(h, d)
                 if ui and ui["kind"] == "panel" and len(d) < 120:
                     continue  # floating combat numbers / "Hit!" panels
@@ -171,7 +191,7 @@ def window_pieces(recs, t0: float, t1: float, base_t: float, monsters: set[str])
                     if any(s in txt for s in SKIP_TEXT_PREFIX):
                         continue
                 keep.append([h.hex(), scrub(d.hex())])
-            elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
+            elif len(h) >= 14 and h[:2] == b"\x04\x00" and h[2:4] in (b"\x01\x00", b"\x02\x00"):
                 iid = h[6:14].hex()
                 if iid in monsters or iid.endswith("2a02"):
                     continue
@@ -309,6 +329,12 @@ def main(argv: list[str]) -> int:
     beats_out: list[dict] = []
     for spec in BEATS:
         b: dict = {"id": spec["id"], "kind": spec["kind"], "optional": bool(spec.get("optional"))}
+        if spec.get("unordered"):
+            b["unordered"] = True
+        if spec.get("after"):
+            b["after"] = spec["after"]
+        if spec.get("pattern"):
+            b["pattern"] = spec["pattern"]
         t0, t1 = spec["window"]
         if spec["kind"] == "use":
             b["iid"] = iid_map.get(spec["iid"], spec["iid"])

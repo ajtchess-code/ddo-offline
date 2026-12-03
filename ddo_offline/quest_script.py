@@ -74,14 +74,18 @@ class QuestScriptRunner:
         return self.script["beats"]
 
     def _eligible(self) -> list[dict]:
-        """Beats that may fire now: the next required beat and any optional beats before it."""
+        """Beats that may fire now: the next required beat and any optional beats before it, plus
+        `unordered` beats (e.g. taking chest loot) whose `after` beat is done."""
         out: list[dict] = []
         for b in self.beats:
-            if b["id"] in self.done:
+            if b["id"] in self.done or b.get("unordered"):
                 continue
             out.append(b)
             if not b.get("optional"):
                 break
+        for b in self.beats:
+            if b.get("unordered") and b["id"] not in self.done and (not b.get("after") or b["after"] in self.done):
+                out.append(b)
         return out
 
     def _rename(self, pieces: list[list[str]]) -> list[list[str]]:
@@ -112,11 +116,13 @@ class QuestScriptRunner:
         self.scheduled.sort(key=lambda x: x[0])
 
     def _fire(self, beat: dict, now: float, events: QuestEvents) -> None:
-        # Close any optional beats that were skipped before this one.
-        for b in self.beats:
-            if b is beat:
-                break
-            self.done.add(b["id"])
+        # Close any optional beats that were skipped before this one (unordered beats stay open).
+        if not beat.get("unordered"):
+            for b in self.beats:
+                if b is beat:
+                    break
+                if not b.get("unordered"):
+                    self.done.add(b["id"])
         self.done.add(beat["id"])
         self._schedule(now, beat.get("response", []), events)
         events.xp += int(beat.get("xp", 0))
@@ -137,6 +143,15 @@ class QuestScriptRunner:
                 if groups:
                     self._schedule(now, groups[0], ev)
                     self.conv_step = 1
+                break
+        return ev
+
+    def on_request(self, body: bytes, now: float) -> QuestEvents:
+        """A client `02 40` request (e.g. `33 00 12 84 <item>` = take an item from a chest)."""
+        ev = QuestEvents()
+        for b in self._eligible():
+            if b["kind"] == "request" and b.get("pattern") and bytes.fromhex(b["pattern"]) in body:
+                self._fire(b, now, ev)
                 break
         return ev
 
@@ -187,7 +202,10 @@ class QuestScriptRunner:
         return ev
 
     def status(self) -> str:
-        nxt = next((b for b in self.beats if b["id"] not in self.done and not b.get("optional")), None)
+        nxt = next(
+            (b for b in self.beats if b["id"] not in self.done and not b.get("optional") and not b.get("unordered")),
+            None,
+        )
         return f"{len(self.done)}/{len(self.beats)} steps done; next: {nxt['id'] if nxt else 'complete'}"
 
 

@@ -34,6 +34,8 @@ def _play_through(runner: QuestScriptRunner) -> tuple[list[dict], int]:
             ev = runner.on_use(beat["iid"], now)
         elif beat["kind"] == "area":
             ev = runner.on_position(*beat["pos"], now)
+        elif beat["kind"] == "request":
+            ev = runner.on_request(bytes.fromhex(beat["pattern"]) + bytes(12), now)
         elif beat["kind"] == "kills":
             ev = None
             for iid in beat["iids"]:
@@ -64,6 +66,9 @@ class GrottoQuestScriptTests(unittest.TestCase):
         self.assertEqual(xp, 545)
         self.assertGreater(len(sent), 40)
         self.assertIn("complete", runner.status())
+        # Loot and the quest reward arrive as inventory item creations (`04 00 02 00 .. 80 83`).
+        items = [h for e in sent for h, _ in e["pieces"] if h.startswith("040002000000") and h[28:32] == "8083"]
+        self.assertGreaterEqual(len(items), 3)
 
     def test_responses_pack_into_valid_packets_for_the_offline_character(self) -> None:
         st = LiveZoneCombatState.create_for_zone(GROTTO_DUNGEON_SLUG, "Fatecraft", class_did=0x7000000B)
@@ -96,7 +101,59 @@ class GrottoQuestScriptTests(unittest.TestCase):
         self.assertEqual(chat_seqs, list(range(chat_seqs[0], chat_seqs[0] + len(chat_seqs))))
 
 
+class KorthosQuestScriptTests(unittest.TestCase):
+    QUESTS = {  # quest -> XP the live run awarded
+        "heyton_s_rest": 685,
+        "the_storehouse_s_secret": 850,
+        "the_cannith_crystal": 611,
+        "redemption": 3057,
+        "stopping_the_sahuagin": 2159,
+    }
+
+    def test_each_quest_plays_through_and_packs(self) -> None:
+        for slug, xp_live in self.QUESTS.items():
+            with self.subTest(quest=slug):
+                runner = make_runner(slug, char_name="Fatecraft")
+                self.assertIsNotNone(runner)
+                assert runner is not None
+                sent, xp = _play_through(runner)
+                self.assertEqual(runner.done, {b["id"] for b in runner.beats})
+                self.assertEqual(xp, xp_live)
+                st = LiveZoneCombatState.create_for_zone(slug, "Fatecraft", class_did=0x7000000B)
+                sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=2)
+                sess.seq_server = 2
+                tr = PendingZoneTransfer(
+                    handoff_token=b"\x01" * 8, char_iid=bytes.fromhex("e114080000002a02"), char_name="Fatecraft",
+                    entity_did=0x7002DFBA, gender_enum=0x1000, subscription="DDO_OFFLINE_SUB",
+                    created_at=time.time(), zone_slug=slug,
+                )
+                for entry in sent:
+                    pkt = build_npc_script_entry_packet(sess, tr, entry, combat_state=st)
+                    assert pkt is not None
+                    hdr = TurbineHeader.unpack_raw20(pkt[:20])
+                    assert hdr is not None
+                    pieces, _ = split_world_packet(hdr.action, pkt[20:])
+                    for h, d in pieces:
+                        self.assertNotIn(bytes.fromhex("2817080000002a02"), h + d)
+                        self.assertNotIn("Monkfoot".encode("utf-16-le"), d)
+
+
 class RunnerLogicTests(unittest.TestCase):
+    def test_unordered_request_beat_waits_for_its_after_beat(self) -> None:
+        script = {"beats": [
+            {"id": "chest", "kind": "use", "iid": "cc", "response": []},
+            {"id": "loot", "kind": "request", "pattern": "0033001284", "after": "chest", "unordered": True,
+             "response": [{"delay": 0, "pieces": [["0400", "00"]]}]},
+            {"id": "end", "kind": "use", "iid": "ee", "response": []},
+        ]}
+        r = QuestScriptRunner(script=script)
+        body = bytes.fromhex("00330012840800000011223344556677")
+        self.assertFalse(r.on_request(body, 0))  # chest not opened yet
+        r.on_use("cc", 1)
+        r.on_use("ee", 2)  # the main chain moves on; loot stays available
+        self.assertNotIn("loot", r.done)
+        self.assertEqual(len(r.on_request(body, 3).entries), 1)
+
     SCRIPT = {
         "live_player_name": "Monkfoot [M]",
         "beats": [

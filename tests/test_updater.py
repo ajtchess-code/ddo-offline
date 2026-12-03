@@ -20,7 +20,7 @@ class TestUpdaterAndSeed(unittest.TestCase):
             db_path = Path(td) / "ddo_offline.db"
             res = seed_zone_catalog_if_empty(db_path=db_path)
             self.assertEqual(res["zones"], 23)
-            self.assertEqual(res["portals"], 37)
+            self.assertEqual(res["portals"], 40)
             self.assertGreater(res["spawns"], 1000)
 
             zones = list_imported_zones(db_path=db_path)
@@ -29,7 +29,7 @@ class TestUpdaterAndSeed(unittest.TestCase):
             for new in ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "redemption", "korthos_island"):
                 self.assertIn(new, slugs)
             portals = list_zone_portals(db_path=db_path)
-            self.assertEqual(len(portals), 37)
+            self.assertEqual(len(portals), 40)
 
             # Second call is a no-op unless force=True
             res2 = seed_zone_catalog_if_empty(db_path=db_path)
