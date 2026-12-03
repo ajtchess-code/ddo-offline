@@ -67,11 +67,18 @@ class QuestScriptRunner:
     conversation: Optional[str] = None  # beat id of the open conversation
     conv_step: int = 0
     killed: set[str] = field(default_factory=set)
+    fired: set[str] = field(default_factory=set)
 
     # ------------------------------------------------------------------ helpers
     @property
     def beats(self) -> list[dict]:
         return self.script["beats"]
+
+    def _conditions_met(self, beat: dict) -> bool:
+        return (
+            self.fired.issuperset(beat.get("requires", []))
+            and self.fired.isdisjoint(beat.get("blocked_by", []))
+        )
 
     def _eligible(self) -> list[dict]:
         """Beats that may fire now: the next required beat and any optional beats before it, plus
@@ -80,11 +87,13 @@ class QuestScriptRunner:
         for b in self.beats:
             if b["id"] in self.done or b.get("unordered"):
                 continue
-            out.append(b)
+            if self._conditions_met(b):
+                out.append(b)
             if not b.get("optional"):
                 break
         for b in self.beats:
-            if b.get("unordered") and b["id"] not in self.done and (not b.get("after") or b["after"] in self.done):
+            if (b.get("unordered") and b["id"] not in self.done
+                    and (not b.get("after") or b["after"] in self.done) and self._conditions_met(b)):
                 out.append(b)
         return out
 
@@ -124,6 +133,7 @@ class QuestScriptRunner:
                 if not b.get("unordered"):
                     self.done.add(b["id"])
         self.done.add(beat["id"])
+        self.fired.add(beat["id"])
         self._schedule(now, beat.get("response", []), events)
         events.xp += int(beat.get("xp", 0))
         events.completed.append(beat["id"])
@@ -163,7 +173,7 @@ class QuestScriptRunner:
         if self.conversation is None:
             return ev
         beat = next((b for b in self.beats if b["id"] == self.conversation), None)
-        if beat is None:
+        if beat is None or beat["id"] in self.done or not self._conditions_met(beat):
             self.conversation = None
             return ev
         groups = beat.get("groups") or []
@@ -190,7 +200,9 @@ class QuestScriptRunner:
         self.killed.add(iid_hex.lower())
         ev = QuestEvents()
         for b in self._eligible():
-            if b["kind"] == "kills" and b.get("iids") and set(b["iids"]) <= self.killed:
+            if b["kind"] == "kills" and b.get("iids") and (
+                len(set(b["iids"]) & self.killed) >= b.get("min_kills", len(set(b["iids"])))
+            ):
                 self._fire(b, now, ev)
                 break
         return ev

@@ -26,9 +26,11 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
+from uuid import uuid4
 
 from .capture_decode import DecodeStats, EntityNamer, Scrubber, decode_capture, load_codebooks, load_string_tokens, write_records
 from .capture_quality import (
@@ -45,6 +47,8 @@ from .capture_quality import (
     measure_loss,
 )
 from .config import OfflineConfig, default_db_path
+from .research import content_version, export_files, session_manifest, write_json
+from .updater import load_install_meta
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO_NAME = "ddo-captures"
@@ -129,7 +133,7 @@ def _relaunch_as_admin(args: list[str]) -> bool:
     try:
         import ctypes
 
-        params = " ".join(f'"{a}"' for a in ["-m", "ddo_offline", *args])
+        params = subprocess.list2cmdline(["-m", "ddo_offline", *args])
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(APP_ROOT), 1)  # type: ignore[attr-defined]
         return int(rc) > 32
     except Exception:
@@ -321,7 +325,7 @@ def summarize(
 
 
 class GitHubUploader:
-    """Uploads a session folder to a private repo with the GitHub REST API (contents endpoint)."""
+    """Publish a complete session to a private GitHub repository."""
 
     def __init__(self, token: str, opener: Callable[..., Any] = urllib.request.urlopen) -> None:
         self.token = token.strip()
@@ -345,7 +349,8 @@ class GitHubUploader:
                 raw = resp.read()
                 return resp.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as exc:
-            raw = exc.read() if hasattr(exc, "read") else b""
+            with exc:
+                raw = exc.read()
             try:
                 return exc.code, json.loads(raw) if raw else None
             except ValueError:
@@ -390,11 +395,42 @@ class GitHubUploader:
 
     def upload_session(self, owner: str, repo: str, session_dir: Path, progress: Callable[[str], None] = print) -> str:
         base = f"sessions/{session_dir.name}"
-        files = sorted(p for p in session_dir.iterdir() if p.is_file())
+        files = export_files(session_dir)
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", session_dir.name):
+            raise ValueError("Session folder names must use letters, numbers, underscores, dots or hyphens.")
+        prefix = f"/repos/{owner}/{repo}"
+
+        def request(method: str, suffix: str, body: Optional[dict] = None, status: int = 200) -> dict:
+            code, data = self._req(method, prefix + suffix, body)
+            if code != status or not isinstance(data, dict):
+                raise RuntimeError(f"GitHub {method} {suffix} failed (HTTP {code}).")
+            return data
+
+        config = request("GET", "")
+        if config.get("private") is not True:
+            raise RuntimeError(f"{owner}/{repo} is public; refusing to upload captures there.")
+        branch = urllib.parse.quote(config["default_branch"], safe="/")
+        entries = []
         for f in files:
             progress(f"  uploading {f.name} ({f.stat().st_size / 1e6:.1f} MB) ...")
-            self.put_file(owner, repo, f"{base}/{f.name}", f.read_bytes(), f"Add capture {session_dir.name}: {f.name}")
-        return f"https://github.com/{owner}/{repo}/tree/HEAD/{base}"
+            content = base64.b64encode(f.read_bytes()).decode("ascii")
+            blob = request("POST", "/git/blobs", {"content": content, "encoding": "base64"}, status=201)
+            entries.append({"path": f"{base}/{f.name}", "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        for _ in range(3):
+            tip = request("GET", f"/git/ref/heads/{branch}")["object"]["sha"]
+            parent_tree = request("GET", f"/git/commits/{tip}")["tree"]["sha"]
+            tree = request("POST", "/git/trees", {"base_tree": parent_tree, "tree": entries}, status=201)["sha"]
+            if tree == parent_tree:
+                return f"https://github.com/{owner}/{repo}/tree/{tip}/{base}"
+            commit = request("POST", "/git/commits", {
+                "message": f"Add capture {session_dir.name}", "parents": [tip], "tree": tree,
+            }, status=201)["sha"]
+            code, _data = self._req("PATCH", f"{prefix}/git/refs/heads/{branch}", {"sha": commit, "force": False})
+            if code == 200:
+                return f"https://github.com/{owner}/{repo}/tree/{commit}/{base}"
+            if code not in (409, 422):
+                raise RuntimeError(f"Could not publish capture (HTTP {code}).")
+        raise RuntimeError("The capture branch moved during upload. Retry publishing the saved session.")
 
 
 REPO_README = """# DDO captures
@@ -504,9 +540,11 @@ def process_and_upload(
     if zones:
         print("  Zones/quests recorded: " + ", ".join(z["name"] for z in zones))
 
-    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
-    session_dir = cfg.resolve_path(cfg.capture_dir) / "sessions" / f"{stamp}_{_slug(label)}"
-    session_dir.mkdir(parents=True, exist_ok=True)
+    label = scrub.scrub_text(label)
+    description = scrub.scrub_text(description)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    session_dir = cfg.resolve_path(cfg.capture_dir) / "sessions" / f"{stamp}_{_slug(label)[:64]}_{uuid4().hex[:8]}"
+    session_dir.mkdir(parents=True)
     write_records(records, session_dir)
     since = notes.t0 - 60 if notes else (source.stat().st_mtime - 6 * 3600)
     log_path = copy_client_log(install, since, session_dir, scrub.scrub_text)
@@ -520,9 +558,23 @@ def process_and_upload(
     if log_path:
         print(f"  Included the game's own log ({len(log_lines)} kinds of client errors/warnings)")
     (session_dir / "README.md").write_text(
-        summarize(label, source, stats, records, description, loss=loss, zones=zones, log_lines=log_lines),
+        scrub.scrub_text(summarize(label, source, stats, records, description, loss=loss, zones=zones, log_lines=log_lines)),
         encoding="utf-8",
     )
+    world_revision = None
+    if not live:
+        try:
+            world_revision = content_version(APP_ROOT / "data")["revision"]
+        except (OSError, ValueError):
+            pass
+    manifest = session_manifest(
+        session_dir, records, stats.markers, zones, loss,
+        mode="live" if live else "offline", install=install,
+        stats={"packets": stats.datagrams, "decoded": stats.decoded, "split_errors": stats.split_errors},
+        log_highlights=log_lines, revision=load_install_meta(APP_ROOT).get("commit_sha", ""),
+        content_revision=world_revision,
+    )
+    write_json(session_dir / "manifest.json", manifest)
     print(f"  Saved: {session_dir}")
     cov = Coverage(cfg.resolve_path(cfg.capture_dir) / "coverage.json")
     if zones:
@@ -533,14 +585,16 @@ def process_and_upload(
 
     if not upload:
         return session_dir
-    if live and loss["pct"] >= 5.0:
-        try:
-            ans = input("  This recording is missing a lot of packets. Upload anyway? [Y/n] ").strip().lower()
-        except EOFError:
-            ans = ""
-        if ans in ("n", "no"):
-            print(f"Not uploaded. The decoded capture is saved in {session_dir}")
-            return session_dir
+    print("Files included in the private GitHub export:")
+    for path in export_files(session_dir):
+        print(f"  {path.name} ({path.stat().st_size:,} bytes)")
+    try:
+        ans = input("Upload this session? [y/N] ").strip().lower()
+    except EOFError:
+        ans = ""
+    if ans not in ("y", "yes"):
+        print(f"Saved locally. Publish later with capture --upload \"{session_dir}\"")
+        return session_dir
     token = _find_token() or _ask_for_token()
     if not token:
         print("Upload skipped. You can upload later with: python -m ddo_offline capture --upload", session_dir)
@@ -558,7 +612,7 @@ def process_and_upload(
 
 
 def main(args: Any, cfg: OfflineConfig) -> int:
-    mode = "live" if args.live else "offline" if args.offline else "decode" if args.decode else "upload" if args.upload else ""
+    mode = "checklist" if args.checklist else "live" if args.live else "offline" if args.offline else "decode" if args.decode else "upload" if args.upload else ""
     if not mode:
         print("DDO Capture Tool\n")
         print("  1) Record a session on DDO Offline (your local server)")
@@ -587,8 +641,17 @@ def main(args: Any, cfg: OfflineConfig) -> int:
 
     if mode == "upload":
         folder = Path(args.upload or input("Session folder: ").strip().strip('"'))
+        try:
+            files = export_files(folder)
+        except (OSError, ValueError) as exc:
+            print(f"Cannot publish capture: {exc}", file=sys.stderr)
+            return 1
+        if not args.upload:
+            print("Files included: " + ", ".join(path.name for path in files))
+            if input("Upload this session? [y/N] ").strip().lower() not in ("y", "yes"):
+                return 0
         token = _find_token() or _ask_for_token()
-        if not token or not folder.is_dir():
+        if not token:
             return 1
         up = GitHubUploader(token)
         owner = up.whoami()
@@ -598,7 +661,16 @@ def main(args: Any, cfg: OfflineConfig) -> int:
 
     if mode == "live" and os.name == "nt" and not _is_windows_admin():
         print("Recording the live game needs administrator rights; asking Windows to restart this tool as admin ...")
-        if _relaunch_as_admin(["capture", "--live", "--pause", "--repo", args.repo]):
+        command = ["capture", "--live", "--pause", "--repo", args.repo]
+        if args.config:
+            command[:0] = ["--config", str(Path(args.config).resolve())]
+        if args.no_upload:
+            command.append("--no-upload")
+        for name in ("label", "description"):
+            value = getattr(args, name)
+            if value:
+                command.extend([f"--{name}", value])
+        if _relaunch_as_admin(command):
             return 0
         print("Couldn't get admin rights. Right-click 'Record DDO Capture' and choose 'Run as administrator'.")
         return 1

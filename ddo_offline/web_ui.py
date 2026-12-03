@@ -473,6 +473,11 @@ class OfflineWebRouter:
         if path in ("/", "/ui"):
             return HTTPStatus.OK, "text/html; charset=utf-8", DASHBOARD_HTML
 
+        if path == "/ui/research":
+            from .research_page import RESEARCH_HTML
+
+            return HTTPStatus.OK, "text/html; charset=utf-8", RESEARCH_HTML
+
         if path == "/panel":
             from .panel import PANEL_HTML
 
@@ -888,6 +893,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <button onclick="showTab('characters', this)">Character Select &amp; Creator</button>
   <button onclick="showTab('combat', this)">Korthos &amp; Combat</button>
   <button onclick="showTab('explorer', this)">Rules &amp; .dat Explorer</button>
+  <button onclick="window.location.href='/ui/research'">Research</button>
   <button id="upd-btn" onclick="checkOrApplyUpdate()" style="margin-left:auto;border-color:var(--border);color:var(--text);">Check Updates</button>
   <button onclick="window.location.href='/store/'" style="border-color:var(--gold);color:var(--gold-soft);">DDO Store (0 DP)</button>
 </nav>

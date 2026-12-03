@@ -921,6 +921,7 @@ def _cmd_db(args: argparse.Namespace, cfg: OfflineConfig) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .research import add_parser as add_research_parser
     parser = argparse.ArgumentParser(
         prog="ddo_offline",
         description="Dungeons & Dragons Online — Offline Server Foundation & Turbine Toolkit",
@@ -998,6 +999,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_coop.add_argument("name", nargs="?", default="", help="Account name for add/remove")
 
     # update
+    add_research_parser(sub)
     p_capt = sub.add_parser("capture", help="Record a play session, decode it, scrub personal data and upload it for review")
     p_capt.add_argument("--offline", action="store_true", help="Record a session on the DDO Offline server")
     p_capt.add_argument("--live", action="store_true", help="Record the official live game (Windows pktmon; needs admin)")
@@ -1239,6 +1241,10 @@ def main(argv: list[str] | None = None) -> int:
         from .capture_tool import main as capture_main
 
         return capture_main(args, cfg)
+    if args.command == "research":
+        from .research import main as research_main
+
+        return research_main(args)
     if args.command == "rebuild-launcher":
         return _cmd_rebuild_launcher(args, cfg)
     if args.command == "update":

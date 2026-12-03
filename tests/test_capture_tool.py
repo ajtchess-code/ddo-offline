@@ -130,17 +130,24 @@ class TestGitHubUpload(unittest.TestCase):
     def test_creates_private_repo_and_uploads_session(self) -> None:
         calls: list[tuple[str, str, dict]] = []
         files: dict[str, str] = {}
+        blobs: dict[str, str] = {}
+        created = False
+        head = "parent"
 
         def opener(req, timeout=0):
+            nonlocal created, head
             body = json.loads(req.data) if req.data else {}
             url = req.full_url.replace("https://api.github.com", "")
             calls.append((req.get_method(), url, body))
             if url == "/user":
                 return _FakeResp(200, {"login": "ajtchess-code"})
             if url == "/repos/ajtchess-code/ddo-captures" and req.get_method() == "GET":
+                if created:
+                    return _FakeResp(200, {"private": True, "default_branch": "main"})
                 raise urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
             if url == "/user/repos":
                 self.assertTrue(body["private"])
+                created = True
                 return _FakeResp(201, {"html_url": "https://github.com/ajtchess-code/ddo-captures", "private": True})
             if "/contents/" in url:
                 path = url.split("/contents/", 1)[1]
@@ -150,6 +157,26 @@ class TestGitHubUpload(unittest.TestCase):
                     raise urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
                 files[path] = base64.b64decode(body["content"]).decode("utf-8", "ignore")
                 return _FakeResp(201, {})
+            if url.endswith("/git/blobs"):
+                sha = str(len(blobs) + 1)
+                blobs[sha] = base64.b64decode(body["content"]).decode("utf-8", "ignore")
+                return _FakeResp(201, {"sha": sha})
+            if "/git/ref/heads/" in url:
+                return _FakeResp(200, {"object": {"sha": head}})
+            if url.endswith("/git/commits/" + head):
+                return _FakeResp(200, {"tree": {"sha": "parent-tree"}})
+            if url.endswith("/git/trees"):
+                self.assertEqual(body["base_tree"], "parent-tree")
+                self.assertEqual({item["path"].rsplit("/", 1)[-1] for item in body["tree"]},
+                                 {"README.md", "packets.part01.jsonl.gz"})
+                return _FakeResp(201, {"sha": "capture-tree"})
+            if url.endswith("/git/commits"):
+                self.assertEqual(body["parents"], [head])
+                return _FakeResp(201, {"sha": "capture-commit"})
+            if "/git/refs/heads/" in url:
+                self.assertFalse(body["force"])
+                head = body["sha"]
+                return _FakeResp(200, {})
             raise AssertionError(url)
 
         with tempfile.TemporaryDirectory() as td:
@@ -157,13 +184,14 @@ class TestGitHubUpload(unittest.TestCase):
             sess.mkdir()
             (sess / "README.md").write_text("# test", encoding="utf-8")
             (sess / "packets.part01.jsonl.gz").write_bytes(b"x")
+            (sess / "unrelated.txt").write_bytes(b"must stay local")
             up = GitHubUploader("tok", opener=opener)
             owner = up.whoami()
             up.ensure_private_repo(owner, "ddo-captures")
             url = up.upload_session(owner, "ddo-captures", sess, progress=lambda m: None)
         self.assertIn("README.md", files)
-        self.assertIn("sessions/2026-12-02_1200_grotto-jump/README.md", files)
-        self.assertIn("sessions/2026-12-02_1200_grotto-jump/packets.part01.jsonl.gz", files)
+        self.assertEqual(len(blobs), 2)
+        self.assertEqual(head, "capture-commit")
         self.assertTrue(url.endswith("sessions/2026-12-02_1200_grotto-jump"))
 
     def test_refuses_public_repo(self) -> None:
