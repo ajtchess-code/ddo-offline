@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
+from typing import Callable, Optional
 
 from .config import DEFAULT_CONFIG_PATH, OfflineConfig
 from .dat_reader import TurbineDatArchive, extract_printable_strings
@@ -232,7 +234,7 @@ def _cmd_rebuild_launcher(args: argparse.Namespace, cfg: OfflineConfig) -> int:
 FULL_STRING_IMPORT_MIN = 300_000
 
 
-def _refresh_strings_if_incomplete(cfg: OfflineConfig, install_dir: "Optional[Path]") -> None:
+def _refresh_strings_if_incomplete(cfg: OfflineConfig, install_dir: Optional[Path]) -> None:
     if install_dir is None:
         return
     dat_path = install_dir / "client_local_English.dat"
@@ -255,6 +257,59 @@ def _refresh_strings_if_incomplete(cfg: OfflineConfig, install_dir: "Optional[Pa
             print(f"[Server] {total:,} game strings imported (NPC, item and quest names)")
     except Exception as exc:  # never block play on this
         print(f"[Server] String import skipped: {exc}")
+
+
+PLAY_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+_HIDDEN = False
+
+
+def _pause_or_notify(message: str) -> None:
+    """After a fatal error: wait for Enter in a console, or show a message box when running hidden."""
+    if _HIDDEN:
+        _message_box(message + f"\n\nDetails: {PLAY_LOG_DIR / 'play.log'}")
+        return
+    try:
+        input("Press Enter to close...")
+    except EOFError:
+        pass
+
+
+def _message_box(message: str, title: str = "DDO Offline") -> None:
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, message, title, 0x10)  # MB_ICONERROR
+            return
+        except Exception:
+            pass
+    print(message, file=sys.stderr)
+
+
+def _run_hidden(fn: Callable[[], int]) -> int:
+    """Run `fn` with stdout/stderr going to logs/play.log (previous run kept as play.prev.log)."""
+    global _HIDDEN
+    _HIDDEN = True
+    PLAY_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log = PLAY_LOG_DIR / "play.log"
+    if log.exists():
+        try:
+            log.replace(PLAY_LOG_DIR / "play.prev.log")
+        except OSError:
+            pass
+    fh = open(log, "w", encoding="utf-8", buffering=1, errors="replace")
+    sys.stdout = sys.stderr = fh
+    try:
+        return fn()
+    except BaseException as exc:  # no console to show a traceback in
+        import traceback
+
+        traceback.print_exc()
+        if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            _message_box(f"DDO Offline stopped because of an error:\n{type(exc).__name__}: {exc}\n\nDetails: {log}")
+        return 1
+    finally:
+        fh.flush()
 
 
 def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
@@ -354,17 +409,14 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             gls.start(background=True)
             udp.start(background=True)
         except OSError as exc:
-            print(
-                f"Error: could not open the local server ports ({exc}). Another program (or another "
-                f"DDO Offline window) is using them. Close it and try again.",
-                file=sys.stderr,
+            msg = (
+                f"Could not open the local server ports ({exc}). Another program (or another "
+                f"DDO Offline window) is using them. Close it and try again."
             )
+            print("Error: " + msg, file=sys.stderr)
             udp.stop()
             gls.stop()
-            try:
-                input("Press Enter to close...")
-            except EOFError:
-                pass
+            _pause_or_notify(msg)
             return 1
         print(f"[Server] Local server running on http://{cfg.bind_host}:{gls.port}/ui (Start Zone: {args.start_zone})")
     else:
@@ -379,10 +431,7 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             udp.stop()
         if gls:
             gls.stop()
-        try:
-            input("Press Enter to close...")
-        except EOFError:
-            pass
+        _pause_or_notify(f"Could not start the game: {exc}\n\nCheck ddo_install_dir in config.json.")
         return 1
 
     print(f"[Client] Launched DDO (PID {proc.pid if proc else '?'}) -> {cfg.world_name}")
@@ -737,6 +786,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--x86", action="store_true", help="Prefer 32-bit dndclient.exe")
     p_play.add_argument("--quiet", action="store_true", help="Suppress server event logs")
     p_play.add_argument("--capture", action="store_true", help="Log every packet to captures/ (for bug reports)")
+    p_play.add_argument(
+        "--hidden",
+        action="store_true",
+        help="No console: write output to logs/play.log and show errors as message boxes (used by the launcher)",
+    )
 
     # update
     p_capt = sub.add_parser("capture", help="Record a play session, decode it, scrub personal data and upload it for review")
@@ -967,6 +1021,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "launch":
         return _cmd_launch(args, cfg)
     if args.command == "play":
+        if getattr(args, "hidden", False):
+            return _run_hidden(lambda: _cmd_play(args, cfg))
         return _cmd_play(args, cfg)
     if args.command == "capture":
         from .capture_tool import main as capture_main
