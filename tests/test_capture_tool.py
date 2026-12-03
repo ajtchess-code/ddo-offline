@@ -231,3 +231,18 @@ class UiMessageDecodeTests(unittest.TestCase):
         data = b"\x00" * 9 + struct.pack("<I", 0x7000B5A8) + b"\x00" * 8
         notes = annotate([(hdr, data)], "S->C", namer=lambda did: "Jeets Shimis" if did == 0x7000B5A8 else "")
         self.assertEqual(notes["spawn"][0]["name"], "Jeets Shimis")
+
+
+class StringTableParserTests(unittest.TestCase):
+    def test_table_with_zero_byte_at_offset_8_is_parsed(self) -> None:
+        # Real layout of NPC name table 0x25007E48 (byte 8 == 0, three entries).
+        from ddo_offline.string_table import parse_string_table_bytes
+
+        raw = bytes.fromhex(
+            "487e0025010000000003f50f4b0a00000000010000000643006c00650072006900630000000000"
+            "007548a40d000000000100000015430065006c006c0069006d00610073002000560069006c006c00"
+            "750068006e0065005b006e0066005d000000000000b535e5050000000001000000000000000000"
+        )
+        rows = parse_string_table_bytes(raw)
+        self.assertIn((0x0A4B0FF5, "Cleric"), rows)
+        self.assertIn((0x0DA44875, "Cellimas Villuhne[nf]"), rows)

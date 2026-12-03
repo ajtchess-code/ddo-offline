@@ -216,6 +216,36 @@ def _cmd_update(args: argparse.Namespace, cfg: OfflineConfig) -> int:
     return 0
 
 
+# Older builds' string parser skipped ~98% of the 0x25 tables (all NPC/item/quest-name tables).
+# A complete English import has ~400k strings; anything well below that gets re-imported once.
+FULL_STRING_IMPORT_MIN = 300_000
+
+
+def _refresh_strings_if_incomplete(cfg: OfflineConfig, install_dir: "Optional[Path]") -> None:
+    if install_dir is None:
+        return
+    dat_path = install_dir / "client_local_English.dat"
+    if not dat_path.exists():
+        return
+    try:
+        with OfflineRulesDB(cfg.resolve_path(cfg.database_path)) as db:
+            if db.string_count() >= FULL_STRING_IMPORT_MIN:
+                return
+            print("[Server] Importing the full game string tables (one time, ~30 s) ...")
+            batch: list[tuple[int, int, str]] = []
+            total = 0
+            for row in iter_localized_strings(dat_path):
+                batch.append(row)
+                if len(batch) >= 20000:
+                    total += db.bulk_upsert_strings(batch)
+                    batch.clear()
+            if batch:
+                total += db.bulk_upsert_strings(batch)
+            print(f"[Server] {total:,} game strings imported (NPC, item and quest names)")
+    except Exception as exc:  # never block play on this
+        print(f"[Server] String import skipped: {exc}")
+
+
 def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
     """One-click player launcher: auto-update from GitHub -> start local server -> launch DDO."""
     import subprocess
@@ -273,6 +303,7 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         PropertySchemaCache.configure(install_dir)
         n_props = len(PropertySchemaCache.get(cfg.resolve_path(cfg.database_path)))
         print(f"[Server] Property schema ready ({n_props:,} properties)")
+        _refresh_strings_if_incomplete(cfg, install_dir)
         udp = LocalUDPServer(cfg, quiet=args.quiet, verbose=False, capture=getattr(args, "capture", False))
         store_url = f"http://{cfg.bind_host}:{cfg.gls_http_port}/store/"
         handshake = TurbineHandshakeHandler(

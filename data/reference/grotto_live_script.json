@@ -1,12 +1,618 @@
 {
  "source": "scrubbed live session (Shipwreck Shore -> The Grotto -> Korthos Village)",
  "string_encoding": "<u32 token_id><u32 table_did>",
+ "grotto_entities": [
+  {
+   "iid": "3b0000c6c0581604",
+   "first_seen": 184.6,
+   "did": "0x7000ba7d",
+   "name": ""
+  },
+  {
+   "iid": "e60100c6c0581601",
+   "first_seen": 184.6,
+   "did": "0x47001b06",
+   "name": "Greater Elemental Slaying"
+  },
+  {
+   "iid": "160000c6c0581604",
+   "first_seen": 206.4,
+   "did": "0x7000081c",
+   "name": "Barrel"
+  },
+  {
+   "iid": "170000c6c0581604",
+   "first_seen": 206.4,
+   "did": "0x7000081c",
+   "name": "Barrel"
+  },
+  {
+   "iid": "180000c6c0581604",
+   "first_seen": 206.4,
+   "did": "0x7000081c",
+   "name": "Barrel"
+  },
+  {
+   "iid": "020000c6c0581604",
+   "first_seen": 214.1,
+   "did": "0x7000b562",
+   "name": "The Grotto"
+  },
+  {
+   "iid": "394791b104002a03",
+   "first_seen": 248.8,
+   "did": "0x7000b8f1",
+   "name": "Moldy Quarterstaff"
+  },
+  {
+   "iid": "9d4791b104002a03",
+   "first_seen": 291.2,
+   "did": "0x7000b8f3",
+   "name": "Rusty Longsword"
+  },
+  {
+   "iid": "a74791b104002a03",
+   "first_seen": 299.2,
+   "did": "0x7001580e",
+   "name": "Moldy Light Crossbow"
+  },
+  {
+   "iid": "a84791b104002a03",
+   "first_seen": 299.2,
+   "did": "0x700033fb",
+   "name": "Bolts"
+  },
+  {
+   "iid": "ad4791b104002a03",
+   "first_seen": 301.7,
+   "did": "0x70018c06",
+   "name": "Moldy Longbow"
+  },
+  {
+   "iid": "ae4791b104002a03",
+   "first_seen": 301.7,
+   "did": "0x700033fa",
+   "name": "Arrows"
+  },
+  {
+   "iid": "e44791b104002a03",
+   "first_seen": 356.3,
+   "did": "0x7000b571",
+   "name": "Cellimas Villuhne"
+  },
+  {
+   "iid": "934891b104002a03",
+   "first_seen": 427.7,
+   "did": "0x7000b5a8",
+   "name": "Jeets Shimis"
+  },
+  {
+   "iid": "4d000001384e1a04",
+   "first_seen": 447.3,
+   "did": "0x70000840",
+   "name": "Control Panel"
+  },
+  {
+   "iid": "ef000001384e1a04",
+   "first_seen": 447.3,
+   "did": "0x700076f5",
+   "name": ""
+  },
+  {
+   "iid": "16010001384e1a04",
+   "first_seen": 447.3,
+   "did": "0x70001169",
+   "name": "Door"
+  },
+  {
+   "iid": "534991b104002a03",
+   "first_seen": 456.1,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "574991b104002a03",
+   "first_seen": 456.2,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "614991b104002a03",
+   "first_seen": 459.6,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "ee000001384e1a04",
+   "first_seen": 465.5,
+   "did": "0x700076f5",
+   "name": ""
+  },
+  {
+   "iid": "894991b104002a03",
+   "first_seen": 479.0,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "8a4991b104002a03",
+   "first_seen": 479.0,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "8d4991b104002a03",
+   "first_seen": 480.9,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "954991b104002a03",
+   "first_seen": 487.1,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "c94991b104002a03",
+   "first_seen": 498.8,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "ca4991b104002a03",
+   "first_seen": 498.8,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "cb4991b104002a03",
+   "first_seen": 498.8,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "cc4991b104002a03",
+   "first_seen": 498.8,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "cd4991b104002a03",
+   "first_seen": 498.8,
+   "did": "0x7000b894",
+   "name": "Sahuagin Warrior"
+  },
+  {
+   "iid": "db4991b104002a03",
+   "first_seen": 501.7,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "dd4991b104002a03",
+   "first_seen": 503.1,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "df4991b104002a03",
+   "first_seen": 503.8,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "e94991b104002a03",
+   "first_seen": 505.3,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "ea4991b104002a03",
+   "first_seen": 505.3,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "f44991b104002a03",
+   "first_seen": 509.2,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "254a91b104002a03",
+   "first_seen": 529.0,
+   "did": "0x70000840",
+   "name": "Control Panel"
+  },
+  {
+   "iid": "4b010001384e1a04",
+   "first_seen": 529.9,
+   "did": "0x7000b9cd",
+   "name": ""
+  },
+  {
+   "iid": "9c4a91b104002a03",
+   "first_seen": 563.4,
+   "did": "0x7000b964",
+   "name": "Cellimas Villuhne"
+  },
+  {
+   "iid": "fa000001384e1a04",
+   "first_seen": 588.2,
+   "did": "0x70000c0f",
+   "name": "Lever"
+  },
+  {
+   "iid": "64000001384e1a04",
+   "first_seen": 590.4,
+   "did": "0x70007bd6",
+   "name": "Door"
+  },
+  {
+   "iid": "e54791b104002a03",
+   "first_seen": 593.6,
+   "did": "0x7000b86d",
+   "name": "Sahuagin High Priestess"
+  },
+  {
+   "iid": "e74791b104002a03",
+   "first_seen": 593.6,
+   "did": "0x7000b87b",
+   "name": "Sahuagin Elite Guard"
+  },
+  {
+   "iid": "0d000001384e1a04",
+   "first_seen": 596.3,
+   "did": "0x7000078a",
+   "name": "Chest"
+  },
+  {
+   "iid": "47060001384e1a01",
+   "first_seen": 599.5,
+   "did": "0x470015f4",
+   "name": ""
+  },
+  {
+   "iid": "48060001384e1a01",
+   "first_seen": 599.5,
+   "did": "0x470015f4",
+   "name": ""
+  },
+  {
+   "iid": "ec4791b104002a03",
+   "first_seen": 599.5,
+   "did": "0x700083bb",
+   "name": "Door"
+  },
+  {
+   "iid": "f0000001384e1a04",
+   "first_seen": 599.5,
+   "did": "0x7000b563",
+   "name": "Korthos Village"
+  },
+  {
+   "iid": "3f010001384e1a04",
+   "first_seen": 599.5,
+   "did": "0x700083bb",
+   "name": "Door"
+  },
+  {
+   "iid": "084b91b104002a03",
+   "first_seen": 611.8,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "214b91b104002a03",
+   "first_seen": 613.6,
+   "did": "0x70021b5a",
+   "name": ""
+  },
+  {
+   "iid": "4f4b91b104002a03",
+   "first_seen": 642.8,
+   "did": "0x7000b7e1",
+   "name": "Disciple's Robe"
+  },
+  {
+   "iid": "504b91b104002a03",
+   "first_seen": 642.8,
+   "did": "0x7000b7ee",
+   "name": "Ring of Waterbreathing"
+  },
+  {
+   "iid": "00010001384e1a04",
+   "first_seen": 671.1,
+   "did": "0x70000c0f",
+   "name": "Lever"
+  },
+  {
+   "iid": "93000001384e1a04",
+   "first_seen": 671.1,
+   "did": "0x70000297",
+   "name": "Door"
+  },
+  {
+   "iid": "194c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000416b",
+   "name": ""
+  },
+  {
+   "iid": "224c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x70014a4d",
+   "name": "Ember Repeating Light Crossbow"
+  },
+  {
+   "iid": "234c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x70018cb0",
+   "name": "Ember Longbow"
+  },
+  {
+   "iid": "1a4c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000b7f0",
+   "name": "Ember Great Axe"
+  },
+  {
+   "iid": "1b4c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000b7ec",
+   "name": "Ember Heavy Mace"
+  },
+  {
+   "iid": "1c4c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000b7f1",
+   "name": "Ember Longsword"
+  },
+  {
+   "iid": "1d4c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000b7e5",
+   "name": "Ember Rapier"
+  },
+  {
+   "iid": "1e4c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7001b21e",
+   "name": "Ember Sickle"
+  },
+  {
+   "iid": "1f4c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000b7ea",
+   "name": "Soren's Handwraps"
+  },
+  {
+   "iid": "204c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000b7c9",
+   "name": "Eternal Wand of Burning Hands"
+  },
+  {
+   "iid": "214c91b104002a03",
+   "first_seen": 704.6,
+   "did": "0x7000da28",
+   "name": "Eternal Wand of Nimbus of Light"
+  }
+ ],
  "events": [
+  {
+   "t": 184.615,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Your double strike is increased by 8% while using a shield."
+   ]
+  },
+  {
+   "t": 184.615,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Reset VIP Effects"
+   ]
+  },
   {
    "t": 193.816,
    "zone": "grotto",
    "kind": "examine",
-   "strings": []
+   "strings": [
+    "Orthon Metal Scrap",
+    "Fragments of metal from a fallen orthon's armor and weaponry. These items can be earned by playing the Challenge entitled 'Kobold Island: Short Cuts.'"
+   ]
+  },
+  {
+   "t": 193.816,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Necromantic Charm",
+    "Charms created by necromancers to aid in reanimating the dead. These items can be earned by playing the Challenge entitled 'Kobold Island: The Disruptor.'"
+   ]
+  },
+  {
+   "t": 193.816,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Arcanaloth Scroll",
+    "Faded, ancient scrolls bearing secrets penned by Arcanaloths in a flowing script. These items can be earned by playing the Challenge entitled 'Extraplanar Mining: Labor Shortage.'"
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Jeweled Goblet",
+    "Valuable goblets made of gold and set with colorful gems and jewels. These items can only be earned by playing the Challenge entitled 'Dr. Rushmore's Mansion: Picture Portals' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Illuminated Manuscript",
+    "Beautiful and ornate manuscripts exalting the Silver Flame. These items can only be earned by playing the Challenge entitled 'Dr. Rushmore's Mansion: Moving Targets' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Orthon Metal Scrap",
+    "Fragments of metal from a fallen orthon's armor and weaponry. These items can only be earned by playing the Challenge entitled 'Kobold Island: Short Cuts' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Necromantic Charm",
+    "Charms created by necromancers to aid in reanimating the dead. These items can only be earned by playing the Challenge entitled 'Kobold Island: The Disruptor' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Arcanaloth Scroll",
+    "Faded, ancient scrolls bearing secrets penned by Arcanaloths in a flowing script. These items can only be earned by playing the Challenge entitled 'Extraplanar Mining: Labor Shortage' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Enchanted Armor Fragment",
+    "Chunks of metal from a fallen suit of animated armor. These items can only be earned by playing the Challenge entitled 'Extraplanar Mining: The Dragon's Hoard' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.117,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Mephit Wing",
+    "Small, leathery wings obtained from an impish mephit. These items can only be earned by playing the Challenge entitled 'Extraplanar Mining: Buying Time' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Crystallized Magma Shard",
+    "Splintered fragments of magma that have been flash-frozen by some sort of magical force. These items can only be earned by playing the Challenge entitled 'Lava Caves: Time is Money' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Epic Jade Scorpion",
+    "Polished scorpion idols carved from shining green jade. These items can only be earned by playing the Challenge entitled 'Lava Caves: Colossal Crystals' at levels 21 and higher."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Antique Coin",
+    "Centuries-old coins from before the pirates were driven out of Stormreach, circa 800 YK. These items can be earned by playing the Challenge entitled 'Dr. Rushmore's Mansion: Behind The Door.'"
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Crude Talisman",
+    "Bone talismans crafted by beings who worship the Devourer. These items can be earned by playing the Challenge entitled 'Kobold Island: Kobold Chaos.'"
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Mephit Wing",
+    "Small, leathery wings obtained from an impish mephit. These items can be earned by playing the Challenge entitled 'Extraplanar Mining: Buying Time.'"
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Jade Scorpion",
+    "Polished scorpion idols carved from shining green jade. These items can be earned by playing the Challenge entitled 'Lava Caves: Colossal Crystals.'"
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Fey Toadstool",
+    "Given to you by a grateful dryad, these toadstools hold some fey magic."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Enchanted Moss",
+    "Given to you by a grateful dryad, this moss holds some fey magic."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Golden Lion",
+    "These golden coins are used by Cormyrians in transactions involving valuable goods."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Silver Falcon",
+    "These silver coins are a common payment for services rendered in Cormyr."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Copper Thumb",
+    "These copper coins are the smallest denomination of currency in Cormyr."
+   ]
+  },
+  {
+   "t": 194.129,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": [
+    "Platinum Tricrowns",
+    "These platinum coins are rarely used by the folk of Cormyr, as most day-to-day transactions a civilian would make do not require such a sum of money."
+   ]
   },
   {
    "t": 201.203,
@@ -52,11 +658,11 @@
    "kind": "dialogue",
    "strings": [
     "Well, that depends on what you want.",
+    "Close Window.",
     "Here's a weapon for you, but then you do me a little favor. Tit for tat, right?",
     "Jeets Shimis[mn]"
    ],
-   "npc_iid": "914691b104002a03",
-   "npc_did": null
+   "npc_iid": "914691b104002a03"
   },
   {
    "t": 248.799,
@@ -114,8 +720,7 @@
     "Cellimas is at the Grotto. Tell her to keep her knickers on.",
     "Jeets Shimis[mn]"
    ],
-   "npc_iid": "914691b104002a03",
-   "npc_did": null
+   "npc_iid": "914691b104002a03"
   },
   {
    "t": 280.986,
@@ -125,6 +730,7 @@
     "<rgb=0x00FFFFFF></rgb>",
     "Starter weapon received.",
     "{ a[!v] | an[v] | [p]}",
+    "Rusty Longsword",
     "Jeets Shimis[mn]"
    ]
   },
@@ -138,8 +744,7 @@
     "Cellimas is at the Grotto. Tell her to keep her knickers on.",
     "Jeets Shimis[mn]"
    ],
-   "npc_iid": "914691b104002a03",
-   "npc_did": null
+   "npc_iid": "914691b104002a03"
   },
   {
    "t": 286.858,
@@ -150,8 +755,7 @@
     "Take a Heavy Mace.",
     "Take a Long Sword."
    ],
-   "npc_iid": "2501000000000000",
-   "npc_did": null
+   "npc_iid": "2501000000000000"
   },
   {
    "t": 299.175,
@@ -161,6 +765,7 @@
     "<rgb=0x00FFFFFF></rgb>",
     "Starter weapon received.",
     "{ a[!v] | an[v] | [p]}",
+    "Moldy Light Crossbow[E]",
     "Jeets Shimis[mn]"
    ]
   },
@@ -172,6 +777,7 @@
     "<rgb=0x00FFFFFF></rgb>",
     "Starter weapon received.",
     "{ a[!v] | an[v] | [p]}",
+    "Moldy Light Crossbow[E]",
     "Jeets Shimis[mn]"
    ]
   },
@@ -182,6 +788,7 @@
    "strings": [
     "100 Starter Bolts received.",
     "{ a[!v] | an[v] | [p]}",
+    "Bolts[ps]",
     "Jeets Shimis[mn]"
    ]
   },
@@ -193,6 +800,7 @@
     "<rgb=0x00FFFFFF></rgb>",
     "100 Starter Bolts received.",
     "{ a[!v] | an[v] | [p]}",
+    "Bolts[ps]",
     "Jeets Shimis[mn]"
    ]
   },
@@ -206,8 +814,7 @@
     "Cellimas is at the Grotto. Tell her to keep her knickers on.",
     "Jeets Shimis[mn]"
    ],
-   "npc_iid": "914691b104002a03",
-   "npc_did": null
+   "npc_iid": "914691b104002a03"
   },
   {
    "t": 322.941,
@@ -232,8 +839,7 @@
    "zone": "grotto",
    "kind": "dialogue",
    "strings": [],
-   "npc_iid": "0000000067b50070",
-   "npc_did": null
+   "npc_iid": "0000000067b50070"
   },
   {
    "t": 365.196,
@@ -242,16 +848,20 @@
    "strings": [
     "Can I ask you something else?",
     "All right, I'm ready. Let's go.",
-    "My employer desires anonymity, and I desire his gold. Rest assured though, we do the work of good. I would not have taken this task otherwise."
+    "My employer desires anonymity, and I desire his gold. Rest assured though, we do the work of good. I would not have taken this task otherwise.",
+    "Cellimas Villuhne[nf]"
    ],
    "npc_iid": "e44791b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000b571",
+   "npc": "Cellimas Villuhne"
   },
   {
    "t": 365.228,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "Who hired you?"
    ]
   },
@@ -260,6 +870,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Cellimas Villuhne[nf]",
     "My employer desires anonymity, and I desire his gold. Rest assured though, we do the work of good. I would not have taken this task otherwise."
    ]
   },
@@ -268,6 +880,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "Can I ask you something else?"
    ]
   },
@@ -276,6 +890,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Cellimas Villuhne[nf]",
     "What do you wish to know?"
    ]
   },
@@ -288,14 +904,15 @@
     "Is Jeets Shimis your friend? Aren't you worried about turning your back to a Rogue?",
     "Is Talbron your friend? Why is he at the camp, and not here helping you?"
    ],
-   "npc_iid": "000002000000ffff",
-   "npc_did": null
+   "npc_iid": "000002000000ffff"
   },
   {
    "t": 367.392,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "What's a Sahuagin?"
    ]
   },
@@ -304,6 +921,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Cellimas Villuhne[nf]",
     "They're ugly, scaly, slimy, and they like to sacrifice innocents to their dark Devourer god. For these reasons, I am eager to smite them."
    ]
   },
@@ -312,6 +931,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "Can I ask you something else?"
    ]
   },
@@ -324,14 +945,15 @@
     "Is Jeets Shimis your friend? Aren't you worried about turning your back to a Rogue?",
     "Is Talbron your friend? Why is he at the camp, and not here helping you?"
    ],
-   "npc_iid": "000002000000ffff",
-   "npc_did": null
+   "npc_iid": "000002000000ffff"
   },
   {
    "t": 368.764,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "All right, I'm ready. Let's go."
    ]
   },
@@ -405,6 +1027,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -422,19 +1045,11 @@
    ]
   },
   {
-   "t": 483.796,
-   "zone": "grotto",
-   "kind": "system_text",
-   "strings": [
-    "^ misses !",
-    "you"
-   ]
-  },
-  {
    "t": 484.603,
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -452,41 +1067,11 @@
    ]
   },
   {
-   "t": 484.96,
-   "zone": "grotto",
-   "kind": "system_text",
-   "strings": [
-    "^ misses !",
-    "you"
-   ]
-  },
-  {
-   "t": 486.296,
-   "zone": "grotto",
-   "kind": "panel",
-   "strings": [
-    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
-    "<rgb=0x004343CB>Solo</rgb>",
-    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
-    "+%:  <rgb=0x003CCF69> XP</rgb>",
-    "\\n",
-    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
-   ]
-  },
-  {
-   "t": 486.524,
-   "zone": "grotto",
-   "kind": "system_text",
-   "strings": [
-    "^ misses !",
-    "you"
-   ]
-  },
-  {
    "t": 487.121,
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Critical Hit!"
    ]
   },
@@ -495,6 +1080,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -512,32 +1098,11 @@
    ]
   },
   {
-   "t": 488.87,
-   "zone": "grotto",
-   "kind": "system_text",
-   "strings": [
-    "^ killed .",
-    "you"
-   ]
-  },
-  {
-   "t": 489.802,
-   "zone": "grotto",
-   "kind": "panel",
-   "strings": [
-    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
-    "<rgb=0x004343CB>Solo</rgb>",
-    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
-    "+%:  <rgb=0x003CCF69> XP</rgb>",
-    "\\n",
-    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
-   ]
-  },
-  {
    "t": 502.955,
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -559,6 +1124,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -580,16 +1146,8 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
-   ]
-  },
-  {
-   "t": 506.961,
-   "zone": "grotto",
-   "kind": "system_text",
-   "strings": [
-    "^ misses !",
-    "you"
    ]
   },
   {
@@ -610,23 +1168,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
-    "Hit!"
-   ]
-  },
-  {
-   "t": 508.486,
-   "zone": "grotto",
-   "kind": "system_text",
-   "strings": [
-    "^ misses !",
-    "you"
-   ]
-  },
-  {
-   "t": 509.039,
-   "zone": "grotto",
-   "kind": "panel",
-   "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -648,6 +1190,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -656,6 +1199,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Miss!"
    ]
   },
@@ -664,6 +1208,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Warrior[m]",
     "Hit!"
    ]
   },
@@ -762,10 +1307,21 @@
    "t": 529.041,
    "zone": "grotto",
    "kind": "banner",
-   "strings": []
+   "strings": [
+    "#1:{The [!n]}#1: #1:{is|are[p]} locked.",
+    "Door"
+   ]
   },
   {
    "t": 533.049,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Breath"
+   ]
+  },
+  {
+   "t": 533.341,
    "zone": "grotto",
    "kind": "panel",
    "strings": []
@@ -834,8 +1390,19 @@
   {
    "t": 545.564,
    "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Using..."
+   ]
+  },
+  {
+   "t": 545.564,
+   "zone": "grotto",
    "kind": "banner",
-   "strings": []
+   "strings": [
+    "You have unlocked #1:{the [!n]}#1:.",
+    "Door"
+   ]
   },
   {
    "t": 547.17,
@@ -922,6 +1489,14 @@
    "strings": []
   },
   {
+   "t": 551.486,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Resting..."
+   ]
+  },
+  {
    "t": 563.442,
    "zone": "grotto",
    "kind": "system_text",
@@ -936,6 +1511,8 @@
    "kind": "system_text",
    "strings": [
     "#1: effect has been removed from #3:.",
+    "Cellimas Villuhne[nf]",
+    "Protection From Death",
     "you"
    ]
   },
@@ -976,6 +1553,14 @@
    "strings": [
     "Scout ahead with the Rogue, Jeets",
     "The Grotto"
+   ]
+  },
+  {
+   "t": 563.445,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You are warded against death.  Should you fall incapacitated, this spell will heal you and return you to consciousness."
    ]
   },
   {
@@ -1034,6 +1619,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Jeets Shimis[nm]",
     "Hoy, that's a nasty trap. Lucky for you I'm here."
    ]
   },
@@ -1043,10 +1630,12 @@
    "kind": "dialogue",
    "strings": [
     "Why is that?",
-    "Hoy, that's a nasty trap. Lucky for you I'm here."
+    "Hoy, that's a nasty trap. Lucky for you I'm here.",
+    "Jeets Shimis[nm]"
    ],
    "npc_iid": "934891b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000b5a8",
+   "npc": "Jeets Shimis"
   },
   {
    "t": 571.464,
@@ -1059,6 +1648,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Jeets Shimis[nm]",
     "Why is that?"
    ]
   },
@@ -1068,16 +1659,20 @@
    "kind": "dialogue",
    "strings": [
     "All right, I'll wait while you disable the trap.",
-    "Only blokes with Rogue skills can deal with traps. Blokes like me! Doncha worry, if you really want to, you can find a trainer to teach you Rogue abilities. Once you've got enough experience to handle it, that is."
+    "Only blokes with Rogue skills can deal with traps. Blokes like me! Doncha worry, if you really want to, you can find a trainer to teach you Rogue abilities. Once you've got enough experience to handle it, that is.",
+    "Jeets Shimis[nm]"
    ],
    "npc_iid": "934891b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000b5a8",
+   "npc": "Jeets Shimis"
   },
   {
    "t": 572.184,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Jeets Shimis[nm]",
     "Only blokes with Rogue skills can deal with traps. Blokes like me! Doncha worry, if you really want to, you can find a trainer to teach you Rogue abilities. Once you've got enough experience to handle it, that is."
    ]
   },
@@ -1086,6 +1681,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Jeets Shimis[nm]",
     "All right, I'll wait while you disable the trap."
    ]
   },
@@ -1133,6 +1730,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Trap:Slash",
     "Save!"
    ]
   },
@@ -1179,7 +1777,9 @@
    "t": 583.242,
    "zone": "grotto",
    "kind": "panel",
-   "strings": []
+   "strings": [
+    "Using..."
+   ]
   },
   {
    "t": 584.801,
@@ -1272,13 +1872,16 @@
    "t": 604.856,
    "zone": "grotto",
    "kind": "panel",
-   "strings": []
+   "strings": [
+    "Using..."
+   ]
   },
   {
    "t": 609.558,
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin High Priestess[f]",
     "Hit!"
    ]
   },
@@ -1300,6 +1903,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin Elite Guard[m]",
     "Hit!"
    ]
   },
@@ -1308,6 +1912,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin High Priestess[f]",
     "Grazing Hit!"
    ]
   },
@@ -1316,6 +1921,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin High Priestess[f]",
     "Hit!"
    ]
   },
@@ -1324,6 +1930,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Inflict Light Wounds",
     "Save!"
    ]
   },
@@ -1332,6 +1939,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "Sahuagin High Priestess[f]",
+    "Inflict Light Wounds",
     "Negative",
     "you",
     "hit"
@@ -1342,6 +1951,16 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin High Priestess[f]",
+    "Hit!"
+   ]
+  },
+  {
+   "t": 613.556,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Sahuagin Elite Guard[m]",
     "Hit!"
    ]
   },
@@ -1363,6 +1982,7 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": [
+    "Sahuagin High Priestess[f]",
     "Hit!"
    ]
   },
@@ -1435,6 +2055,14 @@
    "strings": []
   },
   {
+   "t": 640.755,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Opening..."
+   ]
+  },
+  {
    "t": 642.837,
    "zone": "grotto",
    "kind": "panel",
@@ -1486,7 +2114,19 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
-    "{{item}}"
+    "{{item}}",
+    "Shuriken[p]",
+    "Masterwork",
+    "Shuriken[E]"
+   ]
+  },
+  {
+   "t": 644.74,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Ring of Waterbreathing",
+    "Chest[E]"
    ]
   },
   {
@@ -1514,6 +2154,14 @@
   {
    "t": 659.32,
    "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You are able to breathe water."
+   ]
+  },
+  {
+   "t": 659.32,
+   "zone": "grotto",
    "kind": "objectives",
    "strings": []
   },
@@ -1522,6 +2170,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "Jeets Shimis[nm]",
+    "Water Breathing",
     "You"
    ]
   },
@@ -1549,6 +2199,14 @@
     "---  modifier to : +",
     "Armor[v]",
     "Armor Class[v]"
+   ]
+  },
+  {
+   "t": 665.154,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You are surrounded with a field of force, giving a +4 armor bonus."
    ]
   },
   {
@@ -1628,7 +2286,9 @@
    "t": 685.387,
    "zone": "grotto",
    "kind": "panel",
-   "strings": []
+   "strings": [
+    "Searching..."
+   ]
   },
   {
    "t": 687.326,
@@ -1648,6 +2308,14 @@
    "zone": "grotto",
    "kind": "panel",
    "strings": []
+  },
+  {
+   "t": 688.838,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Using..."
+   ]
   },
   {
    "t": 690.357,
@@ -1693,6 +2361,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Cellimas Villuhne[nf]",
     "'We've made it, ! The door ahead should take us out to the village. But before we go, I want to give you something from my stash, in thanks for your assistance to me and my fellows this day.'"
    ]
   },
@@ -1702,16 +2372,20 @@
    "kind": "dialogue",
    "strings": [
     "Oh... thank you very much, Lady Villuhne.",
-    "'We've made it, ! The door ahead should take us out to the village. But before we go, I want to give you something from my stash, in thanks for your assistance to me and my fellows this day.'"
+    "'We've made it, ! The door ahead should take us out to the village. But before we go, I want to give you something from my stash, in thanks for your assistance to me and my fellows this day.'",
+    "Cellimas Villuhne[nf]"
    ],
    "npc_iid": "e44791b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000b571",
+   "npc": "Cellimas Villuhne"
   },
   {
    "t": 703.195,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "Oh... thank you very much, Lady Villuhne."
    ]
   },
@@ -1721,16 +2395,20 @@
    "kind": "dialogue",
    "strings": [
     "And to you, brave Cleric.",
-    "Haha! Call me Cellimas. May you always walk the righteous path, , and the Holy Flame look kindly upon your days and deeds."
+    "Haha! Call me Cellimas. May you always walk the righteous path, , and the Holy Flame look kindly upon your days and deeds.",
+    "Cellimas Villuhne[nf]"
    ],
    "npc_iid": "e44791b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000b571",
+   "npc": "Cellimas Villuhne"
   },
   {
    "t": 703.22,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "tells you, ''\\n",
+    "Cellimas Villuhne[nf]",
     "Haha! Call me Cellimas. May you always walk the righteous path, , and the Holy Flame look kindly upon your days and deeds."
    ]
   },
@@ -1739,6 +2417,8 @@
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
+    "You tell , ''\\n",
+    "Cellimas Villuhne[nf]",
     "And to you, brave Cleric."
    ]
   },
@@ -1900,12 +2580,27 @@
    "strings": []
   },
   {
+   "t": 710.638,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You are Invisible!"
+   ]
+  },
+  {
+   "t": 711.97,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
    "t": 713.121,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
     "#1: effect has been removed from #3:.",
     "Your @",
+    "Unarmed Strike",
     "you"
    ]
   },
@@ -1922,6 +2617,18 @@
    "strings": [
     "#1: effect has been removed from #3:.",
     "Your @",
+    "Lesser Sun Stance",
+    "you"
+   ]
+  },
+  {
+   "t": 713.127,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "Your @",
+    "Monk Defensive Training",
     "you"
    ]
   },
@@ -1932,11 +2639,29 @@
    "strings": []
   },
   {
+   "t": 718.366,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Your double strike is increased by 8% while using a shield."
+   ]
+  },
+  {
+   "t": 718.367,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You are Invisible!"
+   ]
+  },
+  {
    "t": 720.321,
    "zone": "grotto",
    "kind": "system_text",
    "strings": [
     "#1: effect has been removed from #3:.",
+    "Cellimas Villuhne[nf]",
+    "Protection From Death",
     "you"
    ]
   },
@@ -1955,6 +2680,18 @@
    "strings": [
     "#1: effect has been removed from #3:.",
     "Your @",
+    "Water Breathing",
+    "you"
+   ]
+  },
+  {
+   "t": 720.419,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "Your @",
+    "Mage Armor",
     "you"
    ]
   },
@@ -2007,7 +2744,17 @@
    "t": 720.927,
    "zone": "korthos",
    "kind": "area_info",
-   "strings": []
+   "strings": [
+    "Stepping out of the grotto, you find yourself in Korthos Village. The Sahuagin have threatened this place for generations - judging from how it looks now, the Sahuagin are winning. However, some hopeful souls still hold out for help to arrive."
+   ]
+  },
+  {
+   "t": 720.927,
+   "zone": "korthos",
+   "kind": "system_text",
+   "strings": [
+    "Stepping out of the grotto, you find yourself in Korthos Village. The Sahuagin have threatened this place for generations - judging from how it looks now, the Sahuagin are winning. However, some hopeful souls still hold out for help to arrive."
+   ]
   },
   {
    "t": 720.977,
@@ -2042,8 +2789,7 @@
    "zone": "korthos",
    "kind": "dialogue",
    "strings": [],
-   "npc_iid": "0000000068b50070",
-   "npc_did": null
+   "npc_iid": "0000000068b50070"
   },
   {
    "t": 726.024,
@@ -2082,10 +2828,12 @@
    "zone": "korthos",
    "kind": "dialogue",
    "strings": [
-    "(Tutorial: How to Bind your character.)"
+    "(Tutorial: How to Bind your character.)",
+    "Close Window."
    ],
    "npc_iid": "0b2ea1b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000cd9d",
+   "npc": ""
   },
   {
    "t": 727.358,
@@ -2097,17 +2845,20 @@
     "(If you fall in battle, you return to the last place you bound your spirit at.\\n\\nCharacters who can bind your spirit have the \\q<rgb=#D5D505>Spirit Binder</rgb>\\q title beneath their names.\\nEvery tavern has a Spirit Binder inside.\\n\\nFind the <rgb=#D5D505>Spirit Binder</rgb> inside the <rgb=#D5D505>Wavecrest Tavern</rgb> and ask him to bind you.)"
    ],
    "npc_iid": "0b2ea1b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000cd9d",
+   "npc": ""
   },
   {
    "t": 728.038,
    "zone": "korthos",
    "kind": "dialogue",
    "strings": [
+    "Close Window.",
     "(If you are inside the Wavecrest Tavern, the Spirit Binder now has a <rgb=#D5D505>glowing yellow check-mark</rgb> over his head.\\n\\nIf you are outside in Korthos Village, you must first enter the Wavecrest Tavern. It is marked by a <rgb=#22ff49>Green Mug</rgb> icon on your Map. (Press <rgb=#D5D505>M</rgb> to open.)\\n\\nOnce you find the Spirit Binder, <rgb=#D5D505>Left-Click</rgb> on him to start a dialogue, and ask him to bind your spirit.)"
    ],
    "npc_iid": "0b2ea1b104002a03",
-   "npc_did": null
+   "npc_did": "0x7000cd9d",
+   "npc": ""
   },
   {
    "t": 728.038,
