@@ -527,6 +527,12 @@ namespace DdoOfflineLauncher
                 if (File.Exists(cmd))
                     Process.Start(new ProcessStartInfo(cmd) { WorkingDirectory = appRoot, UseShellExecute = true });
             });
+            ctx.Items.Add("Open Server Log", null, (s, e) =>
+            {
+                string log = Path.Combine(appRoot, @"logs\play.log");
+                if (File.Exists(log)) Process.Start(new ProcessStartInfo(log) { UseShellExecute = true });
+                else MessageBox.Show("No server log yet: it is written when you play.", "DDO Offline Launcher");
+            });
             ctx.Items.Add("Open DDO Offline Folder", null, (s, e) => Process.Start("explorer.exe", appRoot));
             btnMenu.Click += (s, e) => ctx.Show(btnMenu, new Point(0, btnMenu.Height));
 
@@ -920,12 +926,14 @@ namespace DdoOfflineLauncher
             string slug = worlds[idx].Slug;
             try
             {
+                // No console window: the server writes to logs\play.log and reports errors in a message box.
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = pyExe,
-                    Arguments = "-m ddo_offline play --no-update --start-zone " + slug,
+                    Arguments = "-m ddo_offline play --no-update --hidden --start-zone " + slug,
                     WorkingDirectory = appRoot,
-                    UseShellExecute = true
+                    UseShellExecute = false,
+                    CreateNoWindow = true
                 });
                 Close();
             }

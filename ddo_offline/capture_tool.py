@@ -149,9 +149,9 @@ def record_offline(cfg: OfflineConfig, start_zone: str, notes: NoteTaker) -> Opt
     cap_dir = cfg.resolve_path(cfg.capture_dir)
     cap_dir.mkdir(parents=True, exist_ok=True)
     before = {p.name for p in cap_dir.glob("ddo_udp_*.jsonl")}
-    cmd = [sys.executable, "-m", "ddo_offline", "play", "--no-update", "--capture", "--start-zone", start_zone]
-    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-    print("\nStarting DDO Offline with packet capture in a new window ...")
+    cmd = [sys.executable, "-m", "ddo_offline", "play", "--no-update", "--capture", "--hidden", "--start-zone", start_zone]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # server output goes to logs/play.log (bundled with the session)
+    print("\nStarting DDO Offline with packet capture ...")
     proc = subprocess.Popen(cmd, cwd=str(APP_ROOT), creationflags=flags)
 
     counter = LineCounter()
@@ -510,6 +510,12 @@ def process_and_upload(
     write_records(records, session_dir)
     since = notes.t0 - 60 if notes else (source.stat().st_mtime - 6 * 3600)
     log_path = copy_client_log(install, since, session_dir, scrub.scrub_text)
+    play_log = APP_ROOT / "logs" / "play.log"
+    if not live and play_log.is_file() and play_log.stat().st_mtime >= since:
+        (session_dir / "server_log.txt").write_text(
+            scrub.scrub_text(play_log.read_text(encoding="utf-8", errors="replace")[-4_000_000:]), encoding="utf-8"
+        )
+        print("  Included the offline server's log")
     log_lines = client_log_highlights(log_path)
     if log_path:
         print(f"  Included the game's own log ({len(log_lines)} kinds of client errors/warnings)")

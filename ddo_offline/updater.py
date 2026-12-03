@@ -37,7 +37,7 @@ PROTECTED_REL_PATHS = {
     "data/install_meta.json",
     "data/launcher_build.json",  # local launcher build record (launcher_build.py)
 }
-PROTECTED_TOP_DIRS = {"captures", "runtime", "refs", ".git", ".venv", "venv", "dist", "build"}
+PROTECTED_TOP_DIRS = {"captures", "logs", "runtime", "refs", ".git", ".venv", "venv", "dist", "build"}
 
 # Top-level directories and files that ARE managed by updates.
 MANAGED_DIRS = ("ddo_offline", "installer", "tests")

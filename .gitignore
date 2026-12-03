@@ -27,3 +27,4 @@ runtime/
 Thumbs.db
 .vscode/
 .idea/
+logs/
