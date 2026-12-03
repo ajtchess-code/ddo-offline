@@ -378,13 +378,15 @@ def sample_zone_ground_z(
     pts = _HEIGHTMAPS_CACHE.get(zone_slug) or _HEIGHTMAPS_CACHE.get("shipwreck_shore" if zone_slug == "the_grotto" else "")
     if not pts:
         return fallback_z
+    # Only points within 6 m: farther ones (an NPC on a dock across the square) make the height drift,
+    # and a standing player whose height is off gets dropped by the client every physics reply.
     # The height points are positions of entities seen in the capture (NPCs, props, birds, upper decks),
     # not a real terrain mesh. Only trust nearby points at roughly the player's current height so
     # bridges/stairs/rooftops and flying objects never yank the player up or down.
     near: list[tuple[float, float]] = []
     for px, py, pz in pts:
         d2 = (px - x) ** 2 + (py - y) ** 2
-        if d2 < 144.0 and abs(pz - fallback_z) <= 2.5:
+        if d2 < 36.0 and abs(pz - fallback_z) <= 2.5:
             near.append((d2, pz))
     if not near:
         return fallback_z
@@ -634,6 +636,8 @@ class LiveZoneCombatState:
     vel_z: float = 0.0
     jump_apex_z: float = 0.0
     last_jump_tick: int = -1
+    jump_start_z: float = 0.0
+    jump_sig_prev: bool = False
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -725,6 +729,7 @@ class LiveZoneCombatState:
         self.airborne = True
         self.vel_z = JUMP_VZ_MPS
         self.jump_apex_z = self.pos_z
+        self.jump_start_z = self.pos_z
         self.last_jump_tick = client_tick
 
     def _step_vertical(self, tick_sec: float) -> bool:
@@ -737,7 +742,7 @@ class LiveZoneCombatState:
         self.jump_apex_z = max(self.jump_apex_z, self.pos_z)
         if self.vel_z < 0.0:
             ground = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
-            floor = self._floor_from_path()
+            floor = self._floor_from_path(max_z=self.jump_start_z + 0.3)
             if floor is not None:
                 ground = floor
             if self.pos_z <= ground:
@@ -747,12 +752,15 @@ class LiveZoneCombatState:
                 return True
         return False
 
-    def _floor_from_path(self) -> Optional[float]:
-        """Nearest real-server floor height within 3 m horizontally (from the recorded path)."""
+    def _floor_from_path(self, max_z: Optional[float] = None) -> Optional[float]:
+        """Nearest real-server floor height within 3 m horizontally (from the recorded path).
+
+        `max_z` keeps a landing from snapping up onto a higher floor (a balcony, the deck above)."""
         best = None
         best_d2 = 9.0
+        top = self.pos_z + 4.0 if max_z is None else max_z
         for _rm, sx, sy, sz in self.path_samples:
-            if sz > self.pos_z + 4.0 or sz < self.pos_z - 6.0:
+            if sz > top or sz < self.pos_z - 6.0:
                 continue
             d2 = (sx - self.pos_x) ** 2 + (sy - self.pos_y) ** 2
             if d2 < best_d2:
@@ -904,11 +912,15 @@ class LiveZoneCombatState:
         move_slots = d27[22:26]
         yaw_slots = d27[30:34]
         # Jump: a new action in the newest slot whose record carries the jump signature.
+        # The client repeats an action record in the next few frames, so only the frame where the
+        # signature first appears starts a jump; otherwise a landing could re-trigger it.
         jump_started = False
+        sig_now = len(d27) > 42 and JUMP_ACTION_SIG in d27[38:]
+        sig_new = sig_now and not self.jump_sig_prev
+        self.jump_sig_prev = sig_now
         if (
-            len(d27) > 42
+            sig_new
             and d27[29] != 0
-            and JUMP_ACTION_SIG in d27[38:]
             and not self.airborne
             and client_tick != self.last_jump_tick
         ):

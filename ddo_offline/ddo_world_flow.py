@@ -943,8 +943,16 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     yaw = data[p]
     contact = data[p + 1]
     p += 2
-    nvel = (1 if vel_flags & 0x02 else 0) + (1 if vel_flags & 0x04 else 0)
-    p += 4 * nvel
+    # Each velocity flag bit 0x02..0x40 adds one f32 (0x02 vx, 0x04 vy, 0x40 vertical speed while
+    # airborne; 0x08/0x10/0x20 are rarer extras). Measured from every reply in the zone recordings.
+    vz: Optional[float] = None
+    for bit in (0x02, 0x04, 0x08, 0x10, 0x20, 0x40):
+        if vel_flags & bit:
+            if bit == 0x40 and p + 4 <= len(data):
+                vz = struct.unpack_from("<f", data, p)[0]
+            p += 4
+    trailer = bytes(data[p:])
+    airborne = (trailer[9] == 0x03) if len(trailer) >= 20 else bool(vel_flags & 0x40)
     return {
         "vel_flags": vel_flags,
         "tick": tick,
@@ -956,7 +964,9 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
         "z": float(z),
         "yaw": yaw,
         "contact": contact,
-        "trailer": bytes(data[p:]),
+        "trailer": trailer,
+        "vz": vz,
+        "airborne": airborne,
     }
 
 
@@ -982,6 +992,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
     ground_trailer: Optional[bytes] = None
     move_trailer: Optional[bytes] = None
     path_samples: list[tuple[Optional[int], float, float, float]] = []
+    ground_counts: dict[bytes, int] = {}
     have_pose = False
     for entry in stream:
         for hh, dh in entry.get("pieces", []):
@@ -1008,7 +1019,10 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                 if h[5] == 0x75:
                     ph = parse_physics_75(d)
                     if ph is not None and all(abs(float(ph[k])) < 1e5 for k in ("x", "y", "z")):
-                        path_samples.append((ph["room"], ph["x"], ph["y"], ph["z"]))  # type: ignore[arg-type]
+                        # Only standing/running positions are floor heights; mid-jump ones are up to
+                        # ~1.25 m in the air and would lift the player off the ground.
+                        if not ph["airborne"]:
+                            path_samples.append((ph["room"], ph["x"], ph["y"], ph["z"]))  # type: ignore[arg-type]
                         if not have_pose:
                             have_pose = True
                             cell_id = int(ph["landblock"])  # type: ignore[arg-type]
@@ -1017,15 +1031,26 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                             pos_flags = int(ph["pos_flags"])  # type: ignore[arg-type]
                             room = ph["room"]  # type: ignore[assignment]
                             contact = int(ph["contact"])  # type: ignore[arg-type]
-                        if ph["vel_flags"] == 0 and ground_trailer is None:
-                            ground_trailer = ph["trailer"]  # type: ignore[assignment]
-                        elif ph["vel_flags"] and move_trailer is None:
-                            move_trailer = ph["trailer"]  # type: ignore[assignment]
+                        tr = ph["trailer"]
+                        if ph["airborne"] or len(tr) != 20:  # type: ignore[arg-type]
+                            pass
+                        elif ph["vel_flags"] == 0:
+                            ground_counts[tr] = ground_counts.get(tr, 0) + 1  # type: ignore[index]
+                        elif ph["vel_flags"] in (0x02, 0x04, 0x06) and move_trailer is None:
+                            move_trailer = tr  # type: ignore[assignment]
             elif len(h) >= 6 and h[:3] == b"\x03\x40\x02" and h[5] == 0x53 and len(d) >= 27:
                 # Fallback player spawn pose from `03 40 02 ... 53`
                 if not have_pose:
                     cell_id = struct.unpack_from("<I", d, 11)[0]
                     x, y, z = struct.unpack_from("<fff", d, 16)
+    if ground_counts:
+        # The standing reply the real server sent most often (one sent mid-stop can still carry
+        # the moving bit 0x10 in byte 6).
+        ground_trailer = max(ground_counts.items(), key=lambda kv: kv[1])[0]
+    if ground_trailer is not None and len(ground_trailer) >= 20:
+        g = bytearray(ground_trailer)
+        g[6] &= ~0x10 & 0xFF
+        ground_trailer = bytes(g)
     return {
         "next_0440": (max_0440 + 1) & 0xFFFF or 1,
         "next_0240": (max_0240 + 1) & 0xFFFF or 1,

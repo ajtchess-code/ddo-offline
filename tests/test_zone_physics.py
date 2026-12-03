@@ -63,7 +63,8 @@ class TestZonePhysics(unittest.TestCase):
                     pos_flags=ph["pos_flags"], room=ph["room"], contact=ph["contact"],
                     ground_trailer=info["ground_trailer"], move_trailer=info["move_trailer"],
                 )
-                if ph["trailer"] in (info["ground_trailer"], info["move_trailer"]):
+                # Only the plain standing/running replies this builder makes (no extra speed fields).
+                if ph["vel_flags"] & ~0x06 == 0 and ph["trailer"] in (info["ground_trailer"], info["move_trailer"]):
                     self.assertEqual(built, h + d, f"{zone_file}: reply differs from the real server")
                     checked += 1
             self.assertGreater(checked, 5, zone_file)
