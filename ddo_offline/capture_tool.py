@@ -277,7 +277,7 @@ def summarize(
         f"- **What was tested:** {description or '(not given)'}",
         f"- **Source:** `{source.name}` ({'live official game' if source.suffix != '.jsonl' else 'DDO Offline server'})",
         f"- **Recorded:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')} local, {duration/60:.1f} minutes",
-        f"- **Packets:** {stats.datagrams:,} ({stats.decoded:,} decoded; framing {stats.by_framing})",
+        f"- **Packets:** {stats.datagrams:,} ({stats.decoded:,} decoded, {stats.split_errors:,} not split into messages; framing {stats.by_framing})",
     ]
     if loss is not None:
         lines.append(

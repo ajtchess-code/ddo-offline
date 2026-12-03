@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
-from .ddo_world_flow import parse_entity_53, parse_physics_75, split_world_packet
+from .ddo_world_flow import _read_varint16_be, parse_entity_53, parse_physics_75, split_world_packet
 from .huffman import DDO_WORLD_C2S_GUID, DDO_WORLD_S2C_GUID, TurbineHuffmanDecoder
 from .pcap_analyzer import iter_pcap_udp
 from .turbine_protocol import TurbineHeader
@@ -45,6 +45,10 @@ def is_turbine_port(port: int) -> bool:
 
 _SESSION_INFO_STR = re.compile(rb"\x01([\x03-\x40])((?:[\x20-\x7e]\x00){3,64})")
 _IPV4_ASCII = re.compile(rb"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
+# Bearer/session tokens the live server hands the client (e.g. the `f0 00` subtype 0x16 store/SSO
+# token is a JWT: base64url `eyJ...`). Same-length X runs keep packet lengths intact.
+_JWT_ASCII = re.compile(rb"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,}){1,2}")
+_JWT_U16 = re.compile(rb"e\x00y\x00J\x00(?:[A-Za-z0-9_.\-]\x00){12,}")
 _IPV4_U16 = re.compile(rb"(?<![0-9.]\x00)(?:[0-9]\x00){1,3}(?:\.\x00(?:[0-9]\x00){1,3}){3}(?![0-9.]\x00)")
 
 
@@ -94,11 +98,14 @@ class Scrubber:
         # Any IPv4 address (the player's public IP is sent at login), ASCII or UTF-16.
         data = _IPV4_ASCII.sub(lambda m: b"X" * len(m.group()), data)
         data = _IPV4_U16.sub(lambda m: b"X\x00" * (len(m.group()) // 2), data)
+        data = _JWT_ASCII.sub(lambda m: b"X" * len(m.group()), data)
+        data = _JWT_U16.sub(lambda m: b"X\x00" * (len(m.group()) // 2), data)
         return data
 
     def scrub_text(self, text: str) -> str:
         for s in sorted(self.secrets, key=len, reverse=True):
             text = text.replace(s, "X" * len(s))
+        text = re.sub(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,}){1,2}", lambda m: "X" * len(m.group()), text)
         return re.sub(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", lambda m: "X" * len(m.group()), text)
 
 
@@ -313,6 +320,7 @@ class DecodeStats:
     by_framing: dict[str, int] = field(default_factory=dict)
     zones: dict[int, int] = field(default_factory=dict)  # server port -> packets
     markers: list[dict[str, Any]] = field(default_factory=list)
+    split_errors: int = 0  # decoded packets whose body could not be split into sub-objects
 
 
 def load_codebooks(ddo_install_dir: Optional[Path]) -> tuple[Optional[TurbineHuffmanDecoder], Optional[TurbineHuffmanDecoder]]:
@@ -447,14 +455,124 @@ def decode_capture(
         rec.update({"act": hdr.action.hex(), "seq": hdr.sequence_number, "ack": hdr.ack_nr, "hex": framed.hex()})
         try:
             pieces, _chk = split_world_packet(hdr.action, body)
-        except Exception:
+        except Exception as exc:
+            # Never drop a packet silently: keep it (in `hex`) and say why it wasn't split.
             pieces = []
+            stats.split_errors += 1
+            rec["split_error"] = str(exc)[:200]
         if pieces:
             rec["pieces"] = [[h.hex(), d.hex()] for h, d in pieces]
             rec.update(annotate(pieces, direction, tokens, namer))
         records.append(rec)
     records.sort(key=lambda r: r["t"])
+    reassemble_fragments(records, namer)
     return records, stats
+
+
+# --------------------------------------------------------------------------- fragments
+
+def fragment_info(h: bytes) -> Optional[tuple[tuple, int, int, bytes]]:
+    """For a fragmented sub-object header: (group key, fragment index, fragment count, op or b"").
+
+    Big messages are split over several sub-objects (often several packets). Layouts:
+      `04 10 <ch u16> <msg u16> <fidx> <fcnt> <iid 8>`  entity messages (creations of other players...)
+      `02 50 <ch u16> <msg u16> <fidx> <fcnt>`          UI messages
+      `01 50 <ch u16> <fidx> <fcnt>`                    UI messages (short form)
+      `02 10 <ch u16> <msg u16> <fidx> <fcnt> + 8B`     chat-server messages
+      `03 50 <ch> <seq u16> <fidx> <fcnt>`              big client movement frames
+    Fragment 0 carries the op after this prefix.
+    """
+    if len(h) < 6:
+        return None
+    form = h[:2]
+    if form in (b"\x04\x10", b"\x04\x14") and len(h) >= 17:
+        key, fidx, fcnt, op_at = (form, h[2:6], h[8:16]), h[6], h[7], 16
+    elif form in (b"\x02\x50", b"\x04\x50") and len(h) >= 9:
+        fidx, p = _read_varint16_be(h, 6)  # variable length: `80 ea 80 eb` = fragment 234 of 235
+        fcnt, op_at = _read_varint16_be(h, p)
+        key = (form, h[2:6])
+    elif form == b"\x02\x10" and len(h) >= 17:
+        key, fidx, fcnt, op_at = (form, h[2:6]), h[6], h[7], 16
+    elif form == b"\x01\x50" and len(h) >= 7:
+        key, fidx, fcnt, op_at = (form, h[2:4]), h[4], h[5], 6
+    elif form == b"\x03\x50" and len(h) >= 8:
+        key, fidx, fcnt, op_at = (form, h[2:5]), h[5], h[6], 7
+    else:
+        return None
+    op = b""
+    if fidx == 0 and op_at < len(h):
+        op = h[op_at : op_at + (2 if h[op_at] >= 0x80 else 1)]
+    return key, fidx, fcnt, op
+
+
+def reassemble_fragments(records: list[dict[str, Any]], namer: Optional[Any] = None) -> int:
+    """Join fragmented messages; the record holding the last fragment gets `messages` entries
+    (`{form, op, iid?, data}`), and a reassembled entity creation also a `spawn` note. Returns the count."""
+    pending: dict[tuple, dict[int, tuple[bytes, bytes]]] = {}
+    done = 0
+    for rec in records:
+        for h_hex, d_hex in rec.get("pieces") or []:
+            h = bytes.fromhex(h_hex)
+            info = fragment_info(h)
+            if info is None:
+                continue
+            key, fidx, fcnt, _op = info
+            gkey = (rec.get("dir"), rec.get("port"), key)
+            # Fragments can arrive in any order (fragment 0 is often sent after the rest).
+            frags = pending.setdefault(gkey, {})
+            frags[fidx] = (h, bytes.fromhex(d_hex))
+            if fcnt and len(frags) == fcnt and all(i in frags for i in range(fcnt)):
+                first = fragment_info(frags[0][0])
+                data = b"".join(frags[i][1] for i in range(fcnt))
+                msg: dict[str, Any] = {"form": key[0].hex(), "op": first[3].hex() if first else "", "fragments": fcnt,
+                                       "data": data.hex()}
+                if key[0] in (b"\x04\x10", b"\x04\x14"):
+                    msg["iid"] = key[2].hex()
+                    if first and first[3] == b"\x80\x83" and len(data) >= 13:
+                        did = struct.unpack_from("<I", data, 9)[0]
+                        spawn: dict[str, Any] = {"iid": key[2].hex(), "did": "0x%08x" % did, "fragments": fcnt}
+                        if namer is not None:
+                            name = namer(did)
+                            if name:
+                                spawn["name"] = name
+                        rec.setdefault("spawn", []).append(spawn)
+                rec.setdefault("messages", []).append(msg)
+                pending.pop(gkey, None)
+                done += 1
+    return done
+
+
+def resplit_records(records: list[dict[str, Any]], scrubber: Optional["Scrubber"] = None) -> dict[str, int]:
+    """Re-split already-decoded records with the current splitter (e.g. after a splitter fix), scrub
+    tokens, re-annotate and reassemble fragments. Works on a session folder without the game files."""
+    scrubber = scrubber or Scrubber()
+    out = {"packets": 0, "split": 0, "split_errors": 0, "reassembled": 0}
+    for rec in records:
+        if "hex" not in rec:
+            continue
+        out["packets"] += 1
+        framed = scrubber.scrub(bytes.fromhex(rec["hex"]))
+        rec["hex"] = framed.hex()
+        for key in ("pieces", "split_error", "entity_moves", "ui", "spawn", "physics", "move", "texts", "messages"):
+            rec.pop(key, None)
+        hdr = TurbineHeader.unpack_raw20(framed[:20])
+        if hdr is None:
+            continue
+        try:
+            pieces, _chk = split_world_packet(hdr.action, framed[20:])
+        except Exception as exc:
+            out["split_errors"] += 1
+            rec["split_error"] = str(exc)[:200]
+            continue
+        if pieces:
+            out["split"] += 1
+            rec["pieces"] = [[h.hex(), d.hex()] for h, d in pieces]
+            notes = annotate(pieces, rec.get("dir", ""))
+            if "texts" in notes:
+                notes["texts"] = [scrubber.scrub_text(t) for t in notes["texts"]]
+            rec.update(notes)
+    out["reassembled"] = reassemble_fragments(records)
+    return out
 
 
 def write_records(records: list[dict[str, Any]], out_dir: Path, max_part_bytes: int = 24 * 1024 * 1024) -> list[Path]:
