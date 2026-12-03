@@ -4,7 +4,7 @@ Implements checksum-verified Turbine v2 S->C world packets for:
   - Player self property deltas (`04 40 ... 5f`): HitPoints, MaxHitPoints, SpellPoints,
     MaxSpellPoints, Ability scores (STR/DEX/CON/INT/WIS/CHA), and CL_IsPlayerInCombat.
   - Entity/Monster property deltas (`04 00 ... 5f`): HitPoints_Shared (live 3D HP bar),
-    Death_LifeState (`1`=Alive, `3`=Dying, `2`=Dead), and NPC_Enemy aggro target.
+    Death_LifeState (live capture: player `4`=Alive, `2`=Dying, `3`=Dead; monsters get `3` then `2` on death), and NPC_Enemy aggro target.
   - Server Chat / Combat Log broadcasts (`02 40 ... 80 bd ... 00 91 00 a5 83`, matching `#03006`).
   - Live d20 melee/ranged attacks, spell/feat casts (`0x8AE1`), monster counter-attacks,
     mob death, XP/gold awards, and `!rest`/`!stats`/`!zones` commands.
@@ -43,7 +43,7 @@ PROP_MAX_HIT_POINTS = 0x1000080E     # 48 0e (Player max HP)
 PROP_HIT_POINTS_SHARED = 0x100050A9  # 80 a9 50 00 10 (Monster/Entity 3D HP bar)
 PROP_SPELL_POINTS = 0x10001953       # 59 53 (Player current SP)
 PROP_MAX_SPELL_POINTS = 0x10001954   # 59 54 (Player max SP)
-PROP_DEATH_LIFE_STATE = 0x10000E0C   # 4e 0c (Enum: 1=Alive, 2=Dead, 3=Incapacitated)
+PROP_DEATH_LIFE_STATE = 0x10000E0C   # 4e 0c (live: 4=Alive, 2=Dying, 3=Dead; also mirrored in physics trailer byte 10)
 PROP_NPC_ENEMY = 0x100007FF          # 47 ff (InstanceID: current aggro target)
 PROP_IN_COMBAT = 0x1000D42A          # 80 2a d4 00 10 (Bool)
 PROP_IN_COMBAT_MODE = 0x10000639     # CL_InCombatMode (Bool) - set by the beach wake-up script
@@ -103,6 +103,9 @@ JUMP_ACTION_SIG = struct.pack("<I", 0x1EB88F10)
 JUMP_VZ_MPS = 6.232
 JUMP_GRAVITY_MPS2 = 25.5
 TRAILER_AIRBORNE_INDEX = 9
+# Physics 0x75 trailer byte 10 mirrors the player's Death_LifeState (04 alive, 02 dying, 03 dead);
+# this matched 100% of 7,190 live replies.
+TRAILER_LIFE_STATE_INDEX = 10
 
 # Equip/unequip actions without a timestamp are treated as client resends only within this window.
 EQUIP_RESEND_WINDOW_SEC = 1.0

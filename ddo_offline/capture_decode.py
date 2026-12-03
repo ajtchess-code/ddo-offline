@@ -8,6 +8,10 @@ from the offline server. Output: one JSON record per datagram with the packet *d
 - `physics`: decoded server physics replies (position, dungeon room, velocity flags)
 - `move`: decoded client movement frames (tick, per-tick input slots incl. unknown action slots)
 - `texts`: readable UTF-16 / ASCII strings (chat, names)
+- `strings`: localized string tokens resolved against the player's `localized_strings` table
+  (quest names, dialogue lines, objectives, score cards), when the database is available
+- `ui`: UI message channel (`02 40` / `02 50`) message type, e.g. dialogue / objective / banner
+- `spawn`: entity creation (`04 00 <iid> .. 80 83`) with its DID
 - `marker`: notes typed during recording (or `!mark` in game)
 
 Nothing here needs the DDO install once decoded, so the records can be reviewed by anyone.
@@ -137,10 +141,135 @@ def decode_move_frame(d27: bytes) -> Optional[dict[str, Any]]:
     }
 
 
-def annotate(pieces: list[tuple[bytes, bytes]], direction: str) -> dict[str, Any]:
+# UI message types seen on the `02 40` (and fragmented `02 50`) channel. Body layout:
+# `00 <u16 type> <u16 packed id> <u32 length> ...`, with string tokens inline.
+# Identified from the Grotto + Korthos live capture by the strings each type carries.
+UI_MESSAGE_TYPES: dict[int, str] = {
+    0x04: "panel",            # adventure score card / area summary panel (XP breakdown, bonuses)
+    0x06: "dialogue",         # NPC conversation window: NPC text + reply options, ends with NPC iid
+    0x09: "banner",           # centre-screen banner: Quest Advanced / New Objective / Adventure Completed
+    0x1b: "system_text",      # combat log + system chat (attack rolls, damage, XP gained, NPC barks)
+    0x1e: "examine",          # item examine text
+    0x41: "objectives",       # quest journal objective list (incl. optional / Inferno objectives)
+    0x42: "area_info",        # area / quest description, zone name on entry
+}
+
+
+def load_string_tokens(db_path: Optional[Path], min_len: int = 2) -> dict[tuple[int, int], str]:
+    """(table_did, token_id) -> text from the player's `localized_strings` table (empty if unavailable)."""
+    tokens: dict[tuple[int, int], str] = {}
+    if not db_path or not Path(db_path).exists():
+        return tokens
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            for tbl, tok, txt in conn.execute("SELECT table_did, token_id, text FROM localized_strings"):
+                if txt and len(str(txt).strip()) >= min_len:
+                    tokens[(int(tbl), int(tok))] = str(txt).strip()
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    return tokens
+
+
+def resolve_string_tokens(data: bytes, tokens: dict[tuple[int, int], str], limit: int = 6) -> list[str]:
+    """Find string references in `data`. On the wire a string is `<u32 token_id><u32 table_did>`
+    (table DIDs are 0x25xxxxxx); token ids are only unique within their table, so both must match."""
+    out: list[str] = []
+    if not tokens:
+        return out
+    for i in range(0, max(0, len(data) - 7)):
+        if data[i + 7] != 0x25:
+            continue
+        tok, tbl = struct.unpack_from("<II", data, i)
+        txt = tokens.get((tbl, tok))
+        if txt is not None and txt not in out:
+            out.append(txt)
+            if len(out) >= limit:
+                break
+    return out
+
+
+class EntityNamer:
+    """Resolve an entity DID to its display name via the player's `client_gamelogic.dat`
+    (weenie `0x79xxxxxx` record -> first string reference) and the `localized_strings` tokens."""
+
+    def __init__(self, ddo_install_dir: Optional[Path], tokens: dict[tuple[int, int], str]) -> None:
+        self.tokens = tokens
+        self.cache: dict[int, str] = {}
+        self.arch = None
+        gl = Path(ddo_install_dir) / "client_gamelogic.dat" if ddo_install_dir else None
+        if gl is not None and gl.exists() and tokens:
+            try:
+                from .dat_reader import TurbineDatArchive
+
+                self.arch = TurbineDatArchive(gl)
+                self.arch.__enter__()
+            except Exception:
+                self.arch = None
+
+    def __call__(self, did: int) -> str:
+        if self.arch is None:
+            return ""
+        from .zone_importer import _resolve_did_name
+
+        try:
+            return _resolve_did_name(did, self.arch, self.tokens, self.cache)
+        except Exception:
+            self.cache[did] = ""
+            return ""
+
+    def close(self) -> None:
+        if self.arch is not None:
+            try:
+                self.arch.__exit__(None, None, None)
+            except Exception:
+                pass
+            self.arch = None
+
+
+def decode_ui_message(header: bytes, data: bytes) -> Optional[dict[str, Any]]:
+    """Classify a `02 40` / `02 50` UI message (first fragment only for `02 50`)."""
+    if header[:2] not in (b"\x02\x40", b"\x02\x50") or len(data) < 9 or data[0] != 0:
+        return None
+    mtype = struct.unpack_from("<H", data, 1)[0]
+    if mtype not in UI_MESSAGE_TYPES:
+        return None
+    out: dict[str, Any] = {"type": mtype, "kind": UI_MESSAGE_TYPES[mtype], "length": struct.unpack_from("<I", data, 5)[0]}
+    if mtype == 0x06 and len(data) >= 8:
+        out["npc_iid"] = data[-8:].hex()
+    return out
+
+
+def annotate(
+    pieces: list[tuple[bytes, bytes]],
+    direction: str,
+    tokens: Optional[dict[tuple[int, int], str]] = None,
+    namer: Optional[Any] = None,
+) -> dict[str, Any]:
     notes: dict[str, Any] = {}
     texts: list[str] = []
+    strings: list[str] = []
     for h, d in pieces:
+        if direction == "S->C":
+            ui = decode_ui_message(h, d)
+            if ui is not None:
+                notes.setdefault("ui", []).append(ui)
+            if h[:2] == b"\x04\x00" and len(h) >= 16 and h[14:16] == b"\x80\x83" and len(d) >= 13:
+                did = struct.unpack_from("<I", d, 9)[0]
+                spawn: dict[str, Any] = {"iid": h[6:14].hex(), "did": "0x%08x" % did}
+                if namer is not None:
+                    name = namer(did)
+                    if name:
+                        spawn["name"] = name
+                notes.setdefault("spawn", []).append(spawn)
+        if tokens:
+            for txt in resolve_string_tokens(d, tokens):
+                if txt not in strings:
+                    strings.append(txt)
         if direction == "S->C" and h[:3] == b"\x03\x40\x05" and len(h) >= 6 and h[5] == 0x75:
             ph = parse_physics_75(d)
             if ph is not None:
@@ -154,6 +283,8 @@ def annotate(pieces: list[tuple[bytes, bytes]], direction: str) -> dict[str, Any
         texts.extend(readable_strings(d, limit=4))
     if texts:
         notes["texts"] = texts[:8]
+    if strings:
+        notes["strings"] = strings[:12]
     return notes
 
 
@@ -249,6 +380,8 @@ def decode_capture(
     s2c: Optional[TurbineHuffmanDecoder],
     scrubber: Optional[Scrubber] = None,
     extra_markers: Iterable[tuple[float, str]] = (),
+    tokens: Optional[dict[tuple[int, int], str]] = None,
+    namer: Optional[Any] = None,
 ) -> tuple[list[dict[str, Any]], DecodeStats]:
     """Decode every datagram in `path` into a readable record (see module docstring)."""
     scrubber = scrubber or Scrubber()
@@ -311,7 +444,7 @@ def decode_capture(
             pieces = []
         if pieces:
             rec["pieces"] = [[h.hex(), d.hex()] for h, d in pieces]
-            rec.update(annotate(pieces, direction))
+            rec.update(annotate(pieces, direction, tokens, namer))
         records.append(rec)
     records.sort(key=lambda r: r["t"])
     return records, stats

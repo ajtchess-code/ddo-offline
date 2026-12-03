@@ -185,3 +185,49 @@ class TestLiveSessionScrub(unittest.TestCase):
         self.assertEqual(sc.scrub(b"ver 10.0.19045.1 ok"), b"ver 10.0.19045.1 ok")  # 5-part versions untouched
         self.assertEqual(sc.scrub(b"ip=8.8.4.4;"), b"ip=XXXXXXX;")
         self.assertEqual(sc.scrub_text("from 192.168.1.20 now"), "from XXXXXXXXXXXX now")
+
+
+class UiMessageDecodeTests(unittest.TestCase):
+    def test_dialogue_window_classified_with_npc_and_strings(self) -> None:
+        from ddo_offline.capture_decode import annotate
+
+        npc = bytes.fromhex("934891b104002a03")
+        token = 0x0A1B2C3D
+        body = b"\x00\x06\x00\x73\x85" + struct.pack("<I", 40) + b"\x00" * 4 + struct.pack("<II", token, 0x25007E16) + npc
+        tokens = {(0x25007E16, token): "Hoy, that's a nasty trap.", (0x25000010, token): "wrong table"}
+        notes = annotate([(bytes.fromhex("02400100e70480bd"), body)], "S->C", tokens)
+        self.assertEqual(notes["ui"][0]["kind"], "dialogue")
+        self.assertEqual(notes["ui"][0]["npc_iid"], npc.hex())
+        self.assertEqual(notes["strings"], ["Hoy, that's a nasty trap."])
+
+    def test_banner_and_unknown_types(self) -> None:
+        from ddo_offline.capture_decode import decode_ui_message
+
+        hdr = bytes.fromhex("02400100fa0480bd")
+        banner = b"\x00\x09\x00\xa1\x83" + struct.pack("<I", 0x41) + b"\x00" * 8
+        self.assertEqual(decode_ui_message(hdr, banner)["kind"], "banner")
+        self.assertIsNone(decode_ui_message(hdr, b"\x00\x99\x00\xa1\x83" + b"\x00" * 8))
+        self.assertIsNone(decode_ui_message(bytes.fromhex("04400100"), banner))
+
+    def test_entity_spawn_did(self) -> None:
+        from ddo_offline.capture_decode import annotate
+
+        hdr = b"\x04\x00\x01\x00\x00\x00" + bytes.fromhex("0d000001384e1a04") + b"\x80\x83\x00\x00"
+        data = b"\x00" * 9 + struct.pack("<I", 0x7000078A) + b"\x00" * 8
+        notes = annotate([(hdr, data)], "S->C")
+        self.assertEqual(notes["spawn"], [{"iid": "0d000001384e1a04", "did": "0x7000078a"}])
+
+    def test_tokens_need_matching_table(self) -> None:
+        from ddo_offline.capture_decode import resolve_string_tokens
+
+        tokens = {(0x25000010, 0x0FF5E454): "Quest Completed"}
+        self.assertEqual(resolve_string_tokens(struct.pack("<II", 0x0FF5E454, 0x25000010), tokens), ["Quest Completed"])
+        self.assertEqual(resolve_string_tokens(struct.pack("<II", 0x0FF5E454, 0x25000011), tokens), [])
+
+    def test_spawn_name_from_namer(self) -> None:
+        from ddo_offline.capture_decode import annotate
+
+        hdr = b"\x04\x00\x01\x00\x00\x00" + bytes.fromhex("934891b104002a03") + b"\x80\x83\x00\x00"
+        data = b"\x00" * 9 + struct.pack("<I", 0x7000B5A8) + b"\x00" * 8
+        notes = annotate([(hdr, data)], "S->C", namer=lambda did: "Jeets Shimis" if did == 0x7000B5A8 else "")
+        self.assertEqual(notes["spawn"][0]["name"], "Jeets Shimis")

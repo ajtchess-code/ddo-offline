@@ -1,0 +1,80 @@
+# The Grotto: what the live capture says the server must send
+
+Decoded from the scrubbed live session (Shipwreck Shore → The Grotto → Korthos Village).
+The full event list is in `data/reference/grotto_live_script.json`. It covers every dialogue window,
+objective update, banner and non-combat system line, with its time and resolved text.
+
+## How strings travel on the wire
+
+A game string is never sent as text. It is sent as a reference: **`<u32 token_id><u32 table_did>`**,
+where table DIDs are `0x25xxxxxx`. Token IDs repeat across the 2,073 string tables, so **both values
+must match**. Looking up by token alone produced plausible but wrong text from other quests (for example,
+"Fire Giant Chieftain" objectives inside the Grotto). The pairing held for 14,113 of the references found.
+`capture_decode.resolve_string_tokens()` now does the pair lookup, and the capture tool adds a
+`strings` list to every record.
+
+## UI message channel (`02 40`, multi-fragment `02 50`)
+
+Body: `00 <u16 type> <u16 packed id> <u32 length> ...`. Types identified by the strings they carry:
+
+| type | kind | carries |
+|---|---|---|
+| `0x06` | dialogue | NPC line + reply options; last 8 bytes = NPC iid |
+| `0x09` | banner | "Quest Advanced", "New Objective", "Quest Completed", "Adventure Completed" + objective text |
+| `0x41` | objectives | quest journal objective list (current objectives + quest name) |
+| `0x42` | area_info | zone name / quest description on entry |
+| `0x04` | panel | adventure score card: base XP, difficulty, bonuses (Flawless, Onslaught, First time) |
+| `0x1b` | system_text | combat log rolls and damage, XP gained, NPC lines echoed to chat |
+| `0x1e` | examine | item examine text |
+
+## Grotto objective chain (in order)
+
+1. Spoken with the Cleric, Cellimas → **Follow the Cleric, Cellimas, into the cave**
+2. **Drop through the crevice**
+3. Gate opened → **Follow the adventurers deeper into the cave**
+4. **Use the lever to open the door**
+5. Sahuagin ambush defeated → **Explore the chamber for a way out**
+6. Locked door found → **Find the key to the chamber exit**
+7. Key found ("You grab the silver key. Time to swim for the surface.") → **Unlock the chamber exit**
+8. Chamber exit unlocked → **Proceed to the Rest Shrine**
+9. Rest Shrine found → **(Optional) Use the Rest Shrine**
+10. Rested → **Scout ahead with the Rogue, Jeets**
+11. Trap found → **Speak with the Rogue, Jeets, about the trap**
+12. Jeets spoken to → **Bypass the trap**
+13. Trap disabled → **Open the gate door**
+14. Door opened → **Proceed to the rear cave**
+15. Antechamber reached → **Slay the High Priestess and her guards**
+16. High Priestess slain → **Search the treasure chest** + **Look for the exit to Korthos Village**
+17. Passage found ("You feel a stiff draft…") → **Find the Secret Door (Use Looking Glass Icon)**
+18. Hidden passage found → **Speak with the Cleric, Cellimas**
+19. Cellimas spoken to / Exit found → Quest Completed, Adventure Completed, XP + Action Points
+
+## Conversations
+
+| t (s) | NPC iid / DID | lines |
+|---|---|---|
+| 241–300 | Jeets Shimis (beach) | weapon offer, 7-weapon menu, "Cellimas is at the Grotto…" (already scripted on the server) |
+| 365–369 | Cellimas `e44791b104002a03` / `0x7000b571` | "Who hired you?", "What's a Sahuagin?", "What exactly are you doing in these caves?"… → "All right, I'm ready. Let's go." |
+| 571–573 | Jeets `934891b104002a03` / `0x7000b5a8` | "Hoy, that's a nasty trap…" → "Why is that?" → "Only blokes with Rogue skills…" → "All right, I'll wait while you disable the trap." |
+| 702–704 | Cellimas | "We've made it, <name>! …" → "Oh... thank you very much, Lady Villuhne." → "Haha! Call me Cellimas…" → "And to you, brave Cleric." |
+
+## Physics reply trailer (remaining bytes)
+
+Trailer: `10 01 00 00 00 [b5] [b6] 00 00 [b9] [b10] [b11] 04 00 00 00 <f32>`
+
+- **b10 = the player's `Death_LifeState`**: `04` alive, `02` dying, `03` dead. This matched 100% of 7,190
+  live replies. (The old code comment said 1 = alive; live data says 4.) Monsters get `3` then `2` in the same packet on death.
+- b9 = `01` on the ground, `03` airborne (already used for jumping).
+- b6 = `10` while moving.
+- b11: `0x0c` throughout the Grotto, `0x04` after the quest buff is removed at completion, `0x14` from
+  Korthos onward. It looks like an effect bitfield. The server's current constant is fine per zone.
+- b5: usually `0x08`. It drops to `0x00` after a few seconds standing still in some rooms (for example,
+  resting at the shrine) and briefly shows `0x20`/`0x28` in two later zones. Cause not yet identified.
+
+## Still needs work on the server side
+
+- Send the objective/banner/journal messages above on each trigger. Today only the Jeets beach
+  dialogue is scripted.
+- Script the three Grotto conversations (Cellimas ×2, Jeets at the trap) and the score card panel at completion.
+- Entity names: the capture tool now resolves spawn DIDs to names from `client_gamelogic.dat` on
+  the recording PC. The file is 543 MB, so it can't be decoded off-machine; record a new session to get names in the upload.
