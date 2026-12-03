@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .action_script import ActionPlayer, COMBAT_STYLE_UNARMED
 from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
@@ -68,6 +69,13 @@ PROP_CACHED_WEAPON1 = 0x10000F8B            # 4f 8b (InstanceID, private 02 40 5
 PROP_CACHED_WEAPON2 = 0x10000F8C            # 4f 8c (InstanceID, private 02 40 5e)
 PROP_CACHED_AMMO = 0x10000F8D               # 4f 8d (InstanceID, private 02 40 5e)
 PROP_CURRENT_ACTION = 0x10001A74            # 5a 74 (DID: 0 = idle / clear action lock)
+PROP_TOGGLE_STATE = 0x100008B3              # 48 b3 (Bool: a breakable/door/lever has been toggled)
+PROP_ETHEREALITY_TYPE = 0x0000020E          # 02 0e (BitField: 0x100000 = walk through, e.g. broken barrels)
+PROP_TOGGLE_IN_TRANSITION = 0x10001162      # 51 62 (Bool: plays the toggle animation)
+ETHEREAL_BROKEN = 0x00100000
+# Containers a weapon smashes (DDO: barrels, crates, vases). A swing breaks them; they are not monsters.
+_BREAKABLE_DIDS = {0x7000081C, 0x7000081B, 0x7000B7FF, 0x7000B80D}
+_BREAKABLE_WORDS = ("barrel", "crate", "vase", "urn", "cask", "keg", "jar", "box")
 
 # Container_Slot BitField32 values (1 << (enum_val - 1))
 SLOT_EQUIP_ARMOR = 0x40000008
@@ -99,6 +107,10 @@ ACTION_EQUIP_DIDS: frozenset[int] = frozenset({
 # only 5%). The real server then reports vertical speed (vel flag 0x40)
 # of +6.232 m/s at take-off and about -6.27 m/s on the way down 0.49 s later (~25.5 m/s^2 gravity), and
 # sets trailer byte 9 to 0x03 while airborne (0x01 on the ground).
+# Speeds the live server reported for each input (03 40 05 .. 75 velocity, 2026-12-02 capture):
+# forward 6.93 m/s, backpedal 4.95 (x0.714), strafe 6.93 (x1.0), forward+strafe 4.9/4.9 (normalized).
+BACKPEDAL_SPEED_RATIO = 4.95 / 6.93
+STRAFE_SPEED_RATIO = 1.0
 JUMP_ACTION_SIG = struct.pack("<I", 0x1EB88F10)
 JUMP_VZ_MPS = 6.232
 JUMP_GRAVITY_MPS2 = 25.5
@@ -591,6 +603,7 @@ class LiveZoneCombatState:
     equipped_weapon_iid: bytes = b""
     equipped_ammo_iid: bytes = b""
     registered_items: dict[bytes, tuple[int, str]] = field(default_factory=dict)
+    store_items_delivered: int = 0
     # (action_did, item_iid, action_ts) -> wall time first seen; used to drop the client's resends.
     processed_equip_keys: dict[tuple[int, bytes, bytes], float] = field(default_factory=dict)
     next_backpack_slot: int = 5
@@ -603,6 +616,9 @@ class LiveZoneCombatState:
     spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
     weapon_did: int = 0
     deaths: int = 0
+    actions: ActionPlayer = field(default_factory=ActionPlayer)
+    broken: set = field(default_factory=set)
+    last_client_action: dict = field(default_factory=dict)  # action DID -> wall time (drops the client's resends)
     # Zone physics-reply template + the real server's recorded (room, x, y, z) path for this zone
     pos_flags: int = 0
     room: Optional[int] = None
@@ -936,8 +952,8 @@ class LiveZoneCombatState:
         for mb, yb in sim_ticks:
             f_in, s_in = decode_c2s_move_byte(mb)
             if f_in < 0.0:
-                f_in *= 0.65  # DDO backpedal speed
-            s_in *= 0.95      # DDO strafe speed
+                f_in *= BACKPEDAL_SPEED_RATIO
+            s_in *= STRAFE_SPEED_RATIO
             mag_in = math.hypot(f_in, s_in)
             if mag_in > 1.0:
                 f_in /= mag_in
@@ -1446,6 +1462,72 @@ class LiveZoneCombatState:
             mob.engaged = True
             mob.next_swing_ts = now + MONSTER_FIRST_SWING_SEC
 
+    # ------------------------------------------------------------------ action scripts
+
+    def combat_style(self) -> int:
+        style = _WEAPON_STYLE_BY_DID.get(self.weapon_did)
+        return style[1] if style else COMBAT_STYLE_UNARMED
+
+    def _action_where(self) -> dict:
+        return {
+            "landblock": self.cell_id,
+            "pos_flags": self.pos_flags,
+            "room": self.room,
+            "xyz": (self.pos_x, self.pos_y, self.pos_z),
+            "yaw": self.yaw_byte,
+        }
+
+    def _action_subs(self, parts: list[tuple[str, bytes]]) -> list[bytes]:
+        """`04 40` sub-objects for ActionPlayer output (all share the player property channel)."""
+        subs = []
+        for kind, body in parts:
+            op = {"4e": b"\x4E", "5f": b"\x5F", "4d": b"\x4D"}[kind]
+            prefix = b"\x04\x40\x01\x00" + struct.pack("<H", self.next_sub_seq()) + op
+            subs.append(_encode_compact_len_5f(prefix, len(body)) + body)
+        return subs
+
+    def attack_animation_subs(self, player_iid: bytes, target_iid: Optional[bytes], now: float) -> list[bytes]:
+        """The weapon's next combo swing (the client animates whatever action the server runs)."""
+        act = self.actions.next_attack(self.combat_style(), now)
+        if act is None:
+            return []
+        return self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
+
+    def handle_client_action(self, session: TurbineSession, player_iid: bytes, requested: int, target_iid: Optional[bytes]) -> list[bytes]:
+        """Run a non-attack action the client asked for (search, rest, stances, spells, wands, ...)."""
+        now = time.time()
+        if now - self.last_client_action.get(requested, 0.0) < 1.0:
+            return []
+        self.last_client_action[requested] = now
+        act = self.actions.library.resolve(requested, self.combat_style(), 0)
+        if act is None or self.life_state != LIFE_ALIVE:
+            return []
+        subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
+        subs += self._action_subs(self.actions.followup(player_iid, self._action_where(), target_iid, turbine_server_time()))
+        return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def is_breakable(self, target_iid: bytes) -> bool:
+        did, raw_name = self.spawn_names.get(target_iid[:8], (0, ""))
+        if did in _BREAKABLE_DIDS:
+            return True
+        low = (raw_name or "").split("[")[0].strip().lower()
+        return any(w in low.split() for w in _BREAKABLE_WORDS)
+
+    def break_object(self, target_iid: bytes) -> list[bytes]:
+        """Smash a barrel/crate the way the live server did: toggled, walk-through, break animation."""
+        key = target_iid[:8]
+        if key in self.broken:
+            return []
+        self.broken.add(key)
+        # live: a zone object's own update channel starts at #1 (it has no #0 update)
+        self.entity_seqs.setdefault(key, 1)
+        return [
+            build_entity_prop_sub_object(self.next_entity_seq(key), key, PROP_TOGGLE_STATE, b"\x01"),
+            build_entity_prop_sub_object(self.next_entity_seq(key), key, PROP_ETHEREALITY_TYPE, struct.pack("<I", ETHEREAL_BROKEN)),
+            build_entity_prop_sub_object(self.next_entity_seq(key), key, PROP_TOGGLE_IN_TRANSITION, b"\x01"),
+            build_entity_prop_sub_object(self.next_entity_seq(key), key, PROP_TOGGLE_IN_TRANSITION, b"\x00"),
+        ]
+
     def handle_attack(
         self,
         session: TurbineSession,
@@ -1468,16 +1550,19 @@ class LiveZoneCombatState:
 
         if self.life_state != LIFE_ALIVE:
             return []
+        swing = self.attack_animation_subs(player_iid, target_iid, now)
+        if self.is_breakable(target_iid):
+            return [pack_combat_sub_objects(session, swing + self.break_object(target_iid))]
         mob = self._get_or_create_monster(target_iid)
         if mob is None or not mob.alive:
-            return []
+            return [pack_combat_sub_objects(session, swing)] if swing else []
 
         r = rng or random
         crit_min, crit_mult, ranged, two_handed = self._weapon_profile()
         atk = self._attack_bonus_for(ranged)
         d20 = r.randint(1, 20)
         total_atk = d20 + atk
-        subs: list[bytes] = [
+        subs: list[bytes] = swing + [
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"),
             build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]),
         ]
@@ -1519,6 +1604,8 @@ class LiveZoneCombatState:
                 f"(Roll {d20}+{atk}={total_atk}, HP {mob.hp}/{mob.max_hp})",
             )
         )
+        # the recorded hit effect of the swing
+        subs.extend(self._action_subs(self.actions.followup(player_iid, self._action_where(), mob.iid, turbine_server_time())))
         if mob.hp <= 0:
             subs.extend(self._finish_monster_kill(mob))
         return [pack_combat_sub_objects(session, subs)]

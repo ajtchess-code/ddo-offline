@@ -136,3 +136,29 @@ python tools/strip_social_feed.py
   character names inside fragmented objects and world lists. Cutting individual fragments would corrupt those objects. A fresh
   capture per zone would fix this properly.
 - The key in the Grotto had no creation packet in the capture, so walking up to it also counts as picking it up.
+
+## Actions, breakables, movement speeds and store items (2026-12-03)
+
+**Action scripts.** The client asks for an action with `5a 75 <did>` in its `0x27` movement frame; the
+attack button always asks for the generic `0x700056B7`. The live server answers on the player's `04 40`
+channel with, in one packet: `4e` ending the previous action's main script (`00 <script> <instance> <f64
+time>`), `5f` `m_didCurrentAction` (`5a74`) = 0, then `5a74` and `m_didLastAction` (`69a5`) = the action it
+chose, then one or two `4d` bundles (`00 <3-byte script> <80|hi lo instance> 1b 83 00 <player> <count>
+<properties>`: action, speed, position + rotation quaternion after `64 8c`, target after `64 8d`, server
+time). For an attack it picks the weapon's combo action: staff `0x70007BBA..BF`, handwraps/unarmed
+`0x7003B0E8..ED`, thrown `0x700056DF`. A hit is followed ~0.3 s later by a further bundle (the hit effect).
+The client plays whatever action the server runs, so without these the character never swung.
+`tools/build_action_templates.py` extracts one template group per action (40 actions) into
+`data/action_templates.json.gz`; `ddo_offline/action_script.py` fills them in.
+
+**Breakables.** Smashing a barrel/crate/vase sends, on the object's own `04 00` channel (which starts at
+#1 for zone objects): `Toggle_State` (`48b3`) = 1, `Physics_EtherealityType` (`020e`) = `0x00100000`
+(walk-through), `Toggle_InTransition` (`5162`) = 1 then 0. No HP, no death state.
+
+**Movement speeds** reported by the live server: forward 6.93 m/s, backpedal 4.95 (x0.714), strafe 6.93
+(x1.0), forward+strafe 4.9/4.9. Some stretches run at 7.63 (x1.1, a speed bonus the server knew about) or
+4.95 forward (slowed); the offline server does not model those yet.
+
+**Inventory item creation.** `04 00 02 00 #0 <iid> 80 83 <body>` (body: `00 04 80 81 0d 00000000 <DID>
+...`, owner after `5e ed`, source container after `53 37`), then `Container_Slot` (`07c7`) =
+`0x80000000 | slot` and `0x10004A25` = 1 (new-item glow). Used to deliver store purchases.

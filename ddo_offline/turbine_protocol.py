@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .huffman import TurbineHuffmanDecoder
+from .action_script import client_action_requests
 
 TURBINE_HEADER_MAGIC = 0xBADD70DD
 TURBINE_HEADER_LEN_SHIFTED = 0x00140000  # 20 << 16
@@ -1270,6 +1271,16 @@ class TurbineHandshakeHandler:
                                 iname = str(item.get("name", "Store Item"))
                                 eff = str(item.get("effect", "item"))
                                 val = int(item.get("value", 0) or 0)
+                                item_did = int(item.get("item_did", 0) or 0)
+                                if item_did and session.zone_transfer is not None:
+                                    from .store_delivery import build_store_delivery
+                                    from .world_combat import pack_combat_sub_objects
+
+                                    subs = build_store_delivery(
+                                        cs, item_did, session.zone_transfer.char_iid, turbine_server_time()
+                                    )
+                                    if subs:
+                                        replies.append(pack_combat_sub_objects(session, subs))
                                 if eff == "supreme_tome":
                                     for ab in cs.abilities:
                                         cs.abilities[ab] += max(1, val)
@@ -1347,7 +1358,9 @@ class TurbineHandshakeHandler:
                                     replies.append(
                                         build_server_chat_packet(
                                             session,
-                                            f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
+                                            f"[DDO Store] Delivered {iname} to {cs.player_name}'s backpack (0 DP — Offline Store)!"
+                                            if item_did
+                                            else f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
                                             seq_u16=cs.next_chat_seq(),
                                             msg_counter=cs.next_msg_seq(),
                                         )
@@ -1635,6 +1648,26 @@ class TurbineHandshakeHandler:
                                                 f"Sending {len(atk_pkts)} combat delta packet(s)!"
                                             )
                                         replies.extend(atk_pkts)
+
+                            # 2c-action) Other actions the client asks for (search, rest, stances, spells, wands, ...):
+                            # run the action script the live server ran so the client plays its animation/effects.
+                            if (
+                                not portal_triggered
+                                and combat_st is not None
+                                and session.zone_transfer is not None
+                                and b"\x5a\x75" in sub_body
+                            ):
+                                for req_did in client_action_requests(sub_body):
+                                    act_pkts = combat_st.handle_client_action(
+                                        session,
+                                        player_iid=session.zone_transfer.char_iid,
+                                        requested=req_did,
+                                        target_iid=session.active_target_iid,
+                                    )
+                                    if act_pkts:
+                                        if not self.quiet:
+                                            print(f"  [ZONE:ACTION] Action 0x{req_did:08X} -> {len(act_pkts)} packet(s)")
+                                        replies.extend(act_pkts)
 
                             # 2c-quest) Client requests a recorded quest reacts to (taking chest loot, ...)
                             if session.quest_runner is not None:

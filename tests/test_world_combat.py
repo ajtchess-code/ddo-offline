@@ -563,7 +563,8 @@ class TestCombatChannelSequences(unittest.TestCase):
         self.assertGreaterEqual(st.entity_seqs[mob_iid], 1)
         # Chat messages advance the `02 40` chat channel, not the player's `04 40` property channel
         self.assertGreater(st.sub_seq_0240, chat0)
-        self.assertLessEqual(st.sub_seq_0440 - sub0, 2)
+        # ... which carries the swing's action script (props + bundles + hit effect) and IN_COMBAT
+        self.assertLessEqual(st.sub_seq_0440 - sub0, 10)
 
     def test_entity_with_only_update_zero_continues_at_one(self) -> None:
         from ddo_offline.ddo_world_flow import inspect_zone_stream_state
