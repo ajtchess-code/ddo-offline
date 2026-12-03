@@ -23,6 +23,18 @@ Set `REDIS_URL=redis://127.0.0.1:6379` and restart. If Redis is already listenin
 
 Use `DDO_LOCAL_REDIS=false` if you manage your own local Redis process. Use a remote URL for a managed Redis instance, or leave `REDIS_URL` blank for PostgreSQL-only operation. A first start may initially log one Redis warning while the runtime downloads. Look for `Local Redis is listening on loopback port 6379` and `Redis reconnected. Leaderboard caching is active.`
 
+### Launcher reports, OAuth, and webhooks
+
+The core Discord bot works with the existing Novonode configuration. For launcher reporting, allocate a port for `DDO_HTTP_PORT` and route an HTTPS origin to it. Set `DDO_PUBLIC_URL` to that origin. Configure the Discord application with the redirect `${DDO_PUBLIC_URL}/oauth/discord` and set `DISCORD_OAUTH_CLIENT_ID` and `DISCORD_OAUTH_CLIENT_SECRET` on the bot host. The launcher reads the same HTTPS origin from its `DDO_SUPPORT_URL` environment setting or the `support_api_url` property in its `config.json`. The game itself remains playable offline and reports are opt-in.
+
+The launcher reads its release, the installed game's Windows file version, and the OS version. Its support menu offers a redacted excerpt from the local `logs/play.log`. Selecting **Yes** sends the excerpt to a 15-minute private staging session for browser preview. The excerpt is kept on the report only if the player selects **Include this log** before submitting. The launcher can remember its Discord link through a locally stored device key. Deleting `support-device.key` from `%LOCALAPPDATA%/DDOOffline` starts a fresh link.
+
+For one-click GitHub account linking, register a GitHub OAuth App with the callback `${DDO_PUBLIC_URL}/oauth/github`. Set the `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` on the bot host. The profile-code flow remains available. A GitHub App installation is separate and optional for bot API access. Set `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, and `GITHUB_APP_PRIVATE_KEY_BASE64`, with access to Issues, Pull requests, Contents, Checks, Commit statuses, and Metadata as required for the enabled workflows. Keep `GITHUB_TOKEN` configured when using the existing personal-token path.
+
+For GitHub webhooks, configure `${DDO_PUBLIC_URL}/github/webhook` with JSON delivery and the same `GITHUB_WEBHOOK_SECRET` on both ends. Subscribe to Issues, Pull requests, Pull request reviews, and Releases. The bot validates signatures and deduplicates delivery IDs before processing. Polling still runs on hosts without a public route. `GITHUB_SECONDARY_REPO` adds a configured secondary issue and PR lookup destination, with repository names shown in links.
+
+Private reports support category selection, likely issue matches, optional reproduction and game context, evidence, staff review, and per-report notifications. Support tickets can route to additional specialist roles via `DDO_TICKET_ROLE_INSTALLATION`, `DDO_TICKET_ROLE_ACCOUNT`, and `DDO_TICKET_ROLE_GAMEPLAY`. You can view the closed ticket summary with `/ticket transcript`. Set `DDO_FULL_TRANSCRIPTS=true` and enable the bot's Discord Message Content intent to include up to the last 100 readable messages. `DDO_TRANSCRIPT_DAYS` controls the transcript retention window. The transcript export is available only to staff and the person who opened the ticket.
+
 ### Credentials and permissions
 
 - Create a **DDO Offline** application in the [Discord Developer Portal](https://discord.com/developers/applications). Install it with the `bot` and `applications.commands` scopes. The bot uses no privileged intents.

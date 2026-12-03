@@ -1,4 +1,5 @@
 import { discord } from './server.ts';
+import { githubAppConfig } from './github-app.ts';
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -22,13 +23,15 @@ function boundedInt(name: string, fallback: number, min: number, max: number): n
 }
 
 export function loadConfig() {
+  const githubApp = githubAppConfig();
   return {
     discordToken: required('DISCORD_TOKEN'),
     guild: snowflake('DISCORD_GUILD_ID')!,
     staffRole: discord.roles.support,
     ticketCategory: discord.categories.support,
     staffChannel: snowflake('DISCORD_STAFF_CHANNEL_ID', true),
-    githubToken: required('GITHUB_TOKEN'),
+    githubToken: githubApp ? process.env.GITHUB_TOKEN?.trim() ?? '' : required('GITHUB_TOKEN'),
+    githubApp,
     databaseUrl: required('DATABASE_URL'),
     redisUrl: process.env.REDIS_URL?.trim(),
     reportPoints: boundedInt('BUG_REPORT_POINTS', 10, 1, 10_000),

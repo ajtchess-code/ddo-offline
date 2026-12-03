@@ -40,6 +40,9 @@ export const rankName = (title: string) => `Bug Hunter · ${title}`;
 export const roadmapStages = [
   { name: 'Planned', value: 'planned' },
   { name: 'In Progress', value: 'in_progress' },
+  { name: 'In Testing', value: 'testing' },
+  { name: 'Blocked', value: 'blocked' },
+  { name: 'Deferred', value: 'deferred' },
   { name: 'Shipped', value: 'shipped' },
 ] as const;
 

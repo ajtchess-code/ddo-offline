@@ -1,23 +1,31 @@
 import {
-  ChannelType, Client, escapeMarkdown, Events, GatewayIntentBits, MessageFlags,
-  PermissionFlagsBits, type ChatInputCommandInteraction, type Interaction,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, escapeMarkdown, Events, GatewayIntentBits, MessageFlags,
+  PermissionFlagsBits, type ChatInputCommandInteraction, type Interaction, type InteractionEditReplyOptions,
 } from 'discord.js';
 import { Community, noMentions } from './community.ts';
+import { Casework, redact } from './casework.ts';
+import { runCaseCommand } from './case-commands.ts';
+import { runTicketCommand } from './ticket-commands.ts';
+import { runBountyWorkflow, sweepBounties } from './bounty-workflows.ts';
+import { communityAction } from './community-actions.ts';
 import { loadConfig } from './config.ts';
 import { Dashboard } from './dashboard.ts';
-import { repoUrl, UserError } from './github.ts';
+import { repo, repoUrl, UserError } from './github.ts';
+import { Integrations } from './integrations.ts';
 import { startLocalRedis } from './local-redis.ts';
 import { CommunityRoles } from './roles.ts';
 import { discord, roadmapStages } from './server.ts';
-import type { Bounty, Report } from './store.ts';
-import { accountLinkCard, bugForm, commands, leaderboardCard, projectForm, publishForm, requiredText, ticketForm, verifyForm } from './ui.ts';
+import type { Bounty } from './store.ts';
+import { accountLinkCard, bountyForm, bugForm, card, caseDetailsForm, commands, confirmationForm, leaderboardCard, projectForm, publishForm, requiredText, ticketForm, verifyForm } from './ui.ts';
 
 const config = loadConfig();
 const community = new Community(config);
+const cases = new Casework(community);
 const { store } = community;
 const dashboard = new Dashboard(community);
 const roles = new CommunityRoles(store);
-const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: noMentions, rest: { timeout: 8_000 } });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, ...(process.env.DDO_FULL_TRANSCRIPTS === 'true' ? [GatewayIntentBits.MessageContent] : [])], allowedMentions: noMentions, rest: { timeout: 8_000 } });
+const integrations = new Integrations(community,client);
 const v2 = MessageFlags.IsComponentsV2;
 const timers: NodeJS.Timeout[] = [];
 const localRedisShutdown = new AbortController();
@@ -55,36 +63,6 @@ async function notifyStaff(message: string) {
   }
 }
 
-function reportLine(report: Report) {
-  const linkedIssue = report.issue ? ` · <${repoUrl}/issues/${report.issue}>` : '';
-  return `**#${report.id}** · ${escapeMarkdown(report.title).slice(0, 100)} · ${report.status}${linkedIssue}`;
-}
-
-async function bugCommand(interaction: ChatInputCommandInteraction, sub: string): Promise<string> {
-  const member = interaction.user.id;
-  if (sub === 'mine' || sub === 'queue') {
-    if (sub === 'queue') requireStaff(interaction);
-    const result = sub === 'mine'
-      ? await store.db.query<Report>('SELECT * FROM reports WHERE reporter = $1 ORDER BY id DESC LIMIT 10', [member])
-      : await store.db.query<Report>("SELECT * FROM reports WHERE status IN ('pending','publishing') ORDER BY id LIMIT 10");
-    return result.rows.map(reportLine).join('\n') || 'There are no reports to display.';
-  }
-  const id = interaction.options.getInteger('report', true);
-  if (sub === 'view') {
-    const report = (await store.db.query<Report>('SELECT * FROM reports WHERE id = $1', [id])).rows[0];
-    if (!report || (report.reporter !== member && !isStaff(interaction))) throw new UserError('That report is unavailable.');
-    const reason = report.reason ? `\n**Review note** ${report.reason}` : '';
-    const header = `${reportLine(report)}\n**Version** ${report.version}\n\n`;
-    return `${header}${report.details.slice(0, 1980 - header.length - reason.length)}${reason}`;
-  }
-  requireStaff(interaction);
-  if (sub === 'resume') return community.publishReport(id, member);
-  const reason = requiredText(interaction.options.getString('reason', true));
-  const result = await store.db.query("UPDATE reports SET status = 'rejected', reason = $2, reviewed_by = $3 WHERE id = $1 AND status = 'pending'", [id, reason, member]);
-  if (!result.rowCount) throw new UserError('Only pending reports can be rejected.');
-  return `Report #${id} rejected. The reporter can see your reason with \`/bug view\`.`;
-}
-
 async function bountyCommand(interaction: ChatInputCommandInteraction, sub: string): Promise<string> {
   const member = interaction.user.id;
   if (sub === 'list') {
@@ -104,23 +82,47 @@ async function bountyCommand(interaction: ChatInputCommandInteraction, sub: stri
   }
   if (sub === 'release') return community.releaseBounty(issue, member, isStaff(interaction));
   requireStaff(interaction);
-  if (sub === 'create') return community.createBounty(issue, interaction.options.getInteger('points', true), member);
-  if (sub === 'approve') return community.approveBounty(issue, member);
-  const result = await store.db.query("UPDATE bounties SET status = 'cancelled', pr = NULL, claimant = NULL, github_id = NULL WHERE issue = $1 AND status IN ('open','claimed','submitted')", [issue]);
-  if (!result.rowCount) throw new UserError('Only active bounties can be cancelled.');
+  const result = await store.db.query(`WITH changed AS (UPDATE bounties SET status='cancelled',pr=NULL,claimant=NULL,github_id=NULL
+    WHERE issue=$1 AND status IN ('scheduled','open','claimed','submitted','needs_retest') RETURNING issue),
+    cleared AS (DELETE FROM bounty_partners WHERE issue IN (SELECT issue FROM changed)) SELECT issue FROM changed`,[issue]);
+  if (!result.rows[0]) throw new UserError('Only active bounties can be cancelled.');
   return `Bounty #${issue} cancelled.`;
 }
 
 async function dispatch(interaction: Interaction) {
   if (interaction.guildId !== config.guild) return;
+  if (interaction.isAutocomplete() && interaction.commandName==='tester') {
+    const campaign=interaction.options.get('campaign')?.value;
+    const search=interaction.options.getFocused().toLowerCase();
+    const { rows }=typeof campaign==='number' ? await store.db.query<{areas:string[]}>('SELECT areas FROM test_campaigns WHERE id=$1 AND active',[campaign]) : {rows:[]};
+    return interaction.respond((rows[0]?.areas ?? []).filter(area=>area.toLowerCase().includes(search)).map(area=>({name:area,value:area})));
+  }
   if (interaction.isButton()) {
+    const caseButton=/^ddo:case-(more|skip):(\d+)$/.exec(interaction.customId);
+    if (caseButton) {
+      const id=Number(caseButton[2]);
+      if (caseButton[1]==='more') return interaction.showModal(caseDetailsForm(id));
+      await interaction.deferReply({flags:MessageFlags.Ephemeral});
+      await cases.followup(id,interaction.user.id);
+      void notifyStaff(`Report #${id} was sent without reproduction steps.`);
+      return interaction.editReply(`Report #${id} is available to staff. You can add details later with \`/bug details\`.`);
+    }
+    const knownButton=/^ddo:known-repro:(\d+)$/.exec(interaction.customId);
+    if (knownButton) return interaction.showModal(confirmationForm(Number(knownButton[1])));
+    if (interaction.customId==='ddo:ticket-help') {
+      const help=card('DDO Offline support',`Use \`/help troubleshoot\` for launcher, installation, and loading problems. Check <#${discord.channels.knownBugs}> for current bugs. If you still need help, open a private ticket.`)
+        .addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setCustomId('ddo:open-ticket').setStyle(ButtonStyle.Primary).setLabel('Continue to private ticket'),
+        ));
+      return interaction.reply({flags:[MessageFlags.IsComponentsV2,MessageFlags.Ephemeral],components:[help]});
+    }
     if (interaction.customId === 'ddo:open-report') return interaction.showModal(bugForm());
     if (interaction.customId === 'ddo:open-ticket') return interaction.showModal(ticketForm());
     if (interaction.customId === 'ddo:github-verify') return interaction.showModal(verifyForm());
     if (interaction.customId === 'ddo:github-start') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const link = await community.startLink(interaction.user.id);
-      return interaction.editReply({ flags: v2, components: [accountLinkCard(link)] });
+      return interaction.editReply({ flags: v2, components: [accountLinkCard(link,link.pending ? await integrations.githubLinkUrl(interaction.user.id) : undefined)] });
     }
     if (interaction.customId === 'ddo:open-board') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -134,13 +136,36 @@ async function dispatch(interaction: Interaction) {
     const member = interaction.user.id;
     let content: string;
     if (interaction.customId === 'ddo:report') {
-      const { rows } = await store.db.query<{ id: number }>(`INSERT INTO reports (interaction_id, reporter, title, version, details)
-        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (interaction_id) DO UPDATE SET interaction_id = excluded.interaction_id RETURNING id`,
-      [interaction.id, member, field('title'), field('version'), field('details')]);
-      content = `Bug report #${rows[0].id} was sent to staff. Track it with \`/bug mine\`.`;
-      void notifyStaff(`New bug report #${rows[0].id}. Use \`/bug view\` to review it.`);
+      const category=interaction.fields.getStringSelectValues('category')[0];
+      const title=field('title');
+      const id=await cases.submit({key:interaction.id,member,title,version:field('version'),category,details:field('details'),build:interaction.fields.getTextInputValue('build').trim(),draft:true});
+      return interaction.editReply({flags:v2,components:[cases.prompt(id,await cases.suggestions(title),category)]});
     } else if (interaction.customId === 'ddo:ticket') {
-      content = await community.openTicket(guildOf(interaction), member, field('subject'), field('details'));
+      content = await community.openTicket(guildOf(interaction), member, field('subject'), field('details'),interaction.fields.getStringSelectValues('category')[0]);
+    } else if (/^ddo:case-data:\d+$/.test(interaction.customId)) {
+      const id=Number(interaction.customId.split(':')[2]);
+      const value=(key:string)=>interaction.fields.getTextInputValue(key).trim();
+      await cases.followup(id,member,{expected:value('expected'),actual:value('actual'),steps:value('steps'),context:value('context')});
+      void notifyStaff(`Report #${id} has new reproduction details.`);
+      content=`Added details to private report #${id}.`;
+    } else if (/^ddo:repro:\d+$/.test(interaction.customId)) {
+      const issue=Number(interaction.customId.split(':')[2]);
+      await community.github.issue(issue);
+      await store.db.query(`INSERT INTO reproductions(repo,issue,member,version,platform) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(repo,issue,member) DO UPDATE SET version=excluded.version,platform=excluded.platform,confirmed_at=now()`,[repo,issue,member,field('version'),field('platform')]);
+      content=`Recorded your confirmation for GitHub issue #${issue}.`;
+    } else if (/^ddo:bounty-edit:\d+:\d+$/.test(interaction.customId)) {
+      requireStaff(interaction);
+      const [, ,issueText,pointsText]=interaction.customId.split(':');
+      const issue=Number(issueText), points=Number(pointsText);
+      const details={scope:field('scope'),acceptance:field('acceptance'),testPlan:field('testing'),skills:field('skills')};
+      if (points) content=await community.createBounty(issue,points,member,details);
+      else {
+        const result=await store.db.query("UPDATE bounties SET scope=$2,acceptance=$3,test_plan=$4,skills=$5 WHERE issue=$1 AND status NOT IN ('completed','cancelled')",
+          [issue,details.scope,details.acceptance,details.testPlan,details.skills]);
+        if (!result.rowCount) throw new UserError('That bounty is unavailable.');
+        content=`Updated bounty #${issue}.`;
+      }
     } else if (interaction.customId === 'ddo:verify') {
       content = await community.verifyLink(member, field('login'));
     } else if (/^ddo:(?:roadmap(?::\d+)?|changelog)$/.test(interaction.customId)) {
@@ -166,7 +191,7 @@ async function dispatch(interaction: Interaction) {
       const match = /^ddo:publish:(\d+)$/.exec(interaction.customId);
       if (!match) throw new UserError('That form is no longer available.');
       requireStaff(interaction);
-      content = await community.publishReport(Number(match[1]), member, { title: field('title'), body: field('details') });
+      content = await community.publishReport(Number(match[1]), member, { title: redact(field('title')), body: redact(field('details')) });
     }
     return interaction.editReply({ content, allowedMentions: noMentions });
   }
@@ -174,11 +199,23 @@ async function dispatch(interaction: Interaction) {
   const command = interaction.commandName;
   const sub = interaction.options.getSubcommand(false) ?? '';
   if (command === 'bug' && sub === 'report') return interaction.showModal(bugForm());
+  if (command === 'bug' && sub === 'details') return interaction.showModal(caseDetailsForm(interaction.options.getInteger('report',true)));
+  if (command === 'bug' && sub === 'reproduce') return interaction.showModal(confirmationForm(interaction.options.getInteger('issue',true)));
+  if (command === 'bounty' && ['create','configure'].includes(sub)) {
+    requireStaff(interaction);
+    return interaction.showModal(bountyForm(interaction.options.getInteger('issue',true),interaction.options.getInteger('points') ?? 0));
+  }
   if (command === 'ticket' && sub === 'open') return interaction.showModal(ticketForm());
   if (command === 'github' && sub === 'verify') return interaction.showModal(verifyForm());
   if (command === 'bug' && sub === 'accept') {
     requireStaff(interaction);
-    return interaction.showModal(publishForm(interaction.options.getInteger('report', true)));
+    const id=interaction.options.getInteger('report',true);
+    const row=await Promise.race([cases.case(id,interaction.user.id,true),new Promise<undefined>(resolve=>setTimeout(()=>resolve(undefined),1200))]);
+    const draft=row && {title:redact(row.title).slice(0,120),body:redact([
+      `Reported release: ${row.version}${row.client_build ? `; game client ${row.client_build}` : ''}`,row.details,
+      row.expected && `Expected: ${row.expected}`,row.actual && `Actual: ${row.actual}`,row.steps && `Steps: ${row.steps}`,row.game_context && `Game context: ${row.game_context}`,
+    ].filter(Boolean).join('\n\n')).slice(0,3500)};
+    return interaction.showModal(publishForm(id,draft));
   }
   if (command === 'roadmap' && ['add', 'edit'].includes(sub)) {
     requireStaff(interaction);
@@ -191,7 +228,7 @@ async function dispatch(interaction: Interaction) {
   if (command === 'github' && sub === 'link') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const link = await community.startLink(interaction.user.id);
-    return interaction.editReply({ flags: v2, components: [accountLinkCard(link)] });
+    return interaction.editReply({ flags: v2, components: [accountLinkCard(link,link.pending ? await integrations.githubLinkUrl(interaction.user.id) : undefined)] });
   }
   if ((command === 'roadmap' || command === 'changelog') && sub === 'show') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -203,21 +240,34 @@ async function dispatch(interaction: Interaction) {
     return interaction.editReply({ flags: v2, components: [leaderboardCard(await store.scores(store.db, category), category)], allowedMentions: noMentions });
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const reply=async (result:string|InteractionEditReplyOptions)=>interaction.editReply(typeof result==='string'
+    ? {content:result.slice(0,2000),allowedMentions:noMentions}
+    : {...result,allowedMentions:noMentions});
+  const routed=await communityAction(community,interaction,isStaff(interaction));
+  if (routed!==undefined) return reply(routed);
   let content: string;
   switch (command) {
-    case 'bug': content = await bugCommand(interaction, sub); break;
+    case 'bug':
+      if (sub==='resume') {
+        requireStaff(interaction);
+        return reply(await community.publishReport(interaction.options.getInteger('report',true),interaction.user.id));
+      }
+      return reply(await runCaseCommand(cases,interaction,isStaff(interaction)));
     case 'ticket':
-      content = await community.closeTicket(guildOf(interaction), interaction.channelId, interaction.user.id,
-        isStaff(interaction), interaction.options.getString('reason')?.trim() || 'Closed in Discord.');
+      return reply(await runTicketCommand(community,cases,interaction,isStaff(interaction)));
+    case 'bounty':
+      content=['list','claim','submit','release','cancel'].includes(sub) ? await bountyCommand(interaction,sub) : await runBountyWorkflow(community,interaction,isStaff(interaction));
       break;
-    case 'bounty': content = await bountyCommand(interaction, sub); break;
     case 'github': {
       if (sub === 'status') {
         const account = await store.link(interaction.user.id);
-        const { rows } = await store.db.query<{ eligible: boolean; points: string }>(`SELECT
+        const { rows } = await store.db.query<{ eligible: boolean; points: string; approved:string; merged:string; credited:string }>(`SELECT
           EXISTS (SELECT 1 FROM contributor_acceptances WHERE github_id = $2) AS eligible,
-          COALESCE((SELECT SUM(points) FROM point_awards WHERE kind = 'contribution' AND member = $1), 0) AS points`, [account.member, account.github_id]);
-        content = `Linked to **${escapeMarkdown(account.login)}** · **${rows[0].points}** GitHub points.\n${rows[0].eligible ? 'Eligible for the contributor role.' : 'Your contributor role unlocks after a maintainer approves or merges one of your pull requests.'}`;
+          (SELECT count(*) FROM contributor_acceptances WHERE github_id=$2 AND approval_state='approved') AS approved,
+          (SELECT count(*) FROM contributor_acceptances WHERE github_id=$2 AND approval_state='merged') AS merged,
+          (SELECT count(*) FROM point_awards WHERE member=$1 AND kind='contribution') AS credited,
+          COALESCE((SELECT SUM(points) FROM score_events WHERE kind = 'contribution' AND member = $1), 0) AS points`, [account.member, account.github_id]);
+        content = `Linked to **${escapeMarkdown(account.login)}** · **${rows[0].points}** GitHub points.\nApproved: ${rows[0].approved} · Merged: ${rows[0].merged} · Credited: ${rows[0].credited}\n${rows[0].eligible ? 'Eligible for the contributor role.' : 'Your contributor role unlocks after a maintainer approves or merges one of your pull requests.'}`;
       } else content = await community.creditPull(interaction.options.getInteger('pr', true), interaction.user.id);
       break;
     }
@@ -278,6 +328,7 @@ function periodic(label: string, seconds: number, task: () => Promise<void>) {
 async function shutdown(exitCode = 0) {
   for (const timer of timers) clearInterval(timer);
   localRedisShutdown.abort();
+  integrations.close();
   client.destroy();
   await store.close();
   process.exitCode = exitCode;
@@ -300,6 +351,10 @@ client.once(Events.ClientReady, ready => {
     periodic('GitHub contribution sync failed', config.pollSeconds, () => community.pollMerges());
     periodic('GitHub review sync failed', config.pollSeconds, () => community.pollApprovals());
     periodic('GitHub dashboard sync failed', config.pollSeconds, () => dashboard.syncGitHub());
+    periodic('GitHub webhook processing failed',15,()=>integrations.processGithub(()=>dashboard.syncGitHub()));
+    periodic('Private notification delivery failed',20,()=>cases.notify(client));
+    periodic('Bounty scheduling failed',60,()=>sweepBounties(community));
+    periodic('Support retention cleanup failed',3600,()=>integrations.cleanup());
     periodic('Discord panels failed', 30, async () => {
       for (const warning of await dashboard.refresh(guild)) console.warn(warning);
     });
@@ -318,6 +373,7 @@ client.once(Events.ClientReady, ready => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void shutdown());
 try {
   await store.init(config.guild);
+  integrations.start();
   void startLocalRedis(config.redisUrl, localRedisShutdown.signal).catch(error => {
     if (localRedisShutdown.signal.aborted) return;
     console.warn(`Could not start local Redis. The bot will use PostgreSQL for its leaderboard. ${error instanceof Error ? error.message : ''}`);

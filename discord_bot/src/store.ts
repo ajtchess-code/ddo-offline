@@ -8,7 +8,7 @@ export type Report = {
   issue: number | null; public_title: string | null; public_body: string | null; publishing_at: Date | null;
   reason: string | null;
 };
-export type Ticket = { id: number; opener: string; subject: string; description: string; channel: string | null; intro_sent: boolean };
+export type Ticket = { id: number; opener: string; subject: string; description: string; channel: string | null; intro_sent: boolean; category: string; routed_role: string | null };
 export type Link = { member: string; github_id: string; login: string };
 export type Bounty = { issue: number; title: string; points: number; status: string; claimant: string | null; github_id: string | null; pr: number | null };
 export type Score = { member: string; report: string; contribution: string; bounty: string; total: string };
@@ -35,9 +35,11 @@ export class Store {
 
   async init(guild: string) {
     const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+    const workflows = await readFile(new URL('./workflows.sql', import.meta.url), 'utf8');
     await this.transaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(881122)');
       await client.query(schema);
+      await client.query(workflows);
       await client.query("INSERT INTO settings VALUES ('guild', $1) ON CONFLICT DO NOTHING", [guild]);
       const result = await client.query<{ value: string }>("SELECT value FROM settings WHERE key = 'guild'");
       if (result.rows[0]?.value !== guild) throw new Error('Use a dedicated database for each Discord server.');
@@ -131,8 +133,8 @@ export class Store {
       COALESCE(SUM(points) FILTER (WHERE kind = 'report'), 0) AS report,
       COALESCE(SUM(points) FILTER (WHERE kind = 'contribution'), 0) AS contribution,
       COALESCE(SUM(points) FILTER (WHERE kind = 'bounty'), 0) AS bounty,
-      SUM(points) AS total FROM point_awards WHERE ($1::boolean OR kind IN ('report','bounty'))
-      GROUP BY member ORDER BY total DESC, member LIMIT 10`, [category === 'community']);
+      SUM(points) AS total FROM score_events WHERE ($1::boolean OR kind IN ('report','bounty'))
+      GROUP BY member HAVING SUM(points)>0 ORDER BY total DESC, member LIMIT 10`, [category === 'community']);
     if (this.redis?.isReady) void this.redis.set(key, JSON.stringify(rows), { EX: 15 }).catch(() => undefined);
     return rows;
   }

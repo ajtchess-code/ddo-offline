@@ -91,7 +91,7 @@ export class CommunityRoles {
       }
       const contributor = guild.roles.cache.get(discord.roles.contributor);
       const { rows } = await db.query<{ member: string; points: string; contributor: boolean; observed_at: Date }>(`WITH award AS (
-        SELECT member, SUM(points) AS points, MAX(awarded_at) AS changed FROM point_awards
+        SELECT member, SUM(points) AS points, MAX(awarded_at) AS changed FROM score_events
         WHERE kind IN ('report','bounty') GROUP BY member
       ), approved AS (
         SELECT l.member, GREATEST(l.linked_at, MAX(a.recognized_at)) AS changed FROM github_links l
@@ -114,10 +114,21 @@ export class CommunityRoles {
             else retry = true;
           }
           if (rank && !desired) retry = true;
-          if (desired) {
-            if (!member.roles.cache.has(desired.id)) await member.roles.add(desired.id, 'DDO Offline Bug Hunter rank');
+          if (desired || !rank) {
+            if (desired && rank && !member.roles.cache.has(desired.id)) {
+              const previous=ranks.findLast(item=>{
+                const existing=rankRoles.get(item.icon);
+                return existing && member.roles.cache.has(existing.id);
+              });
+              await member.roles.add(desired.id, 'DDO Offline Bug Hunter rank');
+              const alert=await this.store.setting(`rank_alert:${row.member}`,db);
+              if ((!previous || previous.points<rank.points) && (alert==='public' || alert==='private')) {
+                await db.query('INSERT INTO notification_queue(member,body,dedupe,channel) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+                  [row.member,`<@${row.member}> reached **${rank.title}** in DDO Offline.`,`rank-up:${row.member}:${rank.icon}`,alert==='public' ? discord.channels.leaderboard : null]);
+              }
+            }
             for (const role of rankRoles.values()) {
-              if (role.id !== desired.id && member.roles.cache.has(role.id)) await member.roles.remove(role.id, 'DDO Offline Bug Hunter rank updated');
+              if (role.id !== desired?.id && member.roles.cache.has(role.id)) await member.roles.remove(role.id, 'DDO Offline Bug Hunter rank updated');
             }
           }
         } catch (error) {

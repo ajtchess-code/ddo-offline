@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { ChannelType, escapeMarkdown, MessageFlags, type ContainerBuilder, type Guild } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, escapeMarkdown, MessageFlags, type ContainerBuilder, type Guild } from 'discord.js';
 import { noMentions, type Community } from './community.ts';
-import { repoUrl, UserError, type Release } from './github.ts';
+import { repo, repoUrl, UserError, type Issue, type Release } from './github.ts';
 import { discord, roadmapStages, type RoadmapStatus } from './server.ts';
 import type { Bounty } from './store.ts';
 import { card, leaderboardCard, reportsPanel, supportPanel } from './ui.ts';
@@ -10,7 +10,7 @@ type Panel = keyof typeof discord.channels;
 type PanelState = { message: string; hash: string; checked: number };
 type KnownBug = { number: number; title: string };
 type Changelog = { title: string; details: string };
-export type RoadmapItem = { id: number; title: string; details: string; status: RoadmapStatus };
+export type RoadmapItem = { id: number; title: string; details: string; status: RoadmapStatus; github_url: string | null; votes: string };
 
 function plain(text: string, max: number): string {
   const oneLine = text.replace(/\s+/g, ' ');
@@ -31,16 +31,39 @@ export class Dashboard {
         const { rows } = await db.query<{ issue: number }>("SELECT issue FROM reports WHERE status = 'accepted' AND issue IS NOT NULL");
         const approved = new Set(rows.map(row => row.issue));
         const open: KnownBug[] = [];
-        for await (const issue of github.openIssues()) {
-          const bugLabel = issue.labels?.some(label => /^(?:type:\s*)?bug$/i.test(typeof label === 'string' ? label : label.name));
-          if (!issue.pull_request && (approved.has(issue.number) || bugLabel)) open.push({ number: issue.number, title: issue.title });
-          if (open.length === 10) break;
-        }
-        await store.saveSetting('known_bugs', JSON.stringify(open), db);
+        const recent: KnownBug[] = [];
+        const snapshot = async (stream: AsyncIterable<Issue>, closed: boolean) => {
+          let seen=0;
+          for await (const issue of stream) {
+            if (++seen>120) break;
+            if (issue.pull_request) continue;
+            const bugLabel=issue.labels?.some(label=>/^(?:type:\s*)?bug$/i.test(typeof label==='string'?label:label.name));
+            if (approved.has(issue.number)) await db.query('UPDATE reports SET github_state=$3 WHERE issue=$1 AND linked_repo=$2 AND github_state IS DISTINCT FROM $3',
+              [issue.number,repo,JSON.stringify({state:issue.state,labels:issue.labels,assignees:issue.assignees?.map(user=>user.login)})]);
+            if (approved.has(issue.number) || bugLabel) (closed ? recent : open).push({number:issue.number,title:issue.title});
+          }
+        };
+        await snapshot(github.openIssues(),false);
+        await snapshot(github.recentClosedIssues(),true);
+        await store.saveSetting('known_bugs', JSON.stringify(open.slice(0,10)), db);
+        await store.saveSetting('issue_similarity', JSON.stringify([...open,...recent]), db);
         return true;
       }),
       store.tryLock('dashboard-releases', async db => {
-        await store.saveSetting('recent_releases', JSON.stringify(await github.releases()), db);
+        const releases=await github.releases();
+        for (const release of [...releases].reverse()) {
+          if (release.prerelease) continue;
+          const issues=[...(release.body ?? '').matchAll(/\b(?:fix(?:es|ed)?|clos(?:es|ed)|resolv(?:es|ed))\s+#(\d+)/gi)].map(match=>Number(match[1])).filter(Number.isSafeInteger);
+          if (!issues.length) continue;
+          await db.query(`WITH changed AS (
+            UPDATE reports SET fixed_release=$1,review_state='fixed',updated_at=now() WHERE issue=ANY($2::int[]) AND linked_repo=$3
+            AND fixed_release IS NULL AND github_state->>'state'='closed' RETURNING id
+          ), logged AS (INSERT INTO case_events(report,actor,action,note) SELECT id,'system','fixed in release',$1 FROM changed)
+          INSERT INTO notification_queue(member,body,dedupe)
+          SELECT f.member,'Report #'||changed.id||' was fixed in DDO Offline release '||$1||'.','release:'||changed.id||':'||f.member
+          FROM changed JOIN case_followers f ON f.report=changed.id ON CONFLICT DO NOTHING`,[release.tag_name,issues,repo]);
+        }
+        await store.saveSetting('recent_releases', JSON.stringify(releases.map(({body,...rest})=>rest)), db);
         return true;
       }),
     ]);
@@ -57,7 +80,10 @@ export class Dashboard {
       const rows: KnownBug[] = cached ? JSON.parse(cached) : [];
       const items = rows.map(bug => `• [#${bug.number}](${repoUrl}/issues/${bug.number}) ${plain(bug.title, 105)}`).join('\n');
       const empty = cached ? 'No open bugs are listed right now.' : 'The GitHub issue list is syncing.';
-      return [card('Known Bugs', `${items || empty}\n\n[Browse all GitHub issues](${repoUrl}/issues) · <#${discord.channels.reports}>`, 0xe68948)];
+      const panel=card('Known Bugs', `${items || empty}\n\n[Browse all GitHub issues](${repoUrl}/issues) · <#${discord.channels.reports}>`, 0xe68948);
+      if (rows.length) panel.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(rows.slice(0,4).map(issue=>
+        new ButtonBuilder().setCustomId(`ddo:known-repro:${issue.number}`).setLabel(`Reproduce #${issue.number}`).setStyle(ButtonStyle.Secondary))));
+      return [panel];
     }
     if (panel === 'bounties') {
       const { rows } = await store.db.query<Bounty>("SELECT * FROM bounties WHERE status IN ('open','claimed','submitted') ORDER BY (status = 'open') DESC, issue LIMIT 10");
@@ -68,21 +94,23 @@ export class Dashboard {
       const cached = await store.setting('recent_releases');
       const releases: Release[] = cached ? JSON.parse(cached) : [];
       const { rows } = await store.db.query<Changelog>('SELECT title, details FROM changelog_posts ORDER BY id DESC LIMIT 3');
-      const tags = releases.map(release => `• [${plain(release.name || release.tag_name, 100)}](${repoUrl}/releases/tag/${encodeURIComponent(release.tag_name)})${release.prerelease ? ' · Preview' : ''} · ${release.published_at?.slice(0, 10)}`).join('\n');
+      const sections=await store.db.query<{tag:string;section:string;summary:string}>('SELECT tag,section,summary FROM release_sections WHERE tag=ANY($1) ORDER BY section',[releases.map(release=>release.tag_name)]);
+      const tags = releases.map(release => `• [${plain(release.name || release.tag_name, 100)}](${repoUrl}/releases/tag/${encodeURIComponent(release.tag_name)})${release.prerelease ? ' · Preview' : ''} · ${release.published_at?.slice(0, 10)}${sections.rows.filter(row=>row.tag===release.tag_name).map(row=>`\n-# ${row.section.replaceAll('_',' ')} · ${plain(row.summary,125)}`).join('')}`).join('\n');
       const updates = rows.map(item => `**${plain(item.title, 100)}**\n${plain(item.details, 280)}`).join('\n\n');
       const releaseCard = card('DDO Offline Changelog', `${tags || (cached ? 'No GitHub releases have been published.' : 'GitHub releases are syncing.')}\n\n[Full release notes](${repoUrl}/releases)`, 0x8d8df3);
       return updates ? [releaseCard, card('Development Updates', updates, 0x8d8df3)] : [releaseCard];
     }
-    const { rows } = await store.db.query<RoadmapItem & { count: string }>(`SELECT id, title, details, status, count FROM (
-      SELECT id, title, details, status, ROW_NUMBER() OVER (PARTITION BY status ORDER BY updated_at DESC, id DESC) AS lane_position,
+    const { rows } = await store.db.query<RoadmapItem & { count: string }>(`SELECT id,title,details,status,count,github_url,votes FROM (
+      SELECT id,title,details,status,github_url,(SELECT count(*) FROM roadmap_interest WHERE item=roadmap.id AND voted) AS votes,
+      ROW_NUMBER() OVER (PARTITION BY status ORDER BY updated_at DESC, id DESC) AS lane_position,
       COUNT(*) OVER (PARTITION BY status) AS count FROM roadmap
     ) items WHERE lane_position <= 4 ORDER BY lane_position`);
     return roadmapStages.map((stage, index) => {
       const entries = rows.filter(row => row.status === stage.value);
-      const items = entries.map(item => `**#${item.id} ${plain(item.title, 100)}**\n${plain(item.details, 200)}`).join('\n\n');
+      const items = entries.map(item => `**#${item.id} ${plain(item.title, 100)}**\n${plain(item.details, 145)}${item.github_url ? ` · [GitHub](${item.github_url})` : ''} · ${item.votes} votes`).join('\n\n');
       const extra = Number(entries[0]?.count ?? 0) - entries.length;
       return card(index === 0 ? 'DDO Offline Roadmap · Planned' : stage.name,
-        `${items || 'No items in this stage.'}${extra > 0 ? `\n\n-# ${extra} older items in this stage.` : ''}`, [0x647aec, 0xe5ae41, 0x45b986][index]);
+        `${items || 'No items in this stage.'}${extra > 0 ? `\n\n-# ${extra} older items in this stage.` : ''}`, [0x647aec,0xe5ae41,0x967dea,0xe45656,0x8996ac,0x45b986][index]);
     });
   }
 

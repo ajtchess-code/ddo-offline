@@ -11,7 +11,8 @@ const runtime = join(root, '.ddo-runtime');
 const releases = join(runtime, 'releases');
 const lastGoodPath = join(runtime, 'last-good');
 const backgroundEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-for (const key of ['DISCORD_TOKEN', 'GITHUB_TOKEN', 'DATABASE_URL', 'REDIS_URL', 'POSTGRES_PASSWORD']) delete backgroundEnv[key];
+for (const key of ['DISCORD_TOKEN', 'GITHUB_TOKEN', 'DATABASE_URL', 'REDIS_URL', 'POSTGRES_PASSWORD',
+  'DISCORD_OAUTH_CLIENT_SECRET', 'GITHUB_OAUTH_CLIENT_SECRET', 'GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY_BASE64']) delete backgroundEnv[key];
 
 let child;
 let stopping = false;
