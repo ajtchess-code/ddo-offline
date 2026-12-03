@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import pg, { type PoolClient } from 'pg';
 import { createClient } from 'redis';
@@ -16,6 +17,7 @@ export type Score = { member: string; report: string; contribution: string; boun
 export class Store {
   readonly db: pg.Pool;
   private readonly redis?: ReturnType<typeof createClient>;
+  private redisUnavailable = false;
   private readonly scoreKey: string;
 
   constructor(databaseUrl: string, redisUrl: string | undefined, guild: string) {
@@ -24,7 +26,20 @@ export class Store {
     this.scoreKey = `ddo-offline:${guild}:leaderboard`;
     if (redisUrl) {
       this.redis = createClient({ url: redisUrl, disableOfflineQueue: true, socket: { connectTimeout: 2_000 } });
-      this.redis.on('error', () => console.warn('Redis unavailable. Leaderboard requests can use PostgreSQL.'));
+      let checkLocalBinary = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(redisUrl).hostname.toLowerCase());
+      this.redis.on('error', error => {
+        this.warnRedisUnavailable(error);
+        if (!checkLocalBinary) return;
+        checkLocalBinary = false;
+        execFile('redis-server', ['--version'], { timeout: 2_000 }, failure => {
+          if (failure?.code === 'ENOENT') console.warn('redis-server was not found on the bot container PATH.');
+          if (!failure) console.info('redis-server is available in the bot container. Start it before the bot to use local Redis.');
+        });
+      });
+      this.redis.on('ready', () => {
+        if (this.redisUnavailable) console.info('Redis reconnected. Leaderboard caching is active.');
+        this.redisUnavailable = false;
+      });
     }
   }
 
@@ -37,7 +52,15 @@ export class Store {
       const result = await client.query<{ value: string }>("SELECT value FROM settings WHERE key = 'guild'");
       if (result.rows[0]?.value !== guild) throw new Error('Use a dedicated database for each Discord server.');
     });
-    if (this.redis) void this.redis.connect().catch(() => console.warn('Redis connection could not be started.'));
+    if (this.redis) void this.redis.connect().catch(error => this.warnRedisUnavailable(error));
+  }
+
+  private warnRedisUnavailable(error: unknown) {
+    if (this.redisUnavailable) return;
+    this.redisUnavailable = true;
+    const code = (error as { code?: unknown } | null)?.code;
+    const detail = typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? ` (${code})` : '';
+    console.warn(`Redis unavailable${detail}. Leaderboard requests can use PostgreSQL.`);
   }
 
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
