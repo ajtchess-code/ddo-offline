@@ -1,0 +1,2129 @@
+{
+ "source": "scrubbed live session (Shipwreck Shore -> The Grotto -> Korthos Village)",
+ "string_encoding": "<u32 token_id><u32 table_did>",
+ "events": [
+  {
+   "t": 193.816,
+   "zone": "grotto",
+   "kind": "examine",
+   "strings": []
+  },
+  {
+   "t": 201.203,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Quest Advanced\\n"
+   ]
+  },
+  {
+   "t": 201.203,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "If what the halfling said was true, no one but you  made it to the island alive. It may be worth following this rogue... for now."
+   ]
+  },
+  {
+   "t": 201.203,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "If what the halfling said was true, no one but you  made it to the island alive. It may be worth following this rogue... for now."
+   ]
+  },
+  {
+   "t": 201.203,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "Shipwreck Shore"
+   ]
+  },
+  {
+   "t": 240.793,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 241.125,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Well, that depends on what you want.",
+    "Here's a weapon for you, but then you do me a little favor. Tit for tat, right?",
+    "Jeets Shimis[mn]"
+   ],
+   "npc_iid": "914691b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 248.799,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Quest Advanced\\n"
+   ]
+  },
+  {
+   "t": 252.721,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 252.721,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Quest Advanced\\n"
+   ]
+  },
+  {
+   "t": 252.721,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "As you take hold of the weapon, feeling its balance, you can't help but notice this \\qJeets\\q has more he wants to say."
+   ]
+  },
+  {
+   "t": 252.721,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "As you take hold of the weapon, feeling its balance, you can't help but notice this \\qJeets\\q has more he wants to say."
+   ]
+  },
+  {
+   "t": 252.721,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "Shipwreck Shore"
+   ]
+  },
+  {
+   "t": 279.043,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Actually, do you have another weapon I can try out?",
+    "Right. I'll head up there now.",
+    "Cellimas is at the Grotto. Tell her to keep her knickers on.",
+    "Jeets Shimis[mn]"
+   ],
+   "npc_iid": "914691b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 280.986,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "<rgb=0x00FFFFFF></rgb>",
+    "Starter weapon received.",
+    "{ a[!v] | an[v] | [p]}",
+    "Jeets Shimis[mn]"
+   ]
+  },
+  {
+   "t": 285.966,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Actually, do you have another weapon I can try out?",
+    "Right. I'll head up there now.",
+    "Cellimas is at the Grotto. Tell her to keep her knickers on.",
+    "Jeets Shimis[mn]"
+   ],
+   "npc_iid": "914691b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 286.858,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Take the Great Axe.",
+    "Take a Heavy Mace.",
+    "Take a Long Sword."
+   ],
+   "npc_iid": "2501000000000000",
+   "npc_did": null
+  },
+  {
+   "t": 299.175,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "<rgb=0x00FFFFFF></rgb>",
+    "Starter weapon received.",
+    "{ a[!v] | an[v] | [p]}",
+    "Jeets Shimis[mn]"
+   ]
+  },
+  {
+   "t": 299.175,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "<rgb=0x00FFFFFF></rgb>",
+    "Starter weapon received.",
+    "{ a[!v] | an[v] | [p]}",
+    "Jeets Shimis[mn]"
+   ]
+  },
+  {
+   "t": 299.175,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "100 Starter Bolts received.",
+    "{ a[!v] | an[v] | [p]}",
+    "Jeets Shimis[mn]"
+   ]
+  },
+  {
+   "t": 299.175,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "<rgb=0x00FFFFFF></rgb>",
+    "100 Starter Bolts received.",
+    "{ a[!v] | an[v] | [p]}",
+    "Jeets Shimis[mn]"
+   ]
+  },
+  {
+   "t": 299.839,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Actually, do you have another weapon I can try out?",
+    "Right. I'll head up there now.",
+    "Cellimas is at the Grotto. Tell her to keep her knickers on.",
+    "Jeets Shimis[mn]"
+   ],
+   "npc_iid": "914691b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 322.941,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": []
+  },
+  {
+   "t": 344.651,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 354.946,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": []
+  },
+  {
+   "t": 358.103,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [],
+   "npc_iid": "0000000067b50070",
+   "npc_did": null
+  },
+  {
+   "t": 365.196,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Can I ask you something else?",
+    "All right, I'm ready. Let's go.",
+    "My employer desires anonymity, and I desire his gold. Rest assured though, we do the work of good. I would not have taken this task otherwise."
+   ],
+   "npc_iid": "e44791b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 365.228,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Who hired you?"
+   ]
+  },
+  {
+   "t": 365.228,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "My employer desires anonymity, and I desire his gold. Rest assured though, we do the work of good. I would not have taken this task otherwise."
+   ]
+  },
+  {
+   "t": 365.922,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Can I ask you something else?"
+   ]
+  },
+  {
+   "t": 365.922,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "What do you wish to know?"
+   ]
+  },
+  {
+   "t": 365.922,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "What exactly are you doing in these caves?",
+    "Is Jeets Shimis your friend? Aren't you worried about turning your back to a Rogue?",
+    "Is Talbron your friend? Why is he at the camp, and not here helping you?"
+   ],
+   "npc_iid": "000002000000ffff",
+   "npc_did": null
+  },
+  {
+   "t": 367.392,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "What's a Sahuagin?"
+   ]
+  },
+  {
+   "t": 367.392,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "They're ugly, scaly, slimy, and they like to sacrifice innocents to their dark Devourer god. For these reasons, I am eager to smite them."
+   ]
+  },
+  {
+   "t": 367.956,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Can I ask you something else?"
+   ]
+  },
+  {
+   "t": 367.961,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "What exactly are you doing in these caves?",
+    "Is Jeets Shimis your friend? Aren't you worried about turning your back to a Rogue?",
+    "Is Talbron your friend? Why is he at the camp, and not here helping you?"
+   ],
+   "npc_iid": "000002000000ffff",
+   "npc_did": null
+  },
+  {
+   "t": 368.764,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "All right, I'm ready. Let's go."
+   ]
+  },
+  {
+   "t": 368.764,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Spoken with the Cleric, Cellimas."
+   ]
+  },
+  {
+   "t": 368.765,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "<rgb=0x00CCCC66>Flawless Victory Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 372.282,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Follow the Cleric, Cellimas, into the cave",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 406.928,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Drop through the crevice",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 427.726,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Gate opened."
+   ]
+  },
+  {
+   "t": 427.738,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Follow the adventurers deeper into the cave"
+   ]
+  },
+  {
+   "t": 440.882,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Use the lever to open the door",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 462.321,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 482.627,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "<li>: \\n</li>"
+   ]
+  },
+  {
+   "t": 483.796,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "^ misses !",
+    "you"
+   ]
+  },
+  {
+   "t": 484.603,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 484.796,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 484.96,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "^ misses !",
+    "you"
+   ]
+  },
+  {
+   "t": 486.296,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 486.524,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "^ misses !",
+    "you"
+   ]
+  },
+  {
+   "t": 487.121,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Critical Hit!"
+   ]
+  },
+  {
+   "t": 488.005,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 488.827,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 488.87,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "^ killed .",
+    "you"
+   ]
+  },
+  {
+   "t": 489.802,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 502.955,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 503.713,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 504.56,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 505.296,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 506.056,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 506.961,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "^ misses !",
+    "you"
+   ]
+  },
+  {
+   "t": 507.295,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 507.672,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 508.486,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "^ misses !",
+    "you"
+   ]
+  },
+  {
+   "t": 509.039,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 509.042,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 510.034,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 510.181,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Miss!"
+   ]
+  },
+  {
+   "t": 510.556,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 511.196,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 513.197,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Sahuagin ambush defeated."
+   ]
+  },
+  {
+   "t": 513.197,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Explore the chamber for a way out"
+   ]
+  },
+  {
+   "t": 513.197,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 513.199,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Explore the chamber for a way out",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 526.181,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Locked door found."
+   ]
+  },
+  {
+   "t": 526.181,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 526.181,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Find the key to the chamber exit",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 526.211,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Find the key to the chamber exit"
+   ]
+  },
+  {
+   "t": 529.041,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": []
+  },
+  {
+   "t": 533.049,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 535.234,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Key found."
+   ]
+  },
+  {
+   "t": 535.234,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "You grab the silver key. Time to swim for the surface."
+   ]
+  },
+  {
+   "t": 535.234,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You grab the silver key. Time to swim for the surface."
+   ]
+  },
+  {
+   "t": 535.234,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Unlock the chamber exit"
+   ]
+  },
+  {
+   "t": 535.234,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 535.235,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Unlock the chamber exit",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 535.656,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 545.564,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": []
+  },
+  {
+   "t": 547.17,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Chamber exit unlocked."
+   ]
+  },
+  {
+   "t": 547.17,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Proceed to the Rest Shrine"
+   ]
+  },
+  {
+   "t": 547.17,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 547.17,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Proceed to the Rest Shrine",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 549.357,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Rest Shrine found."
+   ]
+  },
+  {
+   "t": 549.357,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 549.357,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "(Optional) Use the Rest Shrine",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 549.382,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "(Optional) Use the Rest Shrine"
+   ]
+  },
+  {
+   "t": 549.684,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 563.442,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Ki",
+    "you"
+   ]
+  },
+  {
+   "t": 563.442,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "you"
+   ]
+  },
+  {
+   "t": 563.442,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Rested."
+   ]
+  },
+  {
+   "t": 563.442,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Scout ahead with the Rogue, Jeets"
+   ]
+  },
+  {
+   "t": 563.442,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 563.443,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Scout ahead with the Rogue, Jeets",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 563.445,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": []
+  },
+  {
+   "t": 569.559,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Trap found."
+   ]
+  },
+  {
+   "t": 569.559,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Speak with the Rogue, Jeets, about the trap"
+   ]
+  },
+  {
+   "t": 569.559,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 569.56,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Speak with the Rogue, Jeets, about the trap",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 570.979,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": []
+  },
+  {
+   "t": 571.237,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Hoy, that's a nasty trap. Lucky for you I'm here."
+   ]
+  },
+  {
+   "t": 571.237,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Why is that?",
+    "Hoy, that's a nasty trap. Lucky for you I'm here."
+   ],
+   "npc_iid": "934891b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 571.464,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 572.157,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Why is that?"
+   ]
+  },
+  {
+   "t": 572.157,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "All right, I'll wait while you disable the trap.",
+    "Only blokes with Rogue skills can deal with traps. Blokes like me! Doncha worry, if you really want to, you can find a trainer to teach you Rogue abilities. Once you've got enough experience to handle it, that is."
+   ],
+   "npc_iid": "934891b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 572.184,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Only blokes with Rogue skills can deal with traps. Blokes like me! Doncha worry, if you really want to, you can find a trainer to teach you Rogue abilities. Once you've got enough experience to handle it, that is."
+   ]
+  },
+  {
+   "t": 573.521,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "All right, I'll wait while you disable the trap."
+   ]
+  },
+  {
+   "t": 573.521,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Jeets spoken to."
+   ]
+  },
+  {
+   "t": 573.521,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Bypass the trap"
+   ]
+  },
+  {
+   "t": 573.521,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 573.521,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Bypass the trap",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 580.035,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Save!"
+   ]
+  },
+  {
+   "t": 580.304,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Trap disabled"
+   ]
+  },
+  {
+   "t": 580.304,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Open the gate door"
+   ]
+  },
+  {
+   "t": 580.304,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 580.304,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Open the gate door",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 583.242,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 584.801,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Door opened."
+   ]
+  },
+  {
+   "t": 584.801,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Proceed to the rear cave"
+   ]
+  },
+  {
+   "t": 584.802,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 584.816,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Proceed to the rear cave",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 602.354,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 602.355,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Slay the High Priestess and her guards",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 602.376,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Antechamber reached."
+   ]
+  },
+  {
+   "t": 602.376,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Slay the High Priestess and her guards"
+   ]
+  },
+  {
+   "t": 604.037,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Slay the High Priestess and her guards",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 604.856,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 609.558,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 610.126,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 611.155,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 611.836,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Grazing Hit!"
+   ]
+  },
+  {
+   "t": 611.954,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 612.339,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Save!"
+   ]
+  },
+  {
+   "t": 612.371,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Negative",
+    "you",
+    "hit"
+   ]
+  },
+  {
+   "t": 613.004,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 613.626,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 614.636,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "Hit!"
+   ]
+  },
+  {
+   "t": 617.637,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 620.144,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "High Priestess slain."
+   ]
+  },
+  {
+   "t": 620.144,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Search the treasure chest"
+   ]
+  },
+  {
+   "t": 620.144,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Look for the exit to Korthos Village"
+   ]
+  },
+  {
+   "t": 620.145,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 620.146,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Search the treasure chest",
+    "Look for the exit to Korthos Village",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 638.781,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 642.837,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 642.846,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": []
+  },
+  {
+   "t": 642.847,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 642.851,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Look for the exit to Korthos Village",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 644.715,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 644.716,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "{{item}}"
+   ]
+  },
+  {
+   "t": 647.172,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 647.172,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "---  modifier to : +",
+    "Competence",
+    "Concentration Skill"
+   ]
+  },
+  {
+   "t": 648.244,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 659.32,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": []
+  },
+  {
+   "t": 659.32,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You"
+   ]
+  },
+  {
+   "t": 661.561,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 661.561,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "---  modifier to : +",
+    "Competence",
+    "Concentration Skill"
+   ]
+  },
+  {
+   "t": 665.154,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "---  modifier to : +",
+    "Armor[v]",
+    "Armor Class[v]"
+   ]
+  },
+  {
+   "t": 665.18,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": []
+  },
+  {
+   "t": 671.663,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 671.839,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": []
+  },
+  {
+   "t": 671.839,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Passage found."
+   ]
+  },
+  {
+   "t": 671.839,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "You feel a stiff draft from somewhere in this room. Perhaps the hidden passage to the village is in here?"
+   ]
+  },
+  {
+   "t": 671.839,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You feel a stiff draft from somewhere in this room. Perhaps the hidden passage to the village is in here?"
+   ]
+  },
+  {
+   "t": 671.839,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Find the Secret Door\\n(Use Looking Glass Icon)"
+   ]
+  },
+  {
+   "t": 671.84,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n",
+    "<rgb=0x00CCCC66>Persistence Bonus!</rgb>  \\n"
+   ]
+  },
+  {
+   "t": 671.84,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Find the Secret Door\\n(Use Looking Glass Icon)",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 685.387,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 687.326,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<li>: \\n</li>",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n"
+   ]
+  },
+  {
+   "t": 687.778,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 690.357,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Hidden passage found."
+   ]
+  },
+  {
+   "t": 690.357,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "New Objective",
+    "Speak with the Cleric, Cellimas"
+   ]
+  },
+  {
+   "t": 690.358,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<li>: \\n</li>",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n"
+   ]
+  },
+  {
+   "t": 690.358,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Speak with the Cleric, Cellimas",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 702.426,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "'We've made it, ! The door ahead should take us out to the village. But before we go, I want to give you something from my stash, in thanks for your assistance to me and my fellows this day.'"
+   ]
+  },
+  {
+   "t": 702.426,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "Oh... thank you very much, Lady Villuhne.",
+    "'We've made it, ! The door ahead should take us out to the village. But before we go, I want to give you something from my stash, in thanks for your assistance to me and my fellows this day.'"
+   ],
+   "npc_iid": "e44791b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 703.195,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Oh... thank you very much, Lady Villuhne."
+   ]
+  },
+  {
+   "t": 703.195,
+   "zone": "grotto",
+   "kind": "dialogue",
+   "strings": [
+    "And to you, brave Cleric.",
+    "Haha! Call me Cellimas. May you always walk the righteous path, , and the Holy Flame look kindly upon your days and deeds."
+   ],
+   "npc_iid": "e44791b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 703.22,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Haha! Call me Cellimas. May you always walk the righteous path, , and the Holy Flame look kindly upon your days and deeds."
+   ]
+  },
+  {
+   "t": 704.181,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "And to you, brave Cleric."
+   ]
+  },
+  {
+   "t": 704.353,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 704.358,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<li>: \\n</li>",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n"
+   ]
+  },
+  {
+   "t": 704.358,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Speak with the Cleric, Cellimas",
+    "Find the exit to Korthos Village",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 704.39,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Exit to Korthos Village found."
+   ]
+  },
+  {
+   "t": 708.044,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 708.044,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You have gained  experience!\\n"
+   ]
+  },
+  {
+   "t": 708.044,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Quest Completed\\n"
+   ]
+  },
+  {
+   "t": 708.044,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Quest Completed\\n"
+   ]
+  },
+  {
+   "t": 708.044,
+   "zone": "grotto",
+   "kind": "area_info",
+   "strings": [
+    "Shipwreck Shore"
+   ]
+  },
+  {
+   "t": 708.238,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<li>: \\n</li>",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n"
+   ]
+  },
+  {
+   "t": 708.244,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Find the exit to Korthos Village",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 708.244,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Cellimas spoken to."
+   ]
+  },
+  {
+   "t": 708.244,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "You have gained #1: #1:{Action Points|Action Point[1]}!"
+   ]
+  },
+  {
+   "t": 708.244,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": [
+    "<rgb=0x00FFFFFF>Adventure \\q\\q</rgb>\\n\\nLevel:  \\nBase XP:  <rgb=0x003CCF69> XP</rgb>\\n\\n\\n\\nYou have reentered this adventure #1: #1:{times|time[1]}.     \\nHighest level player is , adventure is level .  \\n\\n\\n\\n____________________________________________\\n\\n\\n\\n",
+    "<rgb=0x004343CB>Solo</rgb>",
+    "<rgb=0x00FFFFFF>Score Card:</rgb>\\n\\n#1: #1:{monsters|monster[1]} killed.\\n  \\n#3: #3:{traps|trap[1]} disabled.\\n  \\n#4: secret #4:{doors|door[1]} discovered.\\n  \\n#5: #5:{breakables|breakable[1]} smashed.\\n  \\n#6: #6:{reentries|reentry[1]}.\\n\\n#7: #7:{deaths|death[1]}.\\n",
+    "<li>: \\n</li>",
+    "+%:  <rgb=0x003CCF69> XP</rgb>",
+    "\\n"
+   ]
+  },
+  {
+   "t": 708.253,
+   "zone": "grotto",
+   "kind": "objectives",
+   "strings": [
+    "Find the exit to Korthos Village",
+    "The Grotto"
+   ]
+  },
+  {
+   "t": 708.274,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": [
+    "Adventure Completed\\nYou receive  XP.\\n"
+   ]
+  },
+  {
+   "t": 708.274,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "Adventure Completed\\nYou receive  XP.\\n"
+   ]
+  },
+  {
+   "t": 710.638,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 713.121,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "Your @",
+    "you"
+   ]
+  },
+  {
+   "t": 713.125,
+   "zone": "grotto",
+   "kind": "banner",
+   "strings": []
+  },
+  {
+   "t": 713.127,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "Your @",
+    "you"
+   ]
+  },
+  {
+   "t": 718.36,
+   "zone": "grotto",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 720.321,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "you"
+   ]
+  },
+  {
+   "t": 720.41,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "you"
+   ]
+  },
+  {
+   "t": 720.419,
+   "zone": "grotto",
+   "kind": "system_text",
+   "strings": [
+    "#1: effect has been removed from #3:.",
+    "Your @",
+    "you"
+   ]
+  },
+  {
+   "t": 720.573,
+   "zone": "korthos",
+   "kind": "system_text",
+   "strings": [
+    "Joining channel:",
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 720.573,
+   "zone": "korthos",
+   "kind": "system_text",
+   "strings": [
+    "Joining channel:",
+    "- Trade",
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 720.703,
+   "zone": "korthos",
+   "kind": "system_text",
+   "strings": [
+    "Joining channel:",
+    "- Advice",
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 720.925,
+   "zone": "korthos",
+   "kind": "area_info",
+   "strings": [
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 720.925,
+   "zone": "korthos",
+   "kind": "banner",
+   "strings": [
+    "Quest Bestowed\\n"
+   ]
+  },
+  {
+   "t": 720.927,
+   "zone": "korthos",
+   "kind": "area_info",
+   "strings": []
+  },
+  {
+   "t": 720.977,
+   "zone": "korthos",
+   "kind": "panel",
+   "strings": []
+  },
+  {
+   "t": 723.431,
+   "zone": "korthos",
+   "kind": "objectives",
+   "strings": []
+  },
+  {
+   "t": 723.431,
+   "zone": "korthos",
+   "kind": "area_info",
+   "strings": [
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 723.44,
+   "zone": "korthos",
+   "kind": "banner",
+   "strings": [
+    "Quest Bestowed\\n"
+   ]
+  },
+  {
+   "t": 723.467,
+   "zone": "korthos",
+   "kind": "dialogue",
+   "strings": [],
+   "npc_iid": "0000000068b50070",
+   "npc_did": null
+  },
+  {
+   "t": 726.024,
+   "zone": "korthos",
+   "kind": "banner",
+   "strings": [
+    "Quest Advanced\\n"
+   ]
+  },
+  {
+   "t": 726.024,
+   "zone": "korthos",
+   "kind": "area_info",
+   "strings": [
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 726.035,
+   "zone": "korthos",
+   "kind": "banner",
+   "strings": [
+    "Quest Completed\\n"
+   ]
+  },
+  {
+   "t": 726.036,
+   "zone": "korthos",
+   "kind": "system_text",
+   "strings": [
+    "Quest Completed\\n"
+   ]
+  },
+  {
+   "t": 726.036,
+   "zone": "korthos",
+   "kind": "dialogue",
+   "strings": [
+    "(Tutorial: How to Bind your character.)"
+   ],
+   "npc_iid": "0b2ea1b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 727.358,
+   "zone": "korthos",
+   "kind": "dialogue",
+   "strings": [
+    "I can't find the Spirit Binder -- point him out for me.",
+    "I'll go look for the Spirit Binder.",
+    "(If you fall in battle, you return to the last place you bound your spirit at.\\n\\nCharacters who can bind your spirit have the \\q<rgb=#D5D505>Spirit Binder</rgb>\\q title beneath their names.\\nEvery tavern has a Spirit Binder inside.\\n\\nFind the <rgb=#D5D505>Spirit Binder</rgb> inside the <rgb=#D5D505>Wavecrest Tavern</rgb> and ask him to bind you.)"
+   ],
+   "npc_iid": "0b2ea1b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 728.038,
+   "zone": "korthos",
+   "kind": "dialogue",
+   "strings": [
+    "(If you are inside the Wavecrest Tavern, the Spirit Binder now has a <rgb=#D5D505>glowing yellow check-mark</rgb> over his head.\\n\\nIf you are outside in Korthos Village, you must first enter the Wavecrest Tavern. It is marked by a <rgb=#22ff49>Green Mug</rgb> icon on your Map. (Press <rgb=#D5D505>M</rgb> to open.)\\n\\nOnce you find the Spirit Binder, <rgb=#D5D505>Left-Click</rgb> on him to start a dialogue, and ask him to bind your spirit.)"
+   ],
+   "npc_iid": "0b2ea1b104002a03",
+   "npc_did": null
+  },
+  {
+   "t": 728.038,
+   "zone": "korthos",
+   "kind": "area_info",
+   "strings": [
+    "Korthos Village"
+   ]
+  },
+  {
+   "t": 728.065,
+   "zone": "korthos",
+   "kind": "banner",
+   "strings": [
+    "Quest Bestowed\\n"
+   ]
+  }
+ ]
+}

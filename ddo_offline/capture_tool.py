@@ -30,8 +30,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .capture_decode import DecodeStats, Scrubber, decode_capture, load_codebooks, write_records
-from .config import OfflineConfig
+from .capture_decode import DecodeStats, EntityNamer, Scrubber, decode_capture, load_codebooks, load_string_tokens, write_records
+from .config import OfflineConfig, default_db_path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO_NAME = "ddo-captures"
@@ -400,7 +400,16 @@ def process_and_upload(
         print("  Couldn't load codebooks from client_general.dat; compressed packets will stay undecoded.")
     scrub = Scrubber()
     scrub.add(cfg.account_name, cfg.subscription_name, os.environ.get("USERNAME"), os.environ.get("USER"))
-    records, stats = decode_capture(source, c2s, s2c, scrub, extra_markers=(notes.notes if notes else []))
+    tokens = load_string_tokens(default_db_path())
+    if tokens:
+        print(f"  Resolving {len(tokens):,} game strings (quest text, dialogue, objectives) from your database")
+    namer = EntityNamer(install, tokens)
+    try:
+        records, stats = decode_capture(
+            source, c2s, s2c, scrub, extra_markers=(notes.notes if notes else []), tokens=tokens, namer=namer
+        )
+    finally:
+        namer.close()
     print(f"  {stats.datagrams:,} packets, {stats.decoded:,} decoded; {len(stats.markers)} notes/markers")
     if stats.datagrams == 0:
         print(

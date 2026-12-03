@@ -4,7 +4,7 @@ Implements checksum-verified Turbine v2 S->C world packets for:
   - Player self property deltas (`04 40 ... 5f`): HitPoints, MaxHitPoints, SpellPoints,
     MaxSpellPoints, Ability scores (STR/DEX/CON/INT/WIS/CHA), and CL_IsPlayerInCombat.
   - Entity/Monster property deltas (`04 00 ... 5f`): HitPoints_Shared (live 3D HP bar),
-    Death_LifeState (`1`=Alive, `3`=Dying, `2`=Dead), and NPC_Enemy aggro target.
+    Death_LifeState (live capture: player `4`=Alive, `2`=Dying, `3`=Dead; monsters get `3` then `2` on death), and NPC_Enemy aggro target.
   - Server Chat / Combat Log broadcasts (`02 40 ... 80 bd ... 00 91 00 a5 83`, matching `#03006`).
   - Live d20 melee/ranged attacks, spell/feat casts (`0x8AE1`), monster counter-attacks,
     mob death, XP/gold awards, and `!rest`/`!stats`/`!zones` commands.
@@ -43,7 +43,7 @@ PROP_MAX_HIT_POINTS = 0x1000080E     # 48 0e (Player max HP)
 PROP_HIT_POINTS_SHARED = 0x100050A9  # 80 a9 50 00 10 (Monster/Entity 3D HP bar)
 PROP_SPELL_POINTS = 0x10001953       # 59 53 (Player current SP)
 PROP_MAX_SPELL_POINTS = 0x10001954   # 59 54 (Player max SP)
-PROP_DEATH_LIFE_STATE = 0x10000E0C   # 4e 0c (Enum: 1=Alive, 2=Dead, 3=Incapacitated)
+PROP_DEATH_LIFE_STATE = 0x10000E0C   # 4e 0c (live: 4=Alive, 2=Dying, 3=Dead; also mirrored in physics trailer byte 10)
 PROP_NPC_ENEMY = 0x100007FF          # 47 ff (InstanceID: current aggro target)
 PROP_IN_COMBAT = 0x1000D42A          # 80 2a d4 00 10 (Bool)
 PROP_IN_COMBAT_MODE = 0x10000639     # CL_InCombatMode (Bool) - set by the beach wake-up script
@@ -93,6 +93,19 @@ ACTION_EQUIP_DIDS: frozenset[int] = frozenset({
     0x7000459C,  # Variant equip action
     0x70005D79,  # Variant equip action
 })
+
+# Jumping (measured from a live capture, 2026-12-02): the client's jump is action 0x1EB88F10 in its 0x27
+# movement frame (95% of these were followed by airborne replies; the next most common action, 0x1E699410,
+# only 5%). The real server then reports vertical speed (vel flag 0x40)
+# of +6.232 m/s at take-off and about -6.27 m/s on the way down 0.49 s later (~25.5 m/s^2 gravity), and
+# sets trailer byte 9 to 0x03 while airborne (0x01 on the ground).
+JUMP_ACTION_SIG = struct.pack("<I", 0x1EB88F10)
+JUMP_VZ_MPS = 6.232
+JUMP_GRAVITY_MPS2 = 25.5
+TRAILER_AIRBORNE_INDEX = 9
+# Physics 0x75 trailer byte 10 mirrors the player's Death_LifeState (04 alive, 02 dying, 03 dead);
+# this matched 100% of 7,190 live replies.
+TRAILER_LIFE_STATE_INDEX = 10
 
 # Equip/unequip actions without a timestamp are treated as client resends only within this window.
 EQUIP_RESEND_WINDOW_SEC = 1.0
@@ -409,8 +422,13 @@ def build_physics_ack_75_sub_object(
     contact: Optional[int] = None,
     ground_trailer: Optional[bytes] = None,
     move_trailer: Optional[bytes] = None,
+    vz: Optional[float] = None,
+    fall_from_z: Optional[float] = None,
 ) -> bytes:
     """Build a live-verified `03 40 05 <seq> 75` Server Physics Reconciliation ACK!
+
+    `vz` (airborne vertical speed) adds velocity flag 0x40 and marks the trailer airborne; while
+    falling, `fall_from_z` is written into the trailer's last float as the real server does.
 
     `pos_flags`/`room`/`contact`/trailers come from the zone's own captured replies (see
     `parse_physics_75`): dungeons set flag 0x08 and add the u16 room the player is in; outdoor
@@ -427,13 +445,22 @@ def build_physics_ack_75_sub_object(
     pos_ref = struct.pack("<II", client_tick & 0xFFFFFFFF, cell_id & 0xFFFFFFFF) + bytes([pos_flags & 0xFF])
     if pos_flags & 0x08:
         pos_ref += struct.pack("<H", (room or 0) & 0xFFFF)
-    if contact is not None or ground_trailer is not None or move_trailer is not None:
+    if contact is not None or ground_trailer is not None or move_trailer is not None or vz is not None:
         c = bytes([(contact if contact is not None else 1) & 0xFF])
         vel_flags = (0x02 if has_vx else 0x00) | (0x04 if has_vy else 0x00)
         vel_bytes = (struct.pack("<f", float(vx)) if has_vx else b"") + (struct.pack("<f", float(vy)) if has_vy else b"")
+        if vz is not None:
+            vel_flags |= 0x40
+            vel_bytes += struct.pack("<f", float(vz))
         trailer = (move_trailer if (has_vx or has_vy) else ground_trailer)
         if trailer is None:
             trailer = _PHYSICS_75_MOVING_TRAILER if (has_vx or has_vy) else _PHYSICS_75_GROUND_TRAILER[1:]
+        if vz is not None and len(trailer) >= 20:
+            t = bytearray(trailer)
+            t[TRAILER_AIRBORNE_INDEX] = 0x03
+            if fall_from_z is not None and vz < 0:
+                t[-4:] = struct.pack("<f", float(fall_from_z))
+            trailer = bytes(t)
         body = (
             bytes([0x00, vel_flags])
             + pos_ref
@@ -557,6 +584,11 @@ class LiveZoneCombatState:
     ack_ground_trailer: Optional[bytes] = None
     ack_move_trailer: Optional[bytes] = None
     path_samples: list = field(default_factory=list)
+    # Jump state (see JUMP_* constants)
+    airborne: bool = False
+    vel_z: float = 0.0
+    jump_apex_z: float = 0.0
+    last_jump_tick: int = -1
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -628,7 +660,47 @@ class LiveZoneCombatState:
             contact=self.ack_contact,
             ground_trailer=self.ack_ground_trailer,
             move_trailer=self.ack_move_trailer,
+            vz=self.vel_z if self.airborne else None,
+            fall_from_z=self.jump_apex_z if self.airborne else None,
         )
+
+    def _start_jump(self, client_tick: int) -> None:
+        self.airborne = True
+        self.vel_z = JUMP_VZ_MPS
+        self.jump_apex_z = self.pos_z
+        self.last_jump_tick = client_tick
+
+    def _step_vertical(self, tick_sec: float) -> bool:
+        """Advance an airborne player one tick; returns True on landing."""
+        if not self.airborne:
+            return False
+        new_vz = self.vel_z - JUMP_GRAVITY_MPS2 * tick_sec
+        self.pos_z += 0.5 * (self.vel_z + new_vz) * tick_sec
+        self.vel_z = new_vz
+        self.jump_apex_z = max(self.jump_apex_z, self.pos_z)
+        if self.vel_z < 0.0:
+            ground = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
+            floor = self._floor_from_path()
+            if floor is not None:
+                ground = floor
+            if self.pos_z <= ground:
+                self.pos_z = ground
+                self.airborne = False
+                self.vel_z = 0.0
+                return True
+        return False
+
+    def _floor_from_path(self) -> Optional[float]:
+        """Nearest real-server floor height within 3 m horizontally (from the recorded path)."""
+        best = None
+        best_d2 = 9.0
+        for _rm, sx, sy, sz in self.path_samples:
+            if sz > self.pos_z + 4.0 or sz < self.pos_z - 6.0:
+                continue
+            d2 = (sx - self.pos_x) ** 2 + (sy - self.pos_y) ** 2
+            if d2 < best_d2:
+                best_d2, best = d2, sz
+        return best
 
     def _update_room_and_floor(self) -> None:
         """Use the real server's recorded path through this zone to pick the dungeon room the player
@@ -648,7 +720,7 @@ class LiveZoneCombatState:
             return
         if best_d2 <= 12.0 ** 2 and best[0] is not None and (self.pos_flags & 0x08):
             self.room = best[0]
-        if best_d2 <= 3.0 ** 2:
+        if best_d2 <= 3.0 ** 2 and not self.airborne:
             # Real floor height where the real server had the player standing.
             self.pos_z += max(-0.5, min(0.5, best[1] - self.pos_z))
 
@@ -765,6 +837,17 @@ class LiveZoneCombatState:
             return None
         move_slots = d27[22:26]
         yaw_slots = d27[30:34]
+        # Jump: a new action in the newest slot whose record carries the jump signature.
+        jump_started = False
+        if (
+            len(d27) > 42
+            and d27[29] != 0
+            and JUMP_ACTION_SIG in d27[38:]
+            and not self.airborne
+            and client_tick != self.last_jump_tick
+        ):
+            self._start_jump(client_tick)
+            jump_started = True
 
         # The client sends a 4-tick input ring buffer (oldest -> newest). A slot whose move byte is 0x00
         # is empty (no input recorded yet). 0x80 is a real "stopped" input.
@@ -777,7 +860,9 @@ class LiveZoneCombatState:
             last_yaw = yb
             ticks.append((mb, yb))
         if not ticks:
-            return None
+            if not jump_started:
+                return None
+            ticks.append((0x80, self.yaw_byte))
 
         now_wall = time.time()
         dt = 1
@@ -795,6 +880,7 @@ class LiveZoneCombatState:
             if 0 < diff <= 16:
                 dt = diff
         self.last_physics_tick = client_tick
+        landed = False
 
         # Integrate EVERY tick we haven't simulated yet using smooth trapezoidal velocity integration
         # (matching live DDO's ~1.8-tick acceleration ramp, ~0.6-tick braking ramp, backpedal/strafe
@@ -847,8 +933,11 @@ class LiveZoneCombatState:
             if abs(dx) > 1e-6 or abs(dy) > 1e-6:
                 self.pos_x += dx
                 self.pos_y += dy
-                self.pos_z = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
+                if not self.airborne:
+                    self.pos_z = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
                 moved = True
+            if self.airborne:
+                landed = self._step_vertical(tick_sec) or landed
         self.yaw_byte = last_yaw
         if moved:
             self._update_room_and_floor()
@@ -871,12 +960,14 @@ class LiveZoneCombatState:
         # Throttle authoritative `03 40 05 ... 75` physics ACKs: every 5 ticks while moving (matching SSG's
         # 4-6 tick cadence in `ddo_korthos.pcapng`), every 8 ticks while idle (~0.8s, well inside DDO's
         # ~29-tick unacked prediction window). Send immediately once movement finishes settling to rest.
-        is_moving = (fwd != 0.0 or strafe != 0.0 or abs(local_vx) > 0.0 or abs(local_vy) > 0.0)
+        is_moving = (fwd != 0.0 or strafe != 0.0 or abs(local_vx) > 0.0 or abs(local_vy) > 0.0 or self.airborne)
         just_stopped = (not is_moving) and self.was_moving
         self.was_moving = is_moving
         min_gap = 5 if is_moving else 8
         if (
             not just_stopped
+            and not jump_started
+            and not landed
             and self.last_ack_tick >= 0
             and 0 <= (client_tick - self.last_ack_tick) < min_gap
         ):
