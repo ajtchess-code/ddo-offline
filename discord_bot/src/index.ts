@@ -4,20 +4,24 @@ import {
 } from 'discord.js';
 import { Community, noMentions } from './community.ts';
 import { loadConfig } from './config.ts';
+import { Dashboard } from './dashboard.ts';
 import { repoUrl, UserError } from './github.ts';
+import { CommunityRoles } from './roles.ts';
+import { discord, roadmapStages } from './server.ts';
 import type { Bounty, Report } from './store.ts';
-import { bugForm, commands, leaderboardCard, publishForm, requiredText, supportPanel, ticketForm, verifyForm } from './ui.ts';
+import { accountLinkCard, bugForm, commands, leaderboardCard, projectForm, publishForm, requiredText, ticketForm, verifyForm } from './ui.ts';
 
 const config = loadConfig();
 const community = new Community(config);
 const { store } = community;
+const dashboard = new Dashboard(community);
+const roles = new CommunityRoles(store);
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: noMentions, rest: { timeout: 8_000 } });
 const v2 = MessageFlags.IsComponentsV2;
 const timers: NodeJS.Timeout[] = [];
 
 function isStaff(interaction: Interaction): boolean {
   if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
-  if (config.staffRole === config.guild) return false;
   const roles = interaction.member?.roles;
   return Boolean(roles && (Array.isArray(roles) ? roles.includes(config.staffRole) : roles.cache.has(config.staffRole)));
 }
@@ -50,8 +54,8 @@ async function notifyStaff(message: string) {
 }
 
 function reportLine(report: Report) {
-  const linkedIssue = report.issue ? ` � <${repoUrl}/issues/${report.issue}>` : '';
-  return `**#${report.id}** � ${escapeMarkdown(report.title).slice(0, 100)} � ${report.status}${linkedIssue}`;
+  const linkedIssue = report.issue ? ` · <${repoUrl}/issues/${report.issue}>` : '';
+  return `**#${report.id}** · ${escapeMarkdown(report.title).slice(0, 100)} · ${report.status}${linkedIssue}`;
 }
 
 async function bugCommand(interaction: ChatInputCommandInteraction, sub: string): Promise<string> {
@@ -84,8 +88,8 @@ async function bountyCommand(interaction: ChatInputCommandInteraction, sub: stri
   if (sub === 'list') {
     const { rows } = await store.db.query<Bounty>("SELECT * FROM bounties WHERE status IN ('open','claimed','submitted') ORDER BY (status = 'open') DESC, issue LIMIT 10");
     return rows.map(bounty => {
-      const pull = bounty.pr ? ` � [PR #${bounty.pr}](${repoUrl}/pull/${bounty.pr})` : '';
-      return `[#${bounty.issue}](${repoUrl}/issues/${bounty.issue}) ${escapeMarkdown(bounty.title).slice(0, 58)} � **${bounty.points} pts** � ${bounty.status}${pull}`;
+      const pull = bounty.pr ? ` · [PR #${bounty.pr}](${repoUrl}/pull/${bounty.pr})` : '';
+      return `[#${bounty.issue}](${repoUrl}/issues/${bounty.issue}) ${escapeMarkdown(bounty.title).slice(0, 58)} · **${bounty.points} pts** · ${bounty.status}${pull}`;
     }).join('\n') || 'There are no active bounties.';
   }
   const issue = interaction.options.getInteger('issue', true);
@@ -105,65 +109,17 @@ async function bountyCommand(interaction: ChatInputCommandInteraction, sub: stri
   return `Bounty #${issue} cancelled.`;
 }
 
-async function publishBoard(interaction: ChatInputCommandInteraction) {
-  const guild = guildOf(interaction);
-  const channel = interaction.channel;
-  if (channel?.type !== ChannelType.GuildText) throw new UserError('Use this command in a server text channel.');
-  return store.lock('leaderboard-message', async db => {
-    const saved = await store.setting('leaderboard_message', db);
-    const [oldChannel, oldMessage] = saved?.split(':') ?? [];
-    const components = [leaderboardCard(await store.scores(db))];
-    if (oldChannel && oldMessage) {
-      try {
-        const previous = await guild.channels.fetch(oldChannel);
-        if (previous?.type === ChannelType.GuildText) {
-          if (oldChannel === channel.id) {
-            await previous.messages.edit(oldMessage, { components, allowedMentions: noMentions });
-            return 'Updated the existing leaderboard in this channel.';
-          }
-        }
-      } catch (error) {
-        if (![10003, 10008].includes((error as { code: number }).code)) throw error;
-      }
-    }
-    const message = await channel.send({ flags: v2, components, allowedMentions: noMentions });
-    await store.saveSetting('leaderboard_message', `${channel.id}:${message.id}`, db);
-    if (oldChannel && oldChannel !== channel.id && oldMessage) {
-      try {
-        const previous = await guild.channels.fetch(oldChannel);
-        if (previous?.type === ChannelType.GuildText) await previous.messages.delete(oldMessage);
-      } catch (error) { logError('Previous leaderboard could not be removed', error); }
-    }
-    return `Leaderboard published in <#${channel.id}>.`;
-  });
-}
-
-async function refreshBoard() {
-  await store.tryLock('leaderboard-message', async db => {
-    const saved = await store.setting('leaderboard_message', db);
-    if (!saved) return false;
-    const [channelId, messageId] = saved.split(':');
-    const scores = await store.scores(db);
-    const snapshot = JSON.stringify(scores);
-    if (await store.setting('leaderboard_snapshot', db) === `${saved}:${snapshot}`) return false;
-    try {
-      const channel = await client.channels.fetch(channelId);
-      if (channel?.type !== ChannelType.GuildText || channel.guildId !== config.guild) return false;
-      await channel.messages.edit(messageId, { components: [leaderboardCard(scores)], allowedMentions: noMentions });
-      await store.saveSetting('leaderboard_snapshot', `${saved}:${snapshot}`, db);
-    } catch (error) {
-      if (![10003, 10008].includes((error as { code: number }).code)) throw error;
-      await db.query("DELETE FROM settings WHERE key IN ('leaderboard_message','leaderboard_snapshot')");
-    }
-    return true;
-  });
-}
-
 async function dispatch(interaction: Interaction) {
   if (interaction.guildId !== config.guild) return;
   if (interaction.isButton()) {
     if (interaction.customId === 'ddo:open-report') return interaction.showModal(bugForm());
     if (interaction.customId === 'ddo:open-ticket') return interaction.showModal(ticketForm());
+    if (interaction.customId === 'ddo:github-verify') return interaction.showModal(verifyForm());
+    if (interaction.customId === 'ddo:github-start') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const link = await community.startLink(interaction.user.id);
+      return interaction.editReply({ flags: v2, components: [accountLinkCard(link)] });
+    }
     if (interaction.customId === 'ddo:open-board') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       return interaction.editReply({ flags: v2, components: [leaderboardCard(await store.scores())] });
@@ -185,6 +141,25 @@ async function dispatch(interaction: Interaction) {
       content = await community.openTicket(guildOf(interaction), member, field('subject'), field('details'));
     } else if (interaction.customId === 'ddo:verify') {
       content = await community.verifyLink(member, field('login'));
+    } else if (/^ddo:(?:roadmap(?::\d+)?|changelog)$/.test(interaction.customId)) {
+      requireStaff(interaction);
+      const [, kind, id] = interaction.customId.split(':');
+      const title = field('title');
+      const details = field('details');
+      if (kind === 'changelog') {
+        await store.db.query(`INSERT INTO changelog_posts (interaction_id,title,details,posted_by) VALUES ($1,$2,$3,$4)
+          ON CONFLICT (interaction_id) DO NOTHING`, [interaction.id, title, details, member]);
+        content = `Saved the update for <#${discord.channels.changelog}>.`;
+      } else if (id) {
+        const result = await store.db.query('UPDATE roadmap SET title = $2, details = $3, updated_by = $4, updated_at = now() WHERE id = $1', [Number(id), title, details, member]);
+        if (!result.rowCount) throw new UserError('That roadmap item does not exist.');
+        content = `Updated roadmap item #${id} in <#${discord.channels.roadmap}>.`;
+      } else {
+        const { rows } = await store.db.query<{ id: number }>(`INSERT INTO roadmap (interaction_id,title,details,updated_by) VALUES ($1,$2,$3,$4)
+          ON CONFLICT (interaction_id) DO UPDATE SET interaction_id = excluded.interaction_id RETURNING id`, [interaction.id, title, details, member]);
+        content = `Added planned roadmap item #${rows[0].id} in <#${discord.channels.roadmap}>.`;
+      }
+      void dashboard.publish(guildOf(interaction), kind === 'roadmap' ? 'roadmap' : 'changelog').catch(error => logError('Could not refresh project panel', error));
     } else {
       const match = /^ddo:publish:(\d+)$/.exec(interaction.customId);
       if (!match) throw new UserError('That form is no longer available.');
@@ -203,9 +178,27 @@ async function dispatch(interaction: Interaction) {
     requireStaff(interaction);
     return interaction.showModal(publishForm(interaction.options.getInteger('report', true)));
   }
-  if (command === 'leaderboard' && sub === 'show') {
+  if (command === 'roadmap' && ['add', 'edit'].includes(sub)) {
+    requireStaff(interaction);
+    return interaction.showModal(projectForm('roadmap', sub === 'edit' ? interaction.options.getInteger('item', true) : undefined));
+  }
+  if (command === 'changelog' && sub === 'post') {
+    requireStaff(interaction);
+    return interaction.showModal(projectForm('changelog'));
+  }
+  if (command === 'github' && sub === 'link') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const link = await community.startLink(interaction.user.id);
+    return interaction.editReply({ flags: v2, components: [accountLinkCard(link)] });
+  }
+  if ((command === 'roadmap' || command === 'changelog') && sub === 'show') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    return interaction.editReply({ flags: v2, components: await dashboard.components(command), allowedMentions: noMentions });
+  }
+  if (command === 'leaderboard' && ['show', 'community'].includes(sub)) {
     await interaction.deferReply();
-    return interaction.editReply({ flags: v2, components: [leaderboardCard(await store.scores())], allowedMentions: noMentions });
+    const category = sub === 'community' ? 'community' : 'bug';
+    return interaction.editReply({ flags: v2, components: [leaderboardCard(await store.scores(store.db, category), category)], allowedMentions: noMentions });
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   let content: string;
@@ -216,20 +209,42 @@ async function dispatch(interaction: Interaction) {
         isStaff(interaction), interaction.options.getString('reason')?.trim() || 'Closed in Discord.');
       break;
     case 'bounty': content = await bountyCommand(interaction, sub); break;
-    case 'github':
-      content = sub === 'link' ? await community.startLink(interaction.user.id)
-        : await community.creditPull(interaction.options.getInteger('pr', true), interaction.user.id);
+    case 'github': {
+      if (sub === 'status') {
+        const account = await store.link(interaction.user.id);
+        const { rows } = await store.db.query<{ eligible: boolean; points: string }>(`SELECT
+          EXISTS (SELECT 1 FROM contributor_acceptances WHERE github_id = $2) AS eligible,
+          COALESCE((SELECT SUM(points) FROM point_awards WHERE kind = 'contribution' AND member = $1), 0) AS points`, [account.member, account.github_id]);
+        content = `Linked to **${escapeMarkdown(account.login)}** · **${rows[0].points}** GitHub points.\n${rows[0].eligible ? 'Eligible for the contributor role.' : 'Your contributor role unlocks after a maintainer approves or merges one of your pull requests.'}`;
+      } else content = await community.creditPull(interaction.options.getInteger('pr', true), interaction.user.id);
       break;
+    }
     case 'leaderboard':
-      requireStaff(interaction);
-      content = await publishBoard(interaction);
-      break;
     case 'support-panel': {
       requireStaff(interaction);
-      const channel = interaction.channel;
-      if (channel?.type !== ChannelType.GuildText) throw new UserError('Use this command in a server text channel.');
-      await channel.send({ flags: v2, components: [supportPanel()], allowedMentions: noMentions });
-      content = 'Posted the DDO Offline support panel.';
+      const panel = command === 'leaderboard' ? 'leaderboard' : 'support';
+      const updated = await dashboard.publish(guildOf(interaction), panel, true);
+      content = updated ? `Updated the panel in <#${discord.channels[panel]}>.` : 'That panel is already refreshing.';
+      break;
+    }
+    case 'roadmap': {
+      requireStaff(interaction);
+      const item = interaction.options.getInteger('item', true);
+      const stage = roadmapStages.find(entry => entry.value === interaction.options.getString('stage', true));
+      if (!stage) throw new UserError('Choose a roadmap stage.');
+      const result = await store.db.query('UPDATE roadmap SET status = $2, updated_by = $3, updated_at = now() WHERE id = $1', [item, stage.value, interaction.user.id]);
+      if (!result.rowCount) throw new UserError('That roadmap item does not exist.');
+      void dashboard.publish(guildOf(interaction), 'roadmap').catch(error => logError('Could not refresh the roadmap', error));
+      content = `Moved roadmap item #${item} to **${stage.name}**.`;
+      break;
+    }
+    case 'ddo-setup': {
+      requireStaff(interaction);
+      const guild = guildOf(interaction);
+      const warnings = await dashboard.refresh(guild, true);
+      try { warnings.push(...await roles.provision(guild, true)); }
+      catch (error) { logError('Role setup failed', error); warnings.push('Role setup needs attention. Check the bot’s Manage Roles permission and role hierarchy.'); }
+      content = ['Refreshed DDO Offline setup.', ...warnings].join('\n');
       break;
     }
     default: content = 'This command is unavailable.';
@@ -272,14 +287,25 @@ client.once(Events.ClientReady, ready => {
     const staffRole = await guild.roles.fetch(config.staffRole);
     const ticketCategory = await guild.channels.fetch(config.ticketCategory);
     if (!staffRole || staffRole.id === guild.id || ticketCategory?.type !== ChannelType.GuildCategory) {
-      console.error('Set DISCORD_STAFF_ROLE_ID to a staff role and DISCORD_TICKET_CATEGORY_ID to a category in the configured server.');
+      console.error('The configured server does not have the DDO Offline Support Staff role or support category.');
       await shutdown(1);
       return;
     }
+    const bugs = await guild.channels.fetch(discord.categories.bugs).catch(() => null);
+    if (bugs?.type !== ChannelType.GuildCategory) console.warn('The configured DDO Offline bug category is unavailable.');
     await guild.commands.set(commands);
     periodic('GitHub contribution sync failed', config.pollSeconds, () => community.pollMerges());
-    periodic('Leaderboard refresh failed', 30, refreshBoard);
+    periodic('GitHub review sync failed', config.pollSeconds, () => community.pollApprovals());
+    periodic('GitHub dashboard sync failed', config.pollSeconds, () => dashboard.syncGitHub());
+    periodic('Discord panels failed', 30, async () => {
+      for (const warning of await dashboard.refresh(guild)) console.warn(warning);
+    });
+    periodic('Discord role setup failed', 600, async () => {
+      for (const warning of await roles.provision(guild, true)) console.warn(warning);
+    });
+    periodic('Discord member role sync failed', 30, () => roles.syncMembers(guild));
     console.log(`DDO Offline connected as ${ready.user.tag}.`);
+    process.send?.('ddo:ready');
   })().catch(async error => {
     logError('Bot setup failed', error);
     await shutdown(1);

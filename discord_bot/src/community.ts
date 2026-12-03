@@ -60,7 +60,7 @@ export class Community {
         await db.query('UPDATE tickets SET channel = $2, intro_sent = false WHERE id = $1', [ticket.id, channel.id]);
       }
       if (!ticket.intro_sent || ticket.channel !== channel.id) {
-        const text = `**Support ticket ${ticket.id}** � <@${member}>\n**Subject** ${ticket.subject}\n\n${ticket.description}`;
+        const text = `**Support ticket ${ticket.id}** · <@${member}>\n**Subject** ${ticket.subject}\n\n${ticket.description}`;
         await channel.send({ content: text, allowedMentions: noMentions, nonce: `ddo-ticket-${ticket.id}`, enforceNonce: true });
         await db.query('UPDATE tickets SET intro_sent = true WHERE id = $1', [ticket.id]);
       }
@@ -119,13 +119,13 @@ export class Community {
     });
   }
 
-  async startLink(member: string): Promise<string> {
+  async startLink(member: string): Promise<{ instructions: string; pending: boolean }> {
     const found = await this.store.db.query('SELECT 1 FROM github_links WHERE member = $1', [member]);
-    if (found.rowCount) return 'Your account is already linked. Try `/github credit` or `/bounty claim`.';
+    if (found.rowCount) return { instructions: 'Your account is already linked. Check it with `/github status`.', pending: false };
     const code = `ddo-link-${randomBytes(12).toString('hex')}`;
     await this.store.db.query(`INSERT INTO github_challenges VALUES ($1,$2,now() + interval '20 minutes')
       ON CONFLICT (member) DO UPDATE SET code = excluded.code, expires_at = excluded.expires_at`, [member, code]);
-    return `Add this code as a separate word in your public GitHub profile bio, then run \`/github verify\` within 20 minutes.\n\n\`${code}\``;
+    return { instructions: `Add this code as a separate word in your public GitHub profile bio, then select **Verify GitHub** within 20 minutes.\n\n\`${code}\``, pending: true };
   }
 
   async verifyLink(member: string, login: string): Promise<string> {
@@ -136,7 +136,7 @@ export class Community {
       );
       if (!rows[0]) throw new UserError('Run `/github link` to get a verification code.');
       if (!hasLinkCode(profile, rows[0].code)) throw new UserError('The verification code was missing from that public bio.');
-      const result = await db.query('INSERT INTO github_links VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [member, String(profile.id), profile.login]);
+      const result = await db.query('INSERT INTO github_links (member, github_id, login) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [member, String(profile.id), profile.login]);
       if (!result.rowCount) throw new UserError('This Discord or GitHub account is already linked.');
       await db.query('DELETE FROM github_challenges WHERE member = $1', [member]);
       return `Linked GitHub account **${escapeMarkdown(profile.login)}**. You can remove the code from your bio.`;
@@ -209,6 +209,7 @@ export class Community {
   async creditPull(pr: number, member: string): Promise<string> {
     const link = await this.store.link(member);
     if (!mergedBy(await this.github.pull(pr), link.github_id)) throw new UserError('Use a merged pull request authored by your linked account.');
+    await this.store.db.query('INSERT INTO contributor_acceptances (pr, github_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [pr, link.github_id]);
     const awarded = await this.store.creditContribution(pr, link.github_id, this.config.contributionPoints);
     return awarded ? `Awarded ${this.config.contributionPoints} contribution points for PR #${pr}.` : `PR #${pr} has already been credited.`;
   }
@@ -218,10 +219,29 @@ export class Community {
       const started = new Date();
       const cursor = await this.store.setting('github_poll_cursor', db);
       const since = new Date(cursor ? Date.parse(cursor) - 5 * 60_000 : started.getTime() - 7 * 86_400_000);
-      for await (const pull of this.github.recentMerges(since)) {
-        await this.store.creditContribution(pull.number, String(pull.user!.id), this.config.contributionPoints, db);
+      const backfilled = await this.store.setting('github_contributor_backfilled', db);
+      for await (const pull of this.github.recentMerges(backfilled ? since : new Date(0))) {
+        const author = String(pull.user!.id);
+        await db.query('INSERT INTO contributor_acceptances (pr, github_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [pull.number, author]);
+        if (Date.parse(pull.updated_at) >= since.getTime()) {
+          await this.store.creditContribution(pull.number, author, this.config.contributionPoints, db);
+        }
       }
       await this.store.saveSetting('github_poll_cursor', started.toISOString(), db);
+      await this.store.saveSetting('github_contributor_backfilled', 'true', db);
+      return true;
+    });
+  }
+
+  async pollApprovals() {
+    await this.store.tryLock('github-approval-poller', async db => {
+      const existing = await db.query<{ pr: number }>('SELECT pr FROM contributor_acceptances');
+      const recognized = new Set(existing.rows.map(row => row.pr));
+      const permissions = new Map<number, boolean>();
+      for await (const pull of this.github.openPulls()) {
+        if (recognized.has(pull.number) || !(await this.github.approvedByMaintainer(pull, permissions))) continue;
+        await db.query('INSERT INTO contributor_acceptances (pr, github_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [pull.number, String(pull.user!.id)]);
+      }
       return true;
     });
   }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GitHub, githubLogin, hasLinkCode, mergedBy, reportMarker } from '../src/github.ts';
+import { approvingReviewers, GitHub, githubLogin, hasLinkCode, mergedBy, reportMarker } from '../src/github.ts';
+import { rankFor, ranks } from '../src/server.ts';
 
 const player = { id: 42, login: 'player-one', type: 'User' };
 const pull = { number: 7, merged_at: '2026-12-03T10:00:00Z', updated_at: '2026-12-03T10:01:00Z', user: player };
@@ -45,4 +46,41 @@ test('merge polling follows pages and stops when updates predate the cursor', as
   for await (const result of new GitHub('stub').recentMerges(new Date('2026-12-01T00:00:00Z'))) seen.push(result.number);
   assert.deepEqual(seen, [7]);
   assert.equal(fakeFetch.mock.callCount(), 2);
+});
+
+test('approval ignores self-review and respects changes and dismissed reviews', () => {
+  const reviewer = { id: 84, login: 'reviewer', type: 'User' };
+  const collaborator = { id: 85, login: 'collaborator', type: 'User' };
+  const reviews = [
+    { state: 'APPROVED', user: player }, { state: 'APPROVED', user: reviewer },
+    { state: 'APPROVED', user: collaborator }, { state: 'COMMENTED', user: collaborator },
+    { state: 'CHANGES_REQUESTED', user: reviewer }, { state: 'DISMISSED', user: collaborator },
+    { state: 'APPROVED', user: reviewer },
+  ];
+  assert.deepEqual(approvingReviewers(reviews, player.id).map(user => user.id), [84]);
+});
+
+test('pull-request approval checks actual repository permission', async t => {
+  const reviewer = { id: 84, login: 'reviewer', type: 'User' };
+  let permission = 'read';
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/reviews?')) return Response.json([{ state: 'APPROVED', user: reviewer }]);
+    assert.match(url, /\/collaborators\/reviewer\/permission$/);
+    return Response.json({ permission });
+  });
+  const github = new GitHub('stub');
+  assert.equal(await github.approvedByMaintainer(pull, new Map()), false);
+  permission = 'write';
+  assert.equal(await github.approvedByMaintainer(pull, new Map()), true);
+  assert.equal(await github.approvedByMaintainer({ ...pull, draft: true }, new Map()), false);
+});
+
+test('ten Bug Hunter ranks award only the highest earned rank at each threshold', () => {
+  assert.equal(ranks.length, 10);
+  assert.equal(rankFor(0), undefined);
+  for (const [index, rank] of ranks.entries()) {
+    assert.equal(rankFor(rank.points), rank);
+    assert.equal(rankFor(rank.points - 1), ranks[index - 1]);
+  }
+  assert.equal(rankFor(9000)?.title, 'Legend of Eberron');
 });

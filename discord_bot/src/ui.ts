@@ -3,6 +3,7 @@ import {
   ContainerBuilder, LabelBuilder, ModalBuilder, SeparatorBuilder, TextDisplayBuilder, TextInputBuilder,
   TextInputStyle, type RESTPostAPIChatInputApplicationCommandsJSONBody,
 } from 'discord.js';
+import { discord, rankFor, roadmapStages } from './server.ts';
 import { UserError } from './github.ts';
 import type { Score } from './store.ts';
 
@@ -15,7 +16,9 @@ const string = (name: string, description: string, required = true) => ({
 const issue = number('issue', 'GitHub issue number');
 const pr = number('pr', 'GitHub pull request number');
 const report = number('report', 'Discord bug report number');
-const sub = (name: string, description: string, options = [] as (ReturnType<typeof number> | ReturnType<typeof string>)[]) => ({
+const stage = () => ({ ...string('stage', 'Roadmap stage'), choices: [...roadmapStages] });
+const roadmapItem = number('item', 'Roadmap item number');
+const sub = (name: string, description: string, options = [] as (ReturnType<typeof number> | ReturnType<typeof string> | ReturnType<typeof stage>)[]) => ({
   type: Option.Subcommand as const, name, description, options,
 });
 
@@ -45,13 +48,26 @@ export const commands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
   { name: 'github', description: 'Verify your GitHub account and collect contribution points', options: [
     sub('link', 'Generate a GitHub profile verification code'),
     sub('verify', 'Verify the code in your GitHub profile bio'),
+    sub('status', 'See your linked account and contribution points'),
     sub('credit', 'Collect points for one of your merged pull requests', [pr]),
   ] },
   { name: 'leaderboard', description: 'See DDO Offline community points', options: [
-    sub('show', 'Show the top ten community contributors'),
-    sub('publish', 'Staff: publish or move the automatically updated leaderboard'),
+    sub('show', 'Show the top ten Bug Hunters'),
+    sub('community', 'Show the top contributors across all categories'),
+    sub('publish', 'Staff: refresh the leaderboard in the configured channel'),
   ] },
-  { name: 'support-panel', description: 'Staff: post the support and contributions panel in this channel' },
+  { name: 'support-panel', description: 'Staff: refresh the panel in the configured support channel' },
+  { name: 'roadmap', description: 'Browse and update the DDO Offline project roadmap', options: [
+    sub('show', 'Show the current roadmap'),
+    sub('add', 'Staff: add a planned roadmap item'),
+    sub('edit', 'Staff: edit the title and details of a roadmap item', [roadmapItem]),
+    sub('move', 'Staff: move an item between stages', [roadmapItem, stage()]),
+  ] },
+  { name: 'changelog', description: 'Project releases and development updates', options: [
+    sub('show', 'Show the latest releases and development updates'),
+    sub('post', 'Staff: add a development update'),
+  ] },
+  { name: 'ddo-setup', description: 'Staff: refresh the configured Discord panels and rank roles' },
 ];
 
 type Field = { id: string; label: string; max: number; paragraph?: boolean; description?: string };
@@ -89,29 +105,51 @@ export const publishForm = (reportId: number) => form(`ddo:publish:${reportId}`,
   { id: 'details', label: 'Public issue description', max: 3500, paragraph: true },
 ], 'This creates a public GitHub issue. Write a version safe for anyone to read.');
 
-function card(heading: string, body: string) {
-  return new ContainerBuilder().setAccentColor(0xd9a441)
+export function card(heading: string, body: string, accent = 0xd9a441) {
+  return new ContainerBuilder().setAccentColor(accent)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${heading}`))
     .addSeparatorComponents(new SeparatorBuilder())
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
 }
 
+export const projectForm = (kind: 'roadmap' | 'changelog', editId?: number) => form(
+  `ddo:${kind}${editId ? `:${editId}` : ''}`, editId ? 'Edit roadmap item' : kind === 'roadmap' ? 'Add a roadmap item' : 'Post a project update', [
+    { id: 'title', label: 'Public title', max: 100 },
+    { id: 'details', label: 'Public details', max: 400, paragraph: true },
+  ], 'This will appear in the public Discord project channel.');
+
+export function accountLinkCard(link: { instructions: string; pending: boolean }): ContainerBuilder {
+  const result = card('Link GitHub', link.instructions);
+  if (link.pending) result.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setLabel('Edit GitHub profile').setStyle(ButtonStyle.Link).setURL('https://github.com/settings/profile'),
+    new ButtonBuilder().setCustomId('ddo:github-verify').setLabel('Verify GitHub').setStyle(ButtonStyle.Primary),
+  ));
+  return result;
+}
+
 export function supportPanel(): ContainerBuilder {
   const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId('ddo:open-report').setLabel('Report a bug').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('ddo:open-ticket').setLabel('Open a ticket').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('ddo:open-board').setLabel('Leaderboard').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('ddo:open-ticket').setLabel('Open a ticket').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('ddo:github-start').setLabel('Link GitHub').setStyle(ButtonStyle.Secondary),
   );
-  return card('DDO Offline', 'Report gameplay and launcher bugs, or open a private ticket for help. Browse rewards with `/bounty list` and verify your GitHub account with `/github link`.')
+  return card('DDO Offline Support', `Open a private ticket for installation, account, or launcher help. Use <#${discord.channels.reports}> to report a reproducible bug. Link GitHub to receive contributor credit.`)
     .addActionRowComponents(actions);
 }
 
-export function leaderboardCard(scores: Score[]): ContainerBuilder {
-  const body = scores.length ? scores.map((score, index) => (
-    `**${index + 1}.** <@${score.member}> � **${score.total} pts**\n` +
-    `-# Reports ${score.report} � GitHub ${score.contribution} � Bounties ${score.bounty}`
-  )).join('\n') : 'Points appear here after the first accepted report, merged pull request, or completed bounty.';
-  return card('DDO Offline Leaderboard', body);
+export function reportsPanel(): ContainerBuilder {
+  return card('Report a DDO Offline Bug', `Check <#${discord.channels.knownBugs}> first. Include your version, what happened, and the steps to reproduce it. Staff review your submission privately before publishing an issue.`)
+    .addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId('ddo:open-report').setLabel('Report a bug').setStyle(ButtonStyle.Primary),
+    ));
+}
+
+export function leaderboardCard(scores: Score[], category: 'bug' | 'community' = 'bug'): ContainerBuilder {
+  const body = scores.length ? scores.map((score, index) => {
+    const rank = rankFor(Number(score.total));
+    const activity = category === 'bug' ? (rank ? `${rank.title} · ` : '') : `GitHub ${score.contribution} · `;
+    return `**${index + 1}.** <@${score.member}> · **${score.total} pts**\n-# ${activity}Reports ${score.report} · Bounties ${score.bounty}`;
+  }).join('\n') : 'Points appear here after the first qualifying contribution.';
+  return card(category === 'bug' ? 'Bug Hunter Leaderboard' : 'DDO Offline Community Leaderboard', body);
 }
 
 export function requiredText(value: string): string {

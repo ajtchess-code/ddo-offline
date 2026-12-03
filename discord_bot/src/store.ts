@@ -100,13 +100,14 @@ export class Store {
   }
 
   invalidateScores() {
-    if (this.redis?.isReady) void this.redis.del(this.scoreKey).catch(() => undefined);
+    if (this.redis?.isReady) void this.redis.del([`${this.scoreKey}:bug`, `${this.scoreKey}:community`]).catch(() => undefined);
   }
 
-  async scores(connection: pg.Pool | PoolClient = this.db): Promise<Score[]> {
+  async scores(connection: pg.Pool | PoolClient = this.db, category: 'bug' | 'community' = 'bug'): Promise<Score[]> {
+    const key = `${this.scoreKey}:${category}`;
     if (this.redis?.isReady) {
       const payload = await Promise.race([
-        this.redis.get(this.scoreKey).catch(() => null),
+        this.redis.get(key).catch(() => null),
         new Promise<null>(resolve => setTimeout(() => resolve(null), 125)),
       ]);
       if (payload) {
@@ -117,8 +118,9 @@ export class Store {
       COALESCE(SUM(points) FILTER (WHERE kind = 'report'), 0) AS report,
       COALESCE(SUM(points) FILTER (WHERE kind = 'contribution'), 0) AS contribution,
       COALESCE(SUM(points) FILTER (WHERE kind = 'bounty'), 0) AS bounty,
-      SUM(points) AS total FROM point_awards GROUP BY member ORDER BY total DESC, member LIMIT 10`);
-    if (this.redis?.isReady) void this.redis.set(this.scoreKey, JSON.stringify(rows), { EX: 15 }).catch(() => undefined);
+      SUM(points) AS total FROM point_awards WHERE ($1::boolean OR kind IN ('report','bounty'))
+      GROUP BY member ORDER BY total DESC, member LIMIT 10`, [category === 'community']);
+    if (this.redis?.isReady) void this.redis.set(key, JSON.stringify(rows), { EX: 15 }).catch(() => undefined);
     return rows;
   }
 

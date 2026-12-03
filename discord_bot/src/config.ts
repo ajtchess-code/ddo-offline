@@ -1,3 +1,5 @@
+import { discord } from './server.ts';
+
 function required(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`Set ${name} before starting DDO Offline.`);
@@ -23,8 +25,8 @@ export function loadConfig() {
   return {
     discordToken: required('DISCORD_TOKEN'),
     guild: snowflake('DISCORD_GUILD_ID')!,
-    staffRole: snowflake('DISCORD_STAFF_ROLE_ID')!,
-    ticketCategory: snowflake('DISCORD_TICKET_CATEGORY_ID')!,
+    staffRole: discord.roles.support,
+    ticketCategory: discord.categories.support,
     staffChannel: snowflake('DISCORD_STAFF_CHANNEL_ID', true),
     githubToken: required('GITHUB_TOKEN'),
     databaseUrl: required('DATABASE_URL'),
@@ -34,3 +36,4 @@ export function loadConfig() {
     pollSeconds: boundedInt('GITHUB_POLL_SECONDS', 120, 60, 3600),
   };
 }
+

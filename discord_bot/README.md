@@ -1,43 +1,79 @@
 # DDO Offline Discord bot
 
-DDO Offline runs as a separate TypeScript service for one Discord server. PostgreSQL stores bug reports, ticket state, verified GitHub accounts, bounties, and the points ledger. Redis caches the leaderboard for up to 15 seconds. Commands acknowledge Discord before calling external services, and forms open directly in Discord.
+DDO Offline uses TypeScript, PostgreSQL for durable state, and Redis for fast leaderboard reads. It connects to [ajtchess-code/ddo-offline](https://github.com/ajtchess-code/ddo-offline) and the configured Discord server. The bot uses the Discord Gateway and polls GitHub, so it only needs outbound internet access.
 
-The GitHub destination is [ajtchess-code/ddo-offline](https://github.com/ajtchess-code/ddo-offline). The bot uses the Discord Gateway and polls the GitHub API, so it needs outbound internet access and no public webhook endpoint.
+## Upload to a Node.js host
 
-## Run the bot
+1. Extract the host ZIP into the server's working directory. `bootstrap.mjs`, `package.json`, `.env.example`, `src/`, and `assets/` should be at the top level.
+2. Copy `.env.example` to `.env` and enter the Discord bot token, Discord server ID, GitHub token, and PostgreSQL connection URL. Set `REDIS_URL` if your host provides Redis. You can also set these values in the hosting panel's environment settings. Keep `.env` private.
+3. Use a startup image with **Node.js 22.18 or later, npm, and Git**. Run `npm start`. If your host asks for an entry file or a startup command, use `bootstrap.mjs` with `node --env-file-if-exists=.env bootstrap.mjs`. The bootstrap installs runtime dependencies on the first start.
+4. Once the bot starts, it registers its Discord commands and posts or refreshes the configured panels. `/ddo-setup` lets staff check the panels and role artwork on demand.
 
-1. Create an application named **DDO Offline** in the [Discord Developer Portal](https://discord.com/developers/applications). Use the bot token and set the bot username to **DDO Offline** in the portal. Install it in your server with the `bot` and `applications.commands` scopes. No privileged Gateway intents are required.
-2. Give the bot **View Channel**, **Send Messages**, **Read Message History**, **Manage Channels**, **Manage Roles** (for overwrites), **Attach Files**, **Add Reactions**, **Create Public Threads**, **Create Private Threads**, and **Send Messages in Threads** where it manages tickets. The bot needs these permission bits to grant or deny them in overwrites. It needs **View Channel** and **Send Messages** in the support panel, leaderboard, and optional staff notification channels. Keep the bot role above the support staff role.
-3. In Discord, create a support staff role and a ticket category. If you want triage notifications, create a staff-only text channel. Enable Developer Mode to copy the server, role, category, and optional channel IDs. Only Discord administrators and the configured staff role can triage reports, manage bounty payouts, or publish panels. Discord administrators retain access to private ticket channels.
-4. Create a [fine-grained GitHub personal access token](https://github.com/settings/personal-access-tokens/new) scoped to `ajtchess-code/ddo-offline`. Enable **Issues: Read and write** and **Pull requests: Read-only**. Reports appear on GitHub under the token account. Use the same GitHub account when rotating the token so interrupted publications can be recovered.
-5. Use Node.js 22.18 or later. From `discord_bot`, copy `.env.example` to `.env` and enter the credentials and IDs on the host. With Docker Compose, set a fresh `POSTGRES_PASSWORD` and the same password in `DATABASE_URL`. URL-encode special characters in the connection URL. With existing PostgreSQL and Redis services, supply their connection URLs and skip Compose. Give this bot its own database and a role that can create the schema. Leave `REDIS_URL` blank to read the leaderboard directly from PostgreSQL.
+### What happens after a restart
 
-```text
-docker compose up -d --wait
-npm install
-npm run check
-npm test
-npm start
-```
+`npm start` fetches `feat/ddo-offline-discord-bot` from GitHub, installs dependencies for a newly fetched revision, and runs the bot from that revision. Keep `DDO_UPDATE_BRANCH` pointed at the branch you deploy from. If this branch is merged and `discord_bot/` exists on `main`, you can switch `DDO_UPDATE_BRANCH` to `main`.
 
-The bot registers its slash commands in the configured server on startup. In your chosen Discord channels, run `/support-panel` and `/leaderboard publish`. Use a process manager or host service to keep `npm start` running. Back up PostgreSQL to preserve points, verified links, and review history. Closed tickets stay readable to the opener and staff. Staff can clear old Discord channels when the ticket category approaches its capacity.
+The launcher records a revision only after Discord login and command registration succeed. If GitHub is unavailable, dependency installation fails, or the new revision exits before reporting ready, the launcher tries the last working revision. On a first boot it can also use the source bundled in the ZIP. Use `DDO_AUTO_UPDATE=false` or `npm run start:local` to run the uploaded build. Keep `.ddo-runtime/` across restarts to preserve the cached revision. The root `.env` and PostgreSQL data are outside staged source directories. Updates to the bootstrap itself require replacing `bootstrap.mjs` on the host.
 
-## Workflows and points
+### Credentials and permissions
 
-| Activity | Discord workflow | Default points |
-|---|---|---:|
-| Report a bug | Click **Report a bug** or use `/bug report`. Staff review with `/bug queue` and `/bug view`. `/bug accept` asks staff for a public title and description, then creates a GitHub issue. `/bug reject` saves a reason for duplicates or rejected reports. | 10 per accepted report |
-| Get support | Click **Open a ticket** or use `/ticket open`. The bot creates one private ticket per member. The opener or staff can close it with `/ticket close` inside the ticket. | - |
-| Contribute to GitHub | Use `/github link`, add the single-use code to your public GitHub bio, then use `/github verify`. After linking, the bot scans for merged PRs every two minutes by default. Use `/github credit` for older PRs or PRs merged before linking. | 25 per merged PR |
-| Complete a bounty | Staff offer points on an open GitHub issue with `/bounty create`. A verified contributor uses `/bounty claim` and `/bounty submit`. Staff check that the PR fixes the issue and use `/bounty approve` after merge. Use `/bounty release` to release or return a claim, and `/bounty cancel` to cancel a bounty. | Set per bounty, plus regular contribution credit |
+- Create a **DDO Offline** application in the [Discord Developer Portal](https://discord.com/developers/applications). Install it with the `bot` and `applications.commands` scopes. The bot uses no privileged intents.
+- For the configured channels, grant **View Channel**, **Send Messages**, and **Read Message History**. The bot uses **Manage Channels**, **Manage Roles**, **Attach Files**, **Add Reactions**, **Create Public Threads**, **Create Private Threads**, and **Send Messages in Threads** to create and close private tickets. Its highest role must be above the contributor and Bug Hunter roles. Support Staff and server administrators can triage reports and manage project panels. Discord administrators retain access to private ticket channels.
+- Give the bot **Manage Roles** and enable **Enhanced Role Styles** and **Role Icons** in Discord to display the full rank designs. If the server lacks these features, ranks still use solid primary colors and their point thresholds. For an icon the bot cannot edit because of role hierarchy or Discord management, an administrator can upload the matching PNG from `assets/roles/`.
+- Create a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) scoped to `ajtchess-code/ddo-offline`. Set **Issues: Read and write**, **Pull requests: Read-only**, and allow repository metadata reads. Use a repository maintainer account with push access for the collaborator-permission lookup that verifies pre-merge approvals. Public issues appear under the token account. Rotate the token under the same GitHub account to retain interrupted-publication recovery.
+- Use a dedicated PostgreSQL database and a database role that can create the schema. With local Docker, set `POSTGRES_PASSWORD` in `.env` to the password used in `DATABASE_URL` and run `docker compose up -d --wait`. URL-encode special characters in the connection URL. A hosted service can use its own database and Redis URLs and skip Compose. Leaving `REDIS_URL` blank uses PostgreSQL for leaderboard reads.
 
-Configure the report and contribution rewards with `BUG_REPORT_POINTS` and `MERGED_PR_POINTS`. Points are recorded once per source. Staff review another person's report or bounty when they are the participant. `/leaderboard show` displays the top ten with a breakdown by activity. A published leaderboard checks for score changes every 30 seconds. GitHub links are one Discord account to one GitHub account and use the stable GitHub ID. People can remove the bio code after verification.
+## Configured Discord destinations
 
-If a GitHub publication is interrupted, staff can use `/bug resume` to recover the issue and finish recording reporter points. `/bug mine` shows report status to the reporter. Ticket openings can be retried from the support panel to recover a channel created during an interrupted request.
+| Purpose | Channel or category |
+| --- | --- |
+| Private support tickets | `1578102978261426271` |
+| Support ticket creation and GitHub linking | `1578105367806615634` |
+| Bug category | `1578102937249390712` |
+| Known bugs | `1578105529291767878` |
+| Bounty board | `1578105572862066748` |
+| Report a bug | `1578105628327678094` |
+| Bug Hunter leaderboard | `1578105602792493220` |
+| Project changelog | `1578105909991972944` |
+| Project roadmap | `1578105976719015977` |
 
-## First-run verification
+Support Staff is `1578098609692479538`. The contributor role is `1578098611860938893`. Artwork is included for Support Staff, DDO Offline (`1578102379100897524`), Project Administrator (`1578103861015613602`), and Project Developer (`1578103911049465987`). An optional staff-only text channel can receive triage notices via `DISCORD_STAFF_CHANNEL_ID`.
 
-1. Open the support panel as a regular member. Submit a report and confirm another member cannot open it with `/bug view`.
-2. Open a ticket and confirm the opener and staff can see it. Close it and confirm the opener can still read it. Submit a second support request to exercise reopening a fresh ticket.
-3. Publish an accepted test report to GitHub. Retry `/bug resume` and verify there is one issue and one report award. Verify a rejected test report earned zero points.
-4. Link a test contributor and credit one merged test PR twice. Verify a single contribution award. Create a bounty, claim and submit it, then verify only staff can approve the payout after merge. Check the leaderboard breakdown.
+## Reports, contributions, and bounties
+
+| Activity | Workflow | Default points |
+| --- | --- | ---: |
+| Report a bug | Open the private form in the reporting channel. Staff review with `/bug queue` and `/bug view`. `/bug accept` asks for a publishable title and description, then creates a GitHub issue. `/bug reject` records a reason. | 10 per accepted report |
+| Open a support ticket | Use **Open a ticket** or `/ticket open`. The bot creates one private ticket per member. The opener or staff can use `/ticket close` inside the ticket. | — |
+| Contribute to GitHub | Select **Link GitHub** or run `/github link`. Add the one-time code to your GitHub profile bio and verify your username. The bot grants the contributor role after a linked PR receives an active approval from a reviewer with write access, or the PR is merged. Merged PRs also earn points. `/github credit` claims older PRs. | 25 per merged PR |
+| Complete a bounty | Staff use `/bounty create` on an open GitHub issue. A verified contributor claims it and submits a PR. Staff use `/bounty approve` after checking that the PR was merged and fixes the issue. | Set per bounty, plus contribution credit |
+
+Contributor recognition is retained after it is earned. GitHub polls run every two minutes by default. Discord role assignment checks every 30 seconds and retries failures. Existing merged PRs are checked for contributor-role eligibility during the first sync. `/github status` shows the linked account, role eligibility, and GitHub points. Members can remove the bio code after verification.
+
+The Known Bugs panel displays open issues accepted by staff and open GitHub issues labeled `bug` or `type: bug`. The changelog shows published GitHub releases and accepts staff-written updates through `/changelog post`. The roadmap starts with milestones from the project README. Staff can use `/roadmap add`, `/roadmap edit`, and `/roadmap move` to maintain Planned, In Progress, and Shipped sections.
+
+## Bug Hunter ranks
+
+Accepted report and completed bounty points count toward Bug Hunter ranks. Members wear their highest earned rank. GitHub contribution points remain on `/leaderboard community`.
+
+| Points | Rank | Gradient |
+| ---: | --- | --- |
+| 10 | Initiate | `#DFA477` to `#93613C` |
+| 30 | Ranger Scout | `#B7E789` to `#42855B` |
+| 60 | Rogue Inquisitive | `#B0D8FF` to `#4A69BD` |
+| 100 | Crystal Diviner | `#A3F9F7` to `#359AAC` |
+| 150 | Arcane Investigator | `#DFB9FF` to `#845ADE` |
+| 225 | Basilisk Tracker | `#FFAAC8` to `#BB537B` |
+| 325 | Dragon Slayer | `#FFB28C` to `#DD4357` |
+| 450 | Dungeon Delver | `#FDF088` to `#BF8D35` |
+| 650 | Archmage | `#E3C9FF` to `#708CEA` |
+| 1,000 | Legend of Eberron | `#FFE8B2` to `#F38D39` |
+
+## Verify the deployment
+
+1. Check that all seven panels appear in their assigned channels. Run `/ddo-setup` to see setup issues, including roles Discord refused to edit.
+2. Submit a report and a private ticket as a regular member. Confirm a second member cannot read them. Accept the report as staff, then run `/bug resume` to confirm a single GitHub issue and a single points award.
+3. Link a regular member's GitHub account and approve one of their PRs as a reviewer with write access. Confirm the contributor role appears automatically. Merge the PR and verify its contribution points, then check a bounty payout and the corresponding Bug Hunter rank.
+4. Add and move a roadmap item and publish a changelog update. Restart the service and check that it reuses existing panels. Back up PostgreSQL to preserve account links, points, and history.
+
+Developers can run `npm install`, `npm run check`, and `npm test`. The bootstrap test uses a local Git fixture to verify revision adoption and rollback.
