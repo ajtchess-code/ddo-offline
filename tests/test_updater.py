@@ -39,6 +39,7 @@ class TestUpdaterAndSeed(unittest.TestCase):
         import gzip
         import json
         import sqlite3
+        from contextlib import closing
 
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "ddo_offline.db"
@@ -50,12 +51,13 @@ class TestUpdaterAndSeed(unittest.TestCase):
             old_path = Path(td) / "old.json.gz"
             old_path.write_bytes(gzip.compress(json.dumps(old).encode()))
             seed_zone_catalog_if_empty(db_path=db_path, seed_path=old_path)
-            with sqlite3.connect(db_path) as c:
+            # closing(): `with sqlite3.connect()` only commits; an open handle blocks cleanup on Windows
+            with closing(sqlite3.connect(db_path)) as c, c:
                 c.execute("UPDATE imported_zones SET name = 'kept' WHERE slug = 'the_grotto'")
             res = seed_zone_catalog_if_empty(db_path=db_path, seed_path=src)
             self.assertEqual(res["zones"], 1)
             self.assertEqual(res["portals"], 2)
-            with sqlite3.connect(db_path) as c:
+            with closing(sqlite3.connect(db_path)) as c:
                 self.assertEqual(c.execute("SELECT name FROM imported_zones WHERE slug='the_grotto'").fetchone()[0], "kept")
 
     def test_apply_zip_update_preserves_player_saves_and_config(self) -> None:
