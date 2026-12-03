@@ -364,8 +364,11 @@ client.once(Events.ClientReady, ready => {
     periodic('Discord panels failed', 30, async () => {
       for (const warning of await dashboard.refresh(guild)) console.warn(warning);
     });
+    let roleWarnings = new Set<string>();
     periodic('Discord role setup failed', 600, async () => {
-      for (const warning of await roles.provision(guild, true)) console.warn(warning);
+      const current = new Set(await roles.provision(guild));
+      for (const warning of current) if (!roleWarnings.has(warning)) console.warn(warning);
+      roleWarnings = current;
     });
     periodic('Discord member role sync failed', 30, () => roles.syncMembers(guild));
     console.log(`DDO Offline connected as ${ready.user.tag}.`);
@@ -383,6 +386,8 @@ try {
   void startLocalRedis(config.redisUrl, localRedisShutdown.signal).catch(error => {
     if (localRedisShutdown.signal.aborted) return;
     console.warn(`Could not start local Redis. The bot will use PostgreSQL for its leaderboard. ${error instanceof Error ? error.message : ''}`);
+  }).then(() => {
+    if (!localRedisShutdown.signal.aborted) store.connectRedis();
   });
   await client.login(config.discordToken);
 } catch (error) {

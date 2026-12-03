@@ -27,7 +27,7 @@ export class Store {
       this.redis = createClient({ url: redisUrl, disableOfflineQueue: true, socket: { connectTimeout: 2_000 } });
       this.redis.on('error', error => this.warnRedisUnavailable(error));
       this.redis.on('ready', () => {
-        if (this.redisUnavailable) console.info('Redis reconnected. Leaderboard caching is active.');
+        console.info(this.redisUnavailable ? 'Redis reconnected. Leaderboard caching is active.' : 'Redis connected. Leaderboard caching is active.');
         this.redisUnavailable = false;
       });
     }
@@ -44,7 +44,10 @@ export class Store {
       const result = await client.query<{ value: string }>("SELECT value FROM settings WHERE key = 'guild'");
       if (result.rows[0]?.value !== guild) throw new Error('Use a dedicated database for each Discord server.');
     });
-    if (this.redis) void this.redis.connect().catch(error => this.warnRedisUnavailable(error));
+  }
+
+  connectRedis() {
+    if (this.redis && !this.redis.isOpen) void this.redis.connect().catch(error => this.warnRedisUnavailable(error));
   }
 
   private warnRedisUnavailable(error: unknown) {

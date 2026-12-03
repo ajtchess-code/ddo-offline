@@ -21,7 +21,7 @@ The launcher records a revision only after Discord login and command registratio
 
 Set `REDIS_URL=redis://127.0.0.1:6379` and restart. If Redis is already listening locally, the bot uses it. Otherwise it starts an installed `redis-server` or downloads and verifies the official Redis Alpine image runtime, then caches the required files under `.ddo-runtime/redis`. This runs as the bot user on Linux x64 or arm64 and needs `tar` plus outbound Docker Hub access. It does not require root or the Docker CLI. The cache binds only to loopback, has a 32 MB Redis data limit, and keeps no Redis data on disk. PostgreSQL remains the source of truth and serves leaderboard requests while Redis is unavailable.
 
-Use `DDO_LOCAL_REDIS=false` if you manage your own local Redis process. Use a remote URL for a managed Redis instance, or leave `REDIS_URL` blank for PostgreSQL-only operation. A first start may initially log one Redis warning while the runtime downloads. Look for `Local Redis is listening on loopback port 6379` and `Redis reconnected. Leaderboard caching is active.`
+Use `DDO_LOCAL_REDIS=false` if you manage your own local Redis process. Use a remote URL for a managed Redis instance, or leave `REDIS_URL` blank for PostgreSQL-only operation. The bot can log in and serve leaderboard requests from PostgreSQL while local Redis starts. Look for `Local Redis is listening on loopback port 6379` and `Redis connected. Leaderboard caching is active.`
 
 ### Launcher reports, OAuth, and webhooks
 

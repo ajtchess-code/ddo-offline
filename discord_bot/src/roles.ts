@@ -17,12 +17,13 @@ const fingerprint = (asset: Buffer) => createHash('sha256').update(asset).digest
 
 export class CommunityRoles {
   readonly store: Store;
+  private readonly deniedIconEdits = new Map<string, string>();
 
   constructor(store: Store) {
     this.store = store;
   }
 
-  async provision(guild: Guild, applyExistingIcons = false): Promise<string[]> {
+  async provision(guild: Guild, retryDeniedIcons = false): Promise<string[]> {
     return this.store.lock('ddo-role-provision', async db => {
       const roles = await guild.roles.fetch();
       const gradients = guild.features.some(feature => feature === 'ENHANCED_ROLE_COLORS');
@@ -55,23 +56,35 @@ export class CommunityRoles {
         }
         if (savedId !== role.id) await this.store.saveSetting(rankKey(rank.icon), role.id, db);
       }
-      if (icons && applyExistingIcons) {
+      if (icons) {
         for (const target of iconRoles) {
           const role = roles.get(target.id);
           if (!role) {
             warnings.push(`Missing Discord role for ${target.icon}.`);
             continue;
           }
+          if (!role.editable) {
+            if (!role.icon) warnings.push(`The ${target.icon} role icon requires a manual upload in Discord.`);
+            continue;
+          }
           const asset = await iconAsset(target.icon);
           const hash = fingerprint(asset);
           if (await this.store.setting(`role_art:${role.id}`, db) === `${hash}:${role.icon}`) continue;
+          const signature = `${hash}:${role.icon}:${role.position}:${guild.members.me?.roles.highest.position}`;
+          const denied = `Discord blocked the ${target.icon} icon edit. An administrator can upload the PNG directly.`;
+          if (!retryDeniedIcons && this.deniedIconEdits.get(role.id) === signature) {
+            warnings.push(denied);
+            continue;
+          }
           try {
             const updated = await role.edit({ icon: asset, reason: 'DDO Offline role icon' });
+            this.deniedIconEdits.delete(role.id);
             await this.store.saveSetting(`role_art:${role.id}`, `${hash}:${updated.icon}`, db);
           } catch (error) {
             const code = (error as { code?: number }).code;
             if (![50001, 50013, 50035].includes(code ?? 0)) throw error;
-            warnings.push(`Discord blocked the ${target.icon} icon edit. An administrator can upload the PNG directly.`);
+            this.deniedIconEdits.set(role.id, signature);
+            warnings.push(denied);
           }
         }
       }
