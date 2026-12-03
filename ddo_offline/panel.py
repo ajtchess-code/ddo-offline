@@ -30,13 +30,18 @@ def panel_state(account: str, db_path: Path) -> dict[str, Any]:
     }
 
 
-def handle_panel_api(method: str, path: str, data: dict[str, Any], account: str, db_path: Path) -> Optional[tuple[int, str, str]]:
+def handle_panel_api(method: str, path: str, data: dict[str, Any], account: str, db_path: Path,
+                     ddo_install_dir: Optional[Path] = None) -> Optional[tuple[int, str, str]]:
     """`/api/panel/*` for the web router. Returns None for other paths."""
     if not path.startswith("/api/panel"):
         return None
     try:
         if path == "/api/panel/ping":
             return HTTPStatus.OK, "application/json", json.dumps({"ok": True})
+        if path == "/api/panel/icons":
+            from .panel_icons import icons_or_start_build
+
+            return HTTPStatus.OK, "application/json", json.dumps(icons_or_start_build(db_path, ddo_install_dir))
         if method == "GET" and path == "/api/panel/state":
             return HTTPStatus.OK, "application/json", json.dumps(panel_state(account, db_path))
         if method == "POST" and path == "/api/panel/settings":
@@ -54,70 +59,92 @@ PANEL_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DDO Offline · Panel</title>
 <style>
-:root{--bg:#0c0a0a;--panel:#171112;--panel2:#1f1717;--line:#4a2c1c;--gold:#eed317;--gold2:#c9a24a;--text:#f2ece4;
---muted:#a89a8c;--red:#9c1616;--red2:#c8321e;--green:#2e9e46;--sel:#654321}
+/* Skinned with the player's own launcher artwork (themes\DDO + en\ButtonFont), same rules as DDO.qss. */
+@font-face{font-family:DDOButton;src:url(/panel/theme/ButtonFont.ttf)}
+:root{--gold:#eed317;--gold2:#c9a24a;--text:#fff;--muted:#b8ad9e;--sel:#006400;--hover:#654321;--line:#5a3418}
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(ellipse at top,#2a1412 0,#0c0a0a 60%);color:var(--text);font:13px Tahoma,Verdana,Segoe UI,sans-serif;min-height:100vh}
-header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:2px solid var(--line);background:linear-gradient(#241615,#120c0c)}
-header h1{margin:0;font:bold 20px Georgia,serif;color:var(--gold);letter-spacing:.5px;text-shadow:0 1px 0 #000}
-header .acct{margin-left:auto;color:var(--muted)} header .acct b{color:var(--text)}
-main{display:grid;grid-template-columns:250px 1fr;gap:16px;padding:16px 22px;max-width:1200px;margin:auto}
-.box{background:var(--panel);border:1px solid var(--line);border-radius:4px;box-shadow:inset 0 0 0 1px #000}
-.box h2{margin:0;padding:8px 12px;font:bold 12px Tahoma,sans-serif;text-transform:uppercase;letter-spacing:1px;color:var(--gold2);
- background:linear-gradient(#2b1a17,#1a1010);border-bottom:1px solid var(--line)}
-.chars div{padding:8px 12px;border-bottom:1px solid #2a1c18;cursor:pointer}
-.chars div:hover{background:#2a1d18} .chars div.sel{background:#006400}
-.chars small{display:block;color:var(--muted)} .chars div.sel small{color:#d8f0d8}
-nav.tabs{display:flex;gap:2px;margin-bottom:-1px}
-nav.tabs button{background:#1a1111;color:var(--muted);border:1px solid var(--line);border-bottom:none;padding:8px 16px;cursor:pointer;font:bold 12px Tahoma}
-nav.tabs button.on{background:var(--panel);color:var(--gold)}
-.pane{padding:16px;display:none} .pane.on{display:block}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
-label.f{display:block;color:var(--muted);margin-bottom:4px}
-input[type=number],input[type=text],textarea,select{width:100%;background:#0a0707;color:var(--text);border:1px solid #5a3a24;padding:6px;font:13px Tahoma}
-textarea{height:90px;resize:vertical}
-.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.btn{background:linear-gradient(#cc3412,#760e0a);color:#fff;border:1px solid var(--gold2);padding:7px 18px;font:bold 12px Georgia,serif;cursor:pointer;text-transform:uppercase;letter-spacing:.5px}
-.btn:hover{filter:brightness(1.15)} .btn.dark{background:linear-gradient(#3a2a26,#1a1212)}
-.pl h3{margin:14px 0 6px;color:var(--gold);font:bold 13px Georgia,serif;border-bottom:1px solid var(--line);padding-bottom:4px}
-.pl .item{display:flex;align-items:center;justify-content:space-between;padding:5px 8px;background:var(--panel2);border:1px solid #2c1d18}
-.pips{display:flex;gap:4px} .pip{width:16px;height:16px;border:1px solid var(--gold2);background:#0a0707;cursor:pointer;transform:rotate(45deg)}
-.pip.on{background:radial-gradient(circle,#ffe680,#c98d1c)}
-.toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:var(--panel2);border:1px solid #2c1d18}
-.toggle>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sw{position:relative;width:42px;height:20px;flex:none} .sw input{display:none}
-.sw span{position:absolute;inset:0;background:#3a1010;border:1px solid #6a2a1a;cursor:pointer}
-.sw span:after{content:"";position:absolute;width:14px;height:14px;left:2px;top:2px;background:#bbb;transition:.15s}
-.sw input:checked+span{background:#0f4a14;border-color:#2e9e46} .sw input:checked+span:after{left:24px;background:#fff}
-.ent{max-height:520px;overflow:auto;padding-right:4px}
-.ent h3{margin:12px 0 6px;color:var(--gold2);font:bold 12px Tahoma;text-transform:uppercase}
-.muted{color:var(--muted)} .ok{color:#6fdc84} .err{color:#ff7b6b}
-#toast{position:fixed;right:18px;bottom:18px;background:#1b1210;border:1px solid var(--gold2);padding:10px 14px;display:none}
-.rate{display:flex;gap:6px;flex-wrap:wrap} .rate button{background:#1a1111;border:1px solid var(--line);color:var(--text);padding:4px 10px;cursor:pointer}
-.rate button.on{background:var(--sel);color:yellow}
-::-webkit-scrollbar{width:16px} ::-webkit-scrollbar-track{background:#390a02;border:1px solid #363636} ::-webkit-scrollbar-thumb{background:#6b2614;border:1px solid #363636}
+html{background:#000}
+body{margin:0;color:var(--text);font:8.5pt Tahoma,Verdana,"MS Shell Dlg 2",sans-serif;min-height:100vh;
+ background:#000 url(/panel/theme/Mainform_background.png) center top/cover fixed}
+body:before{content:"";position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:-1}
+.frame{max-width:1180px;margin:18px auto;border-style:solid;border-width:32px 40px 38px 40px;
+ border-image:url(/panel/theme/CTL_BG.png) 32 82 38 85 fill stretch;background:#000;min-height:640px}
+header{display:flex;align-items:center;gap:14px;height:26px;padding:0 12px;margin:-14px -12px 12px;
+ background:#1a0c07 url(/panel/theme/Popup_TitleBar.png) center/100% 100%}
+header h1{margin:0;font:bold 11pt Georgia,"Times New Roman",serif;color:rgb(255,209,0);text-shadow:0 1px 1px #000}
+header .sub{color:#d8c9a8;font-size:8pt}
+header .acct{margin-left:auto;color:#d8c9a8} header .acct b{color:#fff}
+main{display:grid;grid-template-columns:230px 1fr;gap:14px}
+.box{background:#000;border:1px solid #363636}
+.box h2{margin:0;padding:5px 8px;font:bold 8.5pt Tahoma;color:#fff;background:#000;border-bottom:1px solid #363636}
+.chars div{padding:3px 6px;cursor:pointer;line-height:15px}
+.chars div:hover{background:var(--hover);color:yellow}
+.chars div.sel{background:var(--sel);font-weight:bold;color:#fff}
+.chars small{display:block;color:#c9c9c9;font-weight:normal}
+nav.tabs{display:flex;gap:4px;margin-bottom:8px}
+.btn,nav.tabs button{font-family:DDOButton,Georgia,serif;font-size:10pt;color:#fff;text-transform:uppercase;letter-spacing:.3px;
+ min-width:109px;height:30px;padding:0 14px;border:0;cursor:pointer;text-shadow:1px 1px 1px #000;
+ background:url(/panel/theme/Button_Normal.png) center/100% 100% no-repeat}
+.btn:hover,nav.tabs button:hover{background-image:url(/panel/theme/Button_Over.png)}
+.btn:active,nav.tabs button.on{background-image:url(/panel/theme/Button_Pressed.png)}
+nav.tabs button.on{color:yellow}
+.pane{padding:12px;display:none;border:1px solid #363636;min-height:520px;background:rgba(0,0,0,.88)} .pane.on{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px 12px}
+label.f{display:block;color:#fff;margin-bottom:3px}
+input[type=number],input[type=text],textarea{width:100%;background:#000;color:#fff;border:1px solid #666;padding:3px 5px;font:8.5pt Tahoma}
+input:focus,textarea:focus{outline:1px solid var(--gold2)}
+textarea{height:80px;resize:vertical}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pl h3,.ent h3{margin:12px 0 4px;color:var(--gold);font:bold 9pt Tahoma}
+.pl .item{display:flex;align-items:center;justify-content:space-between;padding:3px 6px;background:#000}
+.pl .item:hover{background:var(--hover);color:yellow}
+.gi{width:32px;height:32px;flex:none;border:1px solid #8a6a2a;box-shadow:0 0 0 1px #000;background:#140b06 center/cover;image-rendering:auto}
+.gi.none{background:radial-gradient(circle at 50% 40%,#3a2614,#0a0604)}
+.pl .item .nm{display:flex;align-items:center;gap:8px}
+.pl .item.has .gi{border-color:var(--gold);box-shadow:0 0 6px rgba(238,211,23,.45)}
+.pl .item:not(.has) .gi{filter:grayscale(.75) brightness(.6)}
+.chars .ci{display:flex;align-items:center;gap:7px} .chars .gi{width:24px;height:24px}
+#iconnote{margin-left:12px;color:#9e9f28;font-size:8pt}
+.pips{display:flex;gap:5px} .pip{width:11px;height:11px;border:1px solid var(--gold2);background:#000;cursor:pointer;transform:rotate(45deg)}
+.pip.on{background:radial-gradient(circle,#fff6b0,#d39b1d 70%)}
+.toggle{display:flex;align-items:center;gap:6px;padding:2px 6px;cursor:pointer}
+.toggle:hover{background:var(--hover);color:yellow}
+.toggle>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.toggle input{accent-color:#2e9e46;margin:0;flex:none}
+.ent{max-height:470px;overflow:auto;padding-right:4px}
+.muted{color:var(--muted)} .ok{color:#55aa00} .err{color:#ff4040}
+.status{color:#9e9f28}
+#toast{position:fixed;right:24px;bottom:24px;background:#000;border:2px solid gold;border-radius:5px;padding:8px 14px;display:none;font-weight:bold}
+.rate{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.rate button{background:#333;border:1px solid #000;color:#fff;padding:2px 10px;cursor:pointer;font:8.5pt Tahoma}
+.rate button:hover,.rate button.on{background:var(--hover);color:yellow}
+::-webkit-scrollbar{width:16px;height:16px} ::-webkit-scrollbar-track{background:#390a02;border:1px solid #363636}
+::-webkit-scrollbar-thumb{background:#6e2410;border:1px solid #363636} ::-webkit-scrollbar-button{background:#390a02;height:16px}
 </style></head>
-<body>
-<header><h1>DDO Offline &mdash; Panel</h1><span class="muted">Server settings &amp; character editor</span>
-<span class="acct">Account: <b id="acct">&hellip;</b></span></header>
+<body><div class="frame">
+<header><h1>DDO Offline &mdash; Panel</h1><span class="sub">Server settings &amp; character editor</span>
+<span id="iconnote"></span><span class="acct">Account: <b id="acct">&hellip;</b></span></header>
+<nav class="tabs">
+ <button data-t="char" class="on">Character</button><button data-t="lives">Past Lives</button>
+ <button data-t="server">Server</button><button data-t="ent">Unlocks</button>
+</nav>
 <main>
- <section class="box"><h2>Characters</h2><div class="chars" id="chars"><div class="muted">Loading&hellip;</div></div></section>
+ <section class="box"><h2>Characters:</h2><div class="chars" id="chars"><div class="muted">Loading&hellip;</div></div></section>
  <section>
-  <nav class="tabs">
-   <button data-t="char" class="on">Character</button><button data-t="lives">Past Lives</button>
-   <button data-t="server">Server Settings</button><button data-t="ent">Expansions &amp; Packs</button>
-  </nav>
-  <div class="box">
-   <div class="pane on" id="p-char"></div>
-   <div class="pane" id="p-lives"></div>
-   <div class="pane" id="p-server"></div>
-   <div class="pane" id="p-ent"></div>
-  </div>
+  <div class="pane on" id="p-char"></div>
+  <div class="pane" id="p-lives"></div>
+  <div class="pane" id="p-server"></div>
+  <div class="pane" id="p-ent"></div>
  </section>
 </main>
+</div>
 <div id="toast"></div>
 <script>
-let S=null, sel=null;
+let S=null, sel=null, ICONS={};
+function gi(label){const d=ICONS[label];return d?`<span class="gi" style="background-image:url(/api/store/icon/${d}.png)"></span>`:'<span class="gi none"></span>'}
+async function loadIcons(){try{const r=await api('/api/panel/icons');ICONS=r.icons||{};
+ $('iconnote').textContent=r.ready?'':'Loading icons from your DDO client\u2026';
+ if(S){renderChars();renderLives()} if(!r.ready) setTimeout(loadIcons,4000)}catch(e){}}
 const $=id=>document.getElementById(id);
 const pretty=n=>String(n).replace(/^(Expansion|AdventurePack|Race|Class|VIP)_/,'').replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -131,7 +158,7 @@ async function load(){S=await api('/api/panel/state');$('acct').textContent=S.ac
 function cur(){return S.characters.find(c=>c.iid===sel)}
 function renderChars(){const el=$('chars');
  if(!S.characters.length){el.innerHTML='<div class="muted" style="cursor:default">No characters yet. Create one in game, then come back.</div>';return}
- el.innerHTML=S.characters.map(c=>`<div data-i="${c.iid}" class="${c.iid===sel?'sel':''}"><b>${esc(c.name)}</b><small>Level ${c.level} ${esc(c.class_name)}</small></div>`).join('');
+ el.innerHTML=S.characters.map(c=>`<div data-i="${c.iid}" class="ci ${c.iid===sel?'sel':''}">${gi('class:'+c.class_name)}<span><b>${esc(c.name)}</b><small>Level ${c.level} ${esc(c.class_name)}</small></span></div>`).join('');
  el.querySelectorAll('[data-i]').forEach(d=>d.onclick=()=>{sel=d.dataset.i;renderChars();renderChar();renderLives()})}
 function needChar(el){if(cur())return false;el.innerHTML='<p class="muted">Pick a character on the left.</p>';return true}
 function renderChar(){const el=$('p-char');if(needChar(el))return;const c=cur();
@@ -140,21 +167,21 @@ function renderChar(){const el=$('p-char');if(needChar(el))return;const c=cur();
   <div><label class="f">Experience</label><input type="number" id="c-xp" min="0" value="${c.xp}"></div>
   <div><label class="f">Gold (pp/gp total)</label><input type="number" id="c-gold" min="0" value="${c.gold}"></div></div>
   <p><label class="f">Notes</label><textarea id="c-notes">${esc(c.notes)}</textarea></p>
-  <div class="row"><button class="btn" id="c-save">Save character</button><span class="muted">Changes apply the next time ${esc(c.name)} enters the world.</span></div>`;
+  <div class="row"><button class="btn" id="c-save">Save character</button><span class="status">Changes apply the next time ${esc(c.name)} enters the world.</span></div>`;
  $('c-save').onclick=()=>saveChar({level:+$('c-level').value,xp:+$('c-xp').value,gold:+$('c-gold').value,notes:$('c-notes').value})}
 async function saveChar(changes){try{const r=await api('/api/panel/character',{iid:sel,changes});
  Object.assign(cur(),r.character);renderChars();renderChar();renderLives();toast('Saved '+r.character.name)}catch(e){toast(e.message,true)}}
 const KIND={heroic:'Heroic Past Lives',racial:'Racial Past Lives',iconic:'Iconic Past Lives',epic:'Epic Past Lives'};
 function renderLives(){const el=$('p-lives');if(needChar(el))return;const c=cur(),pl=c.past_lives||{};
  el.innerHTML='<div class="pl">'+Object.keys(KIND).map(k=>`<h3>${KIND[k]}</h3><div class="grid">`+
-  S.past_life_options[k].map(n=>{const v=(pl[k]||{})[n]||0;return `<div class="item"><span>${esc(n)}</span><span class="pips" data-k="${k}" data-n="${esc(n)}">`+
+  S.past_life_options[k].map(n=>{const v=(pl[k]||{})[n]||0;return `<div class="item ${v?'has':''}"><span class="nm">${gi(k+':'+n)}<span>${esc(n)}</span></span><span class="pips" data-k="${k}" data-n="${esc(n)}">`+
    [1,2,3].map(i=>`<span class="pip ${i<=v?'on':''}" data-v="${i}" title="${i} life${i>1?'s':''}"></span>`).join('')+'</span></div>'}).join('')+'</div>').join('')+
-  '<p class="row" style="margin-top:14px"><button class="btn dark" id="pl-clear">Clear all</button><span class="muted">Click a gem to set how many lives (click the top gem again to remove one).</span></p></div>';
+  '<p class="row" style="margin-top:14px"><button class="btn" id="pl-clear">Clear all</button><span class="status">Click a gem to set how many lives (click the top gem again to remove one).</span></p></div>';
  el.querySelectorAll('.pips').forEach(p=>p.querySelectorAll('.pip').forEach(g=>g.onclick=()=>{
   const k=p.dataset.k,n=p.dataset.n,next=JSON.parse(JSON.stringify(cur().past_lives||{}));next[k]=next[k]||{};
   const now=next[k][n]||0,v=+g.dataset.v;next[k][n]=(now===v)?v-1:v;saveChar({past_lives:next})}));
  $('pl-clear').onclick=()=>saveChar({past_lives:{}})}
-function sw(id,on){return `<label class="sw"><input type="checkbox" id="${id}" ${on?'checked':''}><span></span></label>`}
+function sw(id,on){return `<input type="checkbox" id="${id}" ${on?'checked':''}>`}
 function renderServer(){const s=S.settings,el=$('p-server');
  const rates=[0.5,1,2,3,5,10,25];
  el.innerHTML=`<div class="grid">
@@ -164,10 +191,10 @@ function renderServer(){const s=S.settings,el=$('p-server');
   <div><label class="f">DDO Points</label><input type="number" id="s-dp" min="0" value="${s.ddo_points}">
    <div class="rate" style="margin-top:6px">${[1000,5000,25000].map(p=>`<button data-p="${p}">+${p.toLocaleString()}</button>`).join('')}</div></div></div>
   <div class="grid" style="margin-top:14px">
-   <div class="toggle"><span>VIP subscription</span>${sw('s-vip',s.vip)}</div>
-   <div class="toggle"><span>Premium account</span>${sw('s-prem',s.premium)}</div>
-   <div class="toggle"><span>Store charges DDO Points</span>${sw('s-charge',s.store_charges_points)}</div></div>
-  <p class="muted">The experience rate counts for monsters, quests and store tomes. In a Co-Op session each player keeps their own rates.
+   <label class="toggle">${sw('s-vip',s.vip)}<span>VIP subscription</span></label>
+   <label class="toggle">${sw('s-prem',s.premium)}<span>Premium account</span></label>
+   <label class="toggle">${sw('s-charge',s.store_charges_points)}<span>Store charges DDO Points</span></label></div>
+  <p class="status">The experience rate counts for monsters, quests and store tomes. In a Co-Op session each player keeps their own rates.
   VIP and unlock changes apply at your next login.</p>
   <div class="row"><button class="btn" id="s-save">Save settings</button></div>`;
  el.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{$('s-xp').value=b.dataset.r;el.querySelectorAll('[data-r]').forEach(x=>x.classList.toggle('on',x===b))});
@@ -180,15 +207,40 @@ function renderEnt(){const el=$('p-ent'),off=new Set(S.settings.disabled_entitle
  const groups={};S.entitlements.forEach(e=>(groups[e.group]=groups[e.group]||[]).push(e));
  const order=['Expansions','Adventure Packs','Races','Classes','VIP','Storage','Builds','Other'];
  el.innerHTML=`<div class="row"><input type="text" id="e-q" placeholder="Filter unlocks&hellip;" style="max-width:280px">
-  <button class="btn dark" id="e-all">All on</button><button class="btn" id="e-save">Save unlocks</button></div><div class="ent" id="e-list">`+
+  <button class="btn" id="e-all">All on</button><button class="btn" id="e-save">Save unlocks</button></div><div class="ent" id="e-list">`+
   order.filter(g=>groups[g]).map(g=>`<h3>${g} (${groups[g].length})</h3><div class="grid">`+groups[g].map(e=>
-   `<div class="toggle" data-name="${esc(e.name.toLowerCase())}"><span title="${esc(e.name)}">${esc(pretty(e.name))}</span>${sw('e-'+e.id,!off.has(e.id))}</div>`).join('')+'</div>').join('')+'</div>';
+   `<label class="toggle" data-name="${esc(e.name.toLowerCase())}">${sw('e-'+e.id,!off.has(e.id))}<span title="${esc(e.name)}">${esc(pretty(e.name))}</span></label>`).join('')+'</div>').join('')+'</div>';
  $('e-q').oninput=()=>{const q=$('e-q').value.toLowerCase();el.querySelectorAll('.toggle').forEach(t=>t.style.display=t.dataset.name.includes(q)?'':'none')};
  $('e-all').onclick=()=>el.querySelectorAll('#e-list input').forEach(i=>i.checked=true);
  $('e-save').onclick=()=>saveSettings({disabled_entitlements:S.entitlements.filter(e=>!$('e-'+e.id).checked).map(e=>e.id)})}
 setInterval(()=>fetch('/api/panel/ping').catch(()=>{}),60000);
+loadIcons();
 load().catch(e=>{document.querySelector('main').innerHTML='<p class="err">Could not load the panel: '+esc(e.message)+'</p>'});
 </script></body></html>"""
+
+
+_THEME_FILES = {
+    "Mainform_background.png": r"themes\DDO\Mainform_background.png",
+    "CTL_BG.png": r"themes\DDO\CTL_BG.png",
+    "Popup_TitleBar.png": r"themes\DDO\Popup_TitleBar.png",
+    "Button_Normal.png": r"themes\DDO\Button_Normal.png",
+    "Button_Over.png": r"themes\DDO\Button_Over.png",
+    "Button_Pressed.png": r"themes\DDO\Button_Pressed.png",
+    "ButtonFont.ttf": r"en\ButtonFont.en.ttf",
+}
+
+
+def theme_asset(ddo_install_dir: Optional[Path], name: str) -> Optional[tuple[str, bytes]]:
+    """One of the launcher's own theme images/fonts from the player's DDO folder (fixed list only)."""
+    rel = _THEME_FILES.get(name)
+    if not rel or not ddo_install_dir:
+        return None
+    p = Path(ddo_install_dir).joinpath(*rel.split("\\"))
+    try:
+        data = p.read_bytes()
+    except OSError:
+        return None
+    return ("font/ttf" if name.endswith(".ttf") else "image/png"), data
 
 
 def serve_panel(cfg, port: int = PANEL_PORT, idle_minutes: float = 30.0, open_browser: bool = True) -> int:

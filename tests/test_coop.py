@@ -295,3 +295,62 @@ class TestPanelApi(unittest.TestCase):
             # The store now charges real prices against the balance (100 DP is not enough).
             code, _, body = r.handle_post("/api/store/buy", json.dumps({"item_id": "supreme_tome_8"}).encode())
             self.assertEqual(code, 402, body)
+
+
+class TestPanelIcons(unittest.TestCase):
+    def test_icons_come_from_the_record_named_by_the_feat(self):
+        from unittest import mock
+
+        from ddo_offline import panel_icons
+        from ddo_offline.dat_reader import DatFileEntry
+
+        table = 0x25000ABC
+        strings = [(table, 0x11, "Past Life: Fighter"), (table, 0x12, "Fighter"), (table, 0x13, "Racial Past Life: Elf")]
+        ref = lambda tok: b"\x00" + struct.pack("<II", tok, table) + b"\x00"
+        records = {
+            # Fighter class: name first, a 32x32 icon and a 105x105 store-size picture.
+            0x79000001: b"\x01\x00\x00\x79\x01\x02" + ref(0x12) + struct.pack("<I", 0x41000105) + struct.pack("<I", 0x41000032),
+            # The Past Life feat, and an unrelated record that only mentions it late with a bigger icon.
+            0x79000002: b"\x02\x00\x00\x79" + ref(0x11) + struct.pack("<I", 0x41000020),
+            0x79000003: b"\x03\x00\x00\x79" + b"\x00" * 300 + ref(0x11) + struct.pack("<I", 0x41000064),
+            0x79000004: b"\x04\x00\x00\x79" + ref(0x13),  # no icon at all
+        }
+        sizes = {0x41000105: 105, 0x41000032: 32, 0x41000020: 32, 0x41000064: 64}
+
+        class FakeArchive:
+            def __init__(self, path):
+                self.surface = str(path).endswith("client_surface.dat")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def iter_entries(self):
+                return [DatFileEntry(did=d, offset=0, size=len(r)) for d, r in records.items()]
+
+            def find_entry(self, did):
+                return DatFileEntry(did=did, offset=0, size=24) if did in sizes else None
+
+            def read_entry_data(self, entry, decompress=True):
+                if self.surface:
+                    n = sizes[entry.did]
+                    return struct.pack("<IIIIII", entry.did, 0, n, n, 21, 0)
+                return records[entry.did]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "save.db"
+            conn = sqlite3.connect(str(db))
+            conn.execute("CREATE TABLE localized_strings (table_did INTEGER, token_id INTEGER, text TEXT)")
+            conn.executemany("INSERT INTO localized_strings VALUES (?,?,?)", strings)
+            conn.commit()
+            conn.close()
+            self.assertIsNone(panel_icons.cached_icons(db))
+            with mock.patch("ddo_offline.dat_reader.TurbineDatArchive", FakeArchive):
+                icons = panel_icons.build_icon_index(db, Path(tmp))
+            self.assertEqual(icons["class:Fighter"], "41000032")
+            self.assertEqual(icons["heroic:Fighter"], "41000020")
+            self.assertNotIn("racial:Elf", icons)
+            self.assertEqual(panel_icons.cached_icons(db), icons)
+            self.assertEqual(panel_icons.icons_or_start_build(db, Path(tmp))["icons"], icons)

@@ -460,6 +460,7 @@ class OfflineWebRouter:
         self.teleport_handler = teleport_handler
         self.store_grant_handler = store_grant_handler
         self.icon_provider = DatIconProvider(ddo_install_dir=ddo_install_dir)
+        self.ddo_install_dir = ddo_install_dir
 
     def handle_get(self, raw_path: str) -> Optional[tuple[int, str, str | bytes]]:
         parsed = urllib.parse.urlsplit(raw_path)
@@ -480,7 +481,15 @@ class OfflineWebRouter:
         if path.startswith("/api/panel"):
             from .panel import handle_panel_api
 
-            return handle_panel_api("GET", path, {}, self.panel_account, self.db_path)
+            return handle_panel_api("GET", path, {}, self.panel_account, self.db_path, self.ddo_install_dir)
+
+        if path.startswith("/panel/theme/"):
+            from .panel import theme_asset
+
+            asset = theme_asset(self.ddo_install_dir, path.rsplit("/", 1)[-1])
+            if asset is None:
+                return HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", "Not found"
+            return HTTPStatus.OK, asset[0], asset[1]
 
         if path.startswith("/api/store/icon/"):
             slug = path.rsplit("/", 1)[-1]
@@ -696,7 +705,7 @@ class OfflineWebRouter:
         if path.startswith("/api/panel"):
             from .panel import handle_panel_api
 
-            return handle_panel_api("POST", path, data, self.panel_account, self.db_path)
+            return handle_panel_api("POST", path, data, self.panel_account, self.db_path, self.ddo_install_dir)
 
         try:
             with OfflineRulesDB(self.db_path) as db:
