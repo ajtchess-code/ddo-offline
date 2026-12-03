@@ -36,6 +36,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "tome_cha_8",
+        "item_did": 0x7002FED2,  # real item delivered to the backpack
         "name": "+8 Tome of Charisma",
         "category": "Character",
         "special": True,
@@ -51,6 +52,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "tome_con_8",
+        "item_did": 0x7002FED0,  # real item delivered to the backpack
         "name": "+8 Tome of Constitution",
         "category": "Character",
         "special": True,
@@ -66,6 +68,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "tome_str_8",
+        "item_did": 0x7002FECF,  # real item delivered to the backpack
         "name": "+8 Tome of Strength",
         "category": "Character",
         "special": True,
@@ -81,6 +84,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "tome_dex_8",
+        "item_did": 0x7002FED6,  # real item delivered to the backpack
         "name": "+8 Tome of Dexterity",
         "category": "Character",
         "special": True,
@@ -96,6 +100,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "tome_int_8",
+        "item_did": 0x7002FED1,  # real item delivered to the backpack
         "name": "+8 Tome of Intelligence",
         "category": "Character",
         "special": True,
@@ -111,6 +116,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "tome_wis_8",
+        "item_did": 0x7002FED9,  # real item delivered to the backpack
         "name": "+8 Tome of Wisdom",
         "category": "Character",
         "special": True,
@@ -171,6 +177,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "greater_xp_elixir",
+        "item_did": 0x7000C28D,  # real item delivered to the backpack
         "name": "Greater Experience Elixir",
         "category": "Xp & Loot Boosts",
         "special": False,
@@ -186,6 +193,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "rest_eladrin",
+        "item_did": 0x7000CD4A,  # real item delivered to the backpack
         "name": "Rest of the Eladrin",
         "category": "Healing & Magic",
         "special": False,
@@ -201,6 +209,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "major_mnemonic",
+        "item_did": 0x70003E8E,  # real item delivered to the backpack
         "name": "Major Mnemonic Enhancer (x5)",
         "category": "Healing & Magic",
         "special": False,
@@ -321,6 +330,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "true_heart_wood",
+        "item_did": 0x7000D8D2,  # real item delivered to the backpack
         "name": "True Druidic Heart of Wood",
         "category": "Character",
         "special": False,
@@ -336,6 +346,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "lesser_heart_20",
+        "item_did": 0x7000D8D6,  # real item delivered to the backpack
         "name": "Lesser Heart of Wood +20",
         "category": "Character",
         "special": False,
@@ -351,6 +362,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
     },
     {
         "id": "bag_ingredients",
+        "item_did": 0x70013E98,  # real item delivered to the backpack
         "name": "Colossal Ingredients Bag",
         "category": "Account",
         "special": False,
@@ -543,6 +555,7 @@ class OfflineWebRouter:
                                     "featured": False,
                                     "art": "gem",
                                     "icon_did": f"{ent_icon:08x}" if ent_icon else "",
+                                    "item_did": int(ent.get("dat_did") or 0),
                                     "price_dp": 0,
                                     "orig_dp": 195,
                                     "effect": "item",
@@ -680,6 +693,7 @@ class OfflineWebRouter:
                             "price_dp": 0,
                             "effect": str(data.get("effect", "item")),
                             "value": int(data.get("value", 1) or 1),
+                            "item_did": int(data.get("item_did", 0) or 0),
                         }
                     conn = sqlite3.connect(str(self.db_path))
                     try:
@@ -1635,6 +1649,7 @@ async function deliverItem(it) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       item_id: it.id, name: it.name, category: it.category, effect: it.effect, value: it.value,
+      item_did: it.item_did || 0,
     }),
   });
   return await resp.json();
