@@ -11,6 +11,7 @@ from the offline server. Output: one JSON record per datagram with the packet *d
 - `strings`: localized string tokens resolved against the player's `localized_strings` table
   (quest names, dialogue lines, objectives, score cards), when the database is available
 - `ui`: UI message channel (`02 40` / `02 50`) message type, e.g. dialogue / objective / banner
+- `entity_moves`: NPC/monster movement (`03 00 02 <seq> <iid> 53`): position, room, velocity, yaw
 - `spawn`: entity creation (`04 00 <iid> .. 80 83`) with its DID
 - `marker`: notes typed during recording (or `!mark` in game)
 
@@ -27,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
-from .ddo_world_flow import parse_physics_75, split_world_packet
+from .ddo_world_flow import parse_entity_53, parse_physics_75, split_world_packet
 from .huffman import DDO_WORLD_C2S_GUID, DDO_WORLD_S2C_GUID, TurbineHuffmanDecoder
 from .pcap_analyzer import iter_pcap_udp
 from .turbine_protocol import TurbineHeader
@@ -254,6 +255,12 @@ def annotate(
     texts: list[str] = []
     strings: list[str] = []
     for h, d in pieces:
+        if direction == "S->C" and h[:3] == b"\x03\x00\x02" and len(h) >= 14 and h[13] == 0x53:
+            mv = parse_entity_53(d)
+            if mv is not None:
+                mv = {k: v for k, v in mv.items() if k != "time"}
+                mv["iid"] = h[5:13].hex()
+                notes.setdefault("entity_moves", []).append(mv)
         if direction == "S->C":
             ui = decode_ui_message(h, d)
             if ui is not None:

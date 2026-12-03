@@ -39,6 +39,7 @@ ACTION_ZONE_HANDOFF = bytes([0x00, 0x00, 0x08, 0x02])
 _REF_IIDS = (
     bytes.fromhex("e014080000002a02"),  # Litefoot (ddo_korthos.pcapng)
     bytes.fromhex("4815080000002a02"),  # Bigsorcer (ddo_caster_gameplay.pcapng)
+    bytes.fromhex("2817080000002a02"),  # live Grotto run (data/quests/the_grotto.json.gz)
 )
 _REF_IID = _REF_IIDS[0]
 _REF_ENTITY_DID = bytes.fromhex("12020070")
@@ -697,6 +698,102 @@ def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) 
         return candidate
     return data_dir / "grotto_zone_spawn.json.gz"
 
+# Entity movement/transform: `03 00 02 <u16 seq> <8B iid> 53 <u16 len>` (per-entity sequence).
+# Body: `00 <flags> <f64 server_time> <mode> [fields by flags] <landblock u32> <pos_flags u8>
+#        [room u16 if pos_flags & 8] <f32 x y z> <yaw u8 | quaternion f32x4 if mode & 0x10> <pos_seq u8>`
+# flags: 0x08 u8 motion state, 0x10 vx, 0x20 vy, 0x40 vz (f32 each, in that order), 0x01 u32 (players),
+#        0x02 / 0x04 carry no data. mode 0x04 = attach to a parent object instead of a world position.
+# Verified on 14,424 live messages (every one consumed exactly, all coordinates in range).
+ENTITY_53_STATE = 0x08
+ENTITY_53_VX = 0x10
+ENTITY_53_VY = 0x20
+ENTITY_53_VZ = 0x40
+ENTITY_53_U01 = 0x01
+
+
+def parse_entity_53(data: bytes) -> Optional[dict[str, object]]:
+    """Decode the body of a `03 00 02 <seq> <iid> 53` entity movement/transform update."""
+    try:
+        if len(data) < 11 or data[0] != 0:
+            return None
+        f = data[1]
+        out: dict[str, object] = {"flags": f, "time": struct.unpack_from("<d", data, 2)[0], "mode": data[10]}
+        p = 11
+        if data[10] & 0x04:
+            out["parent_iid"] = data[p : p + 8].hex()
+            out["attach"] = data[p + 8 :].hex()
+            return out
+        if f & ENTITY_53_STATE:
+            out["state"] = data[p]
+            p += 1
+        for bit, key in ((ENTITY_53_VX, "vx"), (ENTITY_53_VY, "vy"), (ENTITY_53_VZ, "vz")):
+            if f & bit:
+                out[key] = struct.unpack_from("<f", data, p)[0]
+                p += 4
+        if f & ENTITY_53_U01:
+            out["u01"] = struct.unpack_from("<I", data, p)[0]
+            p += 4
+        out["landblock"] = struct.unpack_from("<I", data, p)[0]
+        pos_flags = data[p + 4]
+        out["pos_flags"] = pos_flags
+        p += 5
+        if pos_flags & 0x08:
+            out["room"] = struct.unpack_from("<H", data, p)[0]
+            p += 2
+        out["x"], out["y"], out["z"] = struct.unpack_from("<fff", data, p)
+        p += 12
+        if data[10] & 0x10:
+            out["quat"] = struct.unpack_from("<ffff", data, p)
+            p += 16
+        else:
+            out["yaw"] = data[p]
+            p += 1
+        if p < len(data):
+            out["pos_seq"] = data[p]
+        return out
+    except (struct.error, IndexError):
+        return None
+
+
+def build_entity_move_53(
+    seq_u16: int,
+    iid: bytes,
+    landblock: int,
+    x: float,
+    y: float,
+    z: float,
+    yaw_byte: int,
+    *,
+    pos_flags: int = 0,
+    room: Optional[int] = None,
+    vx: Optional[float] = None,
+    vy: Optional[float] = None,
+    vz: Optional[float] = None,
+    state: Optional[int] = None,
+    game_time: Optional[float] = None,
+    pos_seq: int = 0,
+) -> bytes:
+    """Build a `03 00 02 <seq> <iid> 53` movement update (an NPC walking, a monster chasing)."""
+    flags = 0x04
+    body = b""
+    if state is not None:
+        flags |= ENTITY_53_STATE
+        body += bytes([state & 0xFF])
+    for bit, val in ((ENTITY_53_VX, vx), (ENTITY_53_VY, vy), (ENTITY_53_VZ, vz)):
+        if val is not None:
+            flags |= bit
+            body += struct.pack("<f", float(val))
+    if room is not None:
+        pos_flags |= 0x08
+    pos = struct.pack("<I", landblock & 0xFFFFFFFF) + bytes([pos_flags & 0xFF])
+    if pos_flags & 0x08:
+        pos += struct.pack("<H", (room or 0) & 0xFFFF)
+    pos += struct.pack("<fff", float(x), float(y), float(z)) + bytes([yaw_byte & 0xFF, pos_seq & 0xFF])
+    t_val = float(game_time) if game_time is not None else turbine_server_time()
+    data = bytes([0x00, flags]) + struct.pack("<d", t_val) + b"\x00" + body + pos
+    hdr = b"\x03\x00\x02" + struct.pack("<H", seq_u16 & 0xFFFF) + iid[:8] + b"\x53" + struct.pack("<H", len(data))
+    return hdr + data
+
 
 def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     """Decode the body of a server `03 40 05 <seq> 75` physics reply.
@@ -753,6 +850,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
     max_0240 = 0
     max_0340_05 = 0
     entity_max: dict[bytes, int] = {}
+    entity_0300_max: dict[bytes, int] = {}
     cell_id = 0x578C65DF
     x, y, z = 48.0, 121.0, 208.5
     yaw = 0xEA
@@ -777,6 +875,11 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                 # `-1` default: an entity whose only update is #0 must still be recorded (next = 1).
                 if eseq > entity_max.get(eiid, -1):
                     entity_max[eiid] = eseq
+            elif len(h) >= 13 and h[:3] == b"\x03\x00\x02":
+                eiid = h[5:13]
+                eseq = struct.unpack_from("<H", h, 3)[0]
+                if eseq > entity_0300_max.get(eiid, -1):
+                    entity_0300_max[eiid] = eseq
             elif len(h) >= 6 and h[:3] == b"\x03\x40\x05":
                 max_0340_05 = max(max_0340_05, struct.unpack_from("<H", h, 3)[0])
                 if h[5] == 0x75:
@@ -805,6 +908,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
         "next_0240": (max_0240 + 1) & 0xFFFF or 1,
         "next_0340_05": (max_0340_05 + 1) & 0xFFFF or 1,
         "entity_next": {k: ((v + 1) & 0xFFFF or 1) for k, v in entity_max.items()},
+        "entity_0300_next": {k: ((v + 1) & 0xFFFF or 1) for k, v in entity_0300_max.items()},
         "cell_id": cell_id,
         "x": float(x),
         "y": float(y),

@@ -167,7 +167,8 @@ class TestWorldFlow(unittest.TestCase):
             cseq += 1
             self.assertLess(cseq, 30, "Grotto streaming should finish well within 30 batches")
 
-        self.assertEqual(total_grotto_pkts, 328)
+        # 328 before the other-players social feed was stripped from the data (3 entries held only that).
+        self.assertEqual(total_grotto_pkts, 325)
         self.assertTrue(zsession.zone_spawn_done)
 
         # 6. Simulate live client movement packet (`03 40 02 ... 27 2e`) in 3D The Grotto!

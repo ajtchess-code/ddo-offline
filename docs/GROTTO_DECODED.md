@@ -68,13 +68,35 @@ Trailer: `10 01 00 00 00 [b5] [b6] 00 00 [b9] [b10] [b11] 04 00 00 00 <f32>`
 - b6 = `10` while moving.
 - b11: `0x0c` throughout the Grotto, `0x04` after the quest buff is removed at completion, `0x14` from
   Korthos onward. It looks like an effect bitfield. The server's current constant is fine per zone.
-- b5: usually `0x08`. It drops to `0x00` after a few seconds standing still in some rooms (for example,
-  resting at the shrine) and briefly shows `0x20`/`0x28` in two later zones. Cause not yet identified.
+- b5: `0x08` normally. The bit clears while the player is busy with a timed action ("Using...",
+  "Searching...", "Opening...", "Resting..."). 90% of cleared replies fall within 15 s of one, and 40 of
+  57 clear periods start within 3 s of one. `0x20` shows up briefly in two later zones.
 
-## Still needs work on the server side
+## Now on the server
 
-- Send the objective/banner/journal messages above on each trigger. Today only the Jeets beach
-  dialogue is scripted.
-- Script the three Grotto conversations (Cellimas ×2, Jeets at the trap) and the score card panel at completion.
-- Entity names: the capture tool now resolves spawn DIDs to names from `client_gamelogic.dat` on
-  the recording PC. The file is 543 MB, so it can't be decoded off-machine; record a new session to get names in the upload.
+The whole chain above is scripted: `data/quests/the_grotto.json.gz` (built by
+`tools/build_grotto_quest.py`) and `ddo_offline/quest_script.py`. See `docs/LIVE_SESSION_DECODED.md`.
+
+## Names (and a string-import bug)
+
+`string_table.parse_string_table_bytes` treated byte 8 of each `0x25` table as an "empty" flag and
+skipped the table. It is 0 in 98% of tables, including every NPC, item and quest-name table, so the
+database held only **109,364 strings from 2,073 tables**. The full English dat has **412,375 strings in
+133,768 tables**, and every previously imported string is unchanged. `play` now re-imports once when the database
+has fewer than 300k strings.
+
+With the full tables, spawn DIDs resolve to names through the weenie in `client_gamelogic.dat`. That gave 844 of
+1,338 entities in the session and 48 of 66 in the Grotto. `grotto_entities` in the JSON lists them. Key ones:
+
+| iid | DID | name |
+|---|---|---|
+| `e44791b104002a03` | `0x7000b571` | Cellimas Villuhne (Cleric) |
+| `934891b104002a03` | `0x7000b5a8` | Jeets Shimis (Rogue) |
+| — | `0x7000b894` ×9 | Sahuagin Warrior |
+| — | `0x7000b87b` | Sahuagin Elite Guard |
+| — | `0x7000b86d` | Sahuagin High Priestess |
+| `0d000001384e1a04` | `0x7000078a` | Chest (end reward: Ember weapons, Disciple's Robe, Ring of Waterbreathing, wands) |
+| — | `0x70000840` | Control Panel (the trap Jeets disables) |
+| — | `0x70000c0f` | Lever |
+| `ee/ef000001384e1a04` | `0x700076f5` | (unnamed) blade traps |
+| — | `0x70021b5a` ×11 | (unnamed weenie; the 11 early kills) |

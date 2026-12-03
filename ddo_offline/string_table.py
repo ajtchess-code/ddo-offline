@@ -29,10 +29,11 @@ def parse_string_table_bytes(data: bytes) -> list[tuple[int, str]]:
     end = len(data)
     if end < 10:
         return []
-    pos = 8
-    hdr_flag = data[pos]
-    pos += 1
-    if hdr_flag == 0 or pos >= end:
+    # Layout: <u32 table_did> <u32 version> <u8 unknown> <varint entry_count> entries...
+    # The byte at offset 8 is NOT an "empty table" flag: it is 0 in ~98% of tables (e.g. every NPC
+    # name table such as 0x25007e48 "Cellimas Villuhne"), which used to make them all import as empty.
+    pos = 9
+    if pos >= end:
         return []
 
     entry_count, pos = _read_varint(data, pos)

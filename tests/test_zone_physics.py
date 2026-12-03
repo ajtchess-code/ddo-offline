@@ -82,3 +82,23 @@ class TestZonePhysics(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EntityMovement53Tests(unittest.TestCase):
+    LIVE_HDR = "0300020000914691b104002a03532a00"
+    LIVE_DATA = "0074954d94676f7085410000cff9bec05bd4c00044a93fdf658cc6003a9c3942ce32cf42e74054438100"
+
+    def test_live_npc_move_parses_and_rebuilds_byte_exact(self) -> None:
+        import struct
+
+        from ddo_offline.ddo_world_flow import build_entity_move_53, parse_entity_53
+
+        h, d = bytes.fromhex(self.LIVE_HDR), bytes.fromhex(self.LIVE_DATA)
+        o = parse_entity_53(d)
+        self.assertEqual(o["flags"], 0x74)
+        self.assertEqual(o["landblock"], 0xC68C65DF)
+        rebuilt = build_entity_move_53(
+            struct.unpack_from("<H", h, 3)[0], h[5:13], o["landblock"], o["x"], o["y"], o["z"], o["yaw"],
+            pos_flags=o["pos_flags"], vx=o["vx"], vy=o["vy"], vz=o["vz"], game_time=o["time"], pos_seq=o["pos_seq"],
+        )
+        self.assertEqual(rebuilt, h + d)

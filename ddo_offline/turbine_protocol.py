@@ -14,7 +14,7 @@ import secrets
 import struct
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from .huffman import TurbineHuffmanDecoder
 
@@ -390,6 +390,7 @@ class TurbineSession:
     jeets_dialogue_step: int = 0
     jeets_last_talk_time: float = 0.0
     pending_npc_script: list[dict] = field(default_factory=list)
+    quest_runner: Optional[Any] = None  # quest_script.QuestScriptRunner for scripted zones (the Grotto)
     next_npc_script_ts: float = 0.0
     active_target_iid: bytes = b""
     world_move_packets: int = 0
@@ -775,6 +776,36 @@ class TurbineHandshakeHandler:
         self.sessions_by_id[(channel, sid)] = session
         return session
 
+    def _quest_emit(self, session: "TurbineSession", events: Any) -> list[bytes]:
+        """Turn quest-script events (captured responses + XP) into packets for `session`."""
+        if not events or session.zone_transfer is None or session.combat_state is None:
+            return []
+        from .ddo_world_flow import build_npc_script_entry_packet
+
+        cs = session.combat_state
+        pkts: list[bytes] = []
+        for entry in events.entries:
+            pkt = build_npc_script_entry_packet(session, session.zone_transfer, entry, combat_state=cs)
+            if pkt is not None:
+                pkts.append(pkt)
+        if events.xp:
+            from .ddo_login_flow import update_roster_progress
+            from .world_combat import build_server_chat_packet
+
+            cs.xp += int(events.xp)
+            cs.check_level_ups()
+            update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+            pkts.append(cs.build_player_stats_sync_packet(session))
+            pkts.append(
+                build_server_chat_packet(
+                    session,
+                    f"[Quest] Adventure complete! +{events.xp} XP (Total XP {cs.xp}, Level {cs.level}).",
+                )
+            )
+        if events.completed and not self.quiet:
+            print(f"  [ZONE:QUEST] {', '.join(events.completed)} -> {session.quest_runner.status()}")
+        return pkts
+
     def _build_confirm_seq_raw20(
         self,
         session: TurbineSession,
@@ -837,6 +868,18 @@ class TurbineHandshakeHandler:
                 except Exception as exc:  # never let combat AI stall the server tick
                     if not self.quiet:
                         print(f"  [ZONE:COMBAT] Monster tick error: {exc!r}")
+                if session.quest_runner is not None:
+                    try:
+                        runner = session.quest_runner
+                        cs_q = session.combat_state
+                        while cs_q.recent_kills:
+                            for qpkt in self._quest_emit(session, runner.on_kill(cs_q.recent_kills.pop(0).hex(), now)):
+                                out.append((session.channel, session.endpoint, qpkt))
+                        for qpkt in self._quest_emit(session, runner.poll(now)):
+                            out.append((session.channel, session.endpoint, qpkt))
+                    except Exception as exc:  # never let a script stall the server tick
+                        if not self.quiet:
+                            print(f"  [ZONE:QUEST] Script error: {exc!r}")
             if (
                 session.channel == "zone"
                 and session.pending_npc_script
@@ -1437,6 +1480,15 @@ class TurbineHandshakeHandler:
                                     phys_pkt = combat_st.handle_movement_packet(session, sub_body)
                                     if phys_pkt is not None:
                                         replies.append(phys_pkt)
+                                    if session.quest_runner is not None:
+                                        replies.extend(
+                                            self._quest_emit(
+                                                session,
+                                                session.quest_runner.on_position(
+                                                    combat_st.pos_x, combat_st.pos_y, combat_st.pos_z, now_ts
+                                                ),
+                                            )
+                                        )
                                 if not self.quiet and (session.world_move_packets == 1 or session.world_move_packets % 100 == 0):
                                     pos_str = (
                                         f" pos=({combat_st.pos_x:.1f},{combat_st.pos_y:.1f},{combat_st.pos_z:.1f}) yaw=0x{combat_st.yaw_byte:02x}"
@@ -1469,6 +1521,8 @@ class TurbineHandshakeHandler:
                                     used_iid = sub_body[a83_idx + 13 : a83_idx + 21]
                             if used_iid:
                                 session.last_talk_iid = used_iid
+                                if session.quest_runner is not None:
+                                    replies.extend(self._quest_emit(session, session.quest_runner.on_use(used_iid.hex(), now_ts)))
                             elif JEETS_SHIMIS_IID in sub_body and (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body:
                                 session.last_talk_iid = JEETS_SHIMIS_IID
 
@@ -1581,6 +1635,15 @@ class TurbineHandshakeHandler:
                                                 f"Sending {len(atk_pkts)} combat delta packet(s)!"
                                             )
                                         replies.extend(atk_pkts)
+
+                            # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
+                            if (
+                                session.quest_runner is not None
+                                and session.quest_runner.has_conversation()
+                                and b"\x00\x01\x00\x73\x85\x08\x00\x00\x00" in sub_body
+                            ):
+                                replies.extend(self._quest_emit(session, session.quest_runner.on_dialogue_click(now_ts)))
+                                sub_body = sub_body.replace(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00", b"")
 
                             # 2d) NPC Dialogue Option Click (`00 01 00 73 85`) -> Advance Jeets Quest Dialogue!
                             dlg_idx = sub_body.find(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00")
@@ -1911,6 +1974,16 @@ class TurbineHandshakeHandler:
                             )
                             from .ddo_login_flow import load_roster_progress
 
+                            from .ddo_world_flow import catalog_zone_slug as _cat_slug
+                            from .quest_script import make_runner
+
+                            session.quest_runner = make_runner(
+                                _cat_slug(session.zone_transfer.zone_slug),
+                                char_name=session.zone_transfer.char_name,
+                                gender_enum=getattr(session.zone_transfer, "gender_enum", 0),
+                            )
+                            if session.quest_runner is not None and not self.quiet:
+                                print(f"  [ZONE:QUEST] Quest script loaded: {session.quest_runner.status()}")
                             saved_prog = load_roster_progress(session.zone_transfer.char_iid)
                             if saved_prog is not None:
                                 session.combat_state.apply_saved_progress(**saved_prog)
@@ -1932,9 +2005,10 @@ class TurbineHandshakeHandler:
                                 )
                             replies.extend(z_pkts)
                     elif self.send_login_sequence and rec.channel == "chat" and self.login_profile == "ddo":
-                        from .ddo_login_flow import build_chat_init_packet
+                        from .ddo_login_flow import build_chat_init_packet, build_chat_setup_packet
 
                         replies.append(build_chat_init_packet(session))
+                        replies.append(build_chat_setup_packet(session))
                         if not self.quiet:
                             print("  [HANDSHAKE:CHAT] -> Sending raw20 ConfirmSeq + Chat Init (0x8125)!")
                     return replies

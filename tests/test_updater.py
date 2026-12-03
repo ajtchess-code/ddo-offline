@@ -19,18 +19,44 @@ class TestUpdaterAndSeed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "ddo_offline.db"
             res = seed_zone_catalog_if_empty(db_path=db_path)
-            self.assertEqual(res["zones"], 18)
-            self.assertEqual(res["portals"], 19)
+            self.assertEqual(res["zones"], 23)
+            self.assertEqual(res["portals"], 37)
             self.assertGreater(res["spawns"], 1000)
 
             zones = list_imported_zones(db_path=db_path)
-            self.assertEqual(len(zones), 18)
+            self.assertEqual(len(zones), 23)
+            slugs = {z.slug for z in zones}
+            for new in ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "redemption", "korthos_island"):
+                self.assertIn(new, slugs)
             portals = list_zone_portals(db_path=db_path)
-            self.assertEqual(len(portals), 19)
+            self.assertEqual(len(portals), 37)
 
             # Second call is a no-op unless force=True
             res2 = seed_zone_catalog_if_empty(db_path=db_path)
             self.assertEqual(res2["zones"], 0)
+
+    def test_newer_catalog_adds_zones_to_an_existing_database(self) -> None:
+        import gzip
+        import json
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "ddo_offline.db"
+            src = Path(__file__).resolve().parents[1] / "data" / "zone_catalog.json.gz"
+            payload = json.loads(gzip.decompress(src.read_bytes()))
+            old = dict(payload)
+            old["imported_zones"] = [z for z in payload["imported_zones"] if z["slug"] != "redemption"]
+            old["zone_portals"] = [p for p in payload["zone_portals"] if "redemption" not in (p["source_zone"], p["dest_zone"])]
+            old_path = Path(td) / "old.json.gz"
+            old_path.write_bytes(gzip.compress(json.dumps(old).encode()))
+            seed_zone_catalog_if_empty(db_path=db_path, seed_path=old_path)
+            with sqlite3.connect(db_path) as c:
+                c.execute("UPDATE imported_zones SET name = 'kept' WHERE slug = 'the_grotto'")
+            res = seed_zone_catalog_if_empty(db_path=db_path, seed_path=src)
+            self.assertEqual(res["zones"], 1)
+            self.assertEqual(res["portals"], 2)
+            with sqlite3.connect(db_path) as c:
+                self.assertEqual(c.execute("SELECT name FROM imported_zones WHERE slug='the_grotto'").fetchone()[0], "kept")
 
     def test_apply_zip_update_preserves_player_saves_and_config(self) -> None:
         with tempfile.TemporaryDirectory() as td:
