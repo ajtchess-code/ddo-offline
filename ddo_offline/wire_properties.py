@@ -293,7 +293,8 @@ def read_packed_uint(buf: bytes, pos: int) -> tuple[int, int]:
     if (b0 & 0xC0) == 0x80:
         return ((b0 & 0x3F) << 8) | buf[pos + 1], pos + 2
     if (b0 & 0xE0) == 0xC0:
-        return ((b0 & 0x1F) << 16) | (buf[pos + 1] << 8) | buf[pos + 2], pos + 3
+        # 4 bytes, big-endian 29-bit (live: `c0 02 fe ea` = 196,330 Currency_TotalValue).
+        return ((b0 & 0x1F) << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3], pos + 4
     if (b0 & 0xF0) == 0xE0:
         return struct.unpack_from("<I", buf, pos + 1)[0], pos + 5
     raise ValueError(f"Unsupported packed uint prefix 0x{b0:02X} at offset {pos}")
@@ -306,8 +307,9 @@ def encode_packed_uint(val: int) -> bytes:
         return bytes([val])
     if val < 0x4000:
         return bytes([0x80 | ((val >> 8) & 0x3F), val & 0xFF])
-    if val < 0x200000:
-        return bytes([0xC0 | ((val >> 16) & 0x1F), (val >> 8) & 0xFF, val & 0xFF])
+    if val < 0x20000000:
+        # 4 bytes (all 46 live `c0` Int32 values are 4 bytes; 3 made the client misread everything after).
+        return bytes([0xC0 | ((val >> 24) & 0x1F), (val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF])
     return b"\xE0" + struct.pack("<I", val & 0xFFFFFFFF)
 
 
@@ -389,7 +391,7 @@ def read_prop_value(
         if b0 == 0xE0:
             return struct.unpack_from("<i", buf, pos + 1)[0], pos + 5
         if (b0 & 0xE0) == 0xC0:
-            return ((b0 & 0x1F) << 16) | (buf[pos + 1] << 8) | buf[pos + 2], pos + 3
+            return ((b0 & 0x1F) << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3], pos + 4
         raise ValueError(f"Unknown Int32 prefix 0x{b0:02X} at {pos}")
     if type_name == "Int64":
         return struct.unpack_from("<q", buf, pos)[0], pos + 8
@@ -399,10 +401,14 @@ def read_prop_value(
         return struct.unpack_from("<d", buf, pos)[0], pos + 8
     if type_name in ("DataID", "BitField32"):
         return struct.unpack_from("<I", buf, pos)[0], pos + 4
-    if type_name in ("InstanceID", "BitField64"):
+    if type_name in ("InstanceID", "BitField64", "EnumMapper"):
+        # EnumMapper: a 64-bit set of enum flags (e.g. Feat.SpecialAttack@Agent::m_eAttackHistory),
+        # seen in other players' creation messages.
         return struct.unpack_from("<Q", buf, pos)[0], pos + 8
     if type_name == "Color":
         return buf[pos : pos + 4], pos + 4
+    if type_name == "Vector3":
+        return struct.unpack_from("<fff", buf, pos), pos + 12
     if type_name == "Enum":
         hi = buf[pos]
         lo, pos = read_packed_uint(buf, pos + 1)

@@ -318,7 +318,8 @@ class TestWorldFlow(unittest.TestCase):
             initial_login=True,
         )
         pkts_init, done_init = build_zone_stage_packets(s1, t_init, stage=0)
-        self.assertEqual(len(pkts_init), 22)  # 18 Harbor stage0 + 4 injected 0x8084 attachment pkts!
+        # 18 Harbor stage0 entries (one held only orphan fragments and is dropped) + 4 injected 0x8084 attachment pkts
+        self.assertEqual(len(pkts_init), 21)
         self.assertFalse(done_init)
 
         # Teleport into The Harbor (`initial_login=False`) should NOT re-inject `0x8084`
@@ -335,7 +336,7 @@ class TestWorldFlow(unittest.TestCase):
             initial_login=False,
         )
         pkts_tp, _ = build_zone_stage_packets(s2, t_tp, stage=0)
-        self.assertEqual(len(pkts_tp), 18)
+        self.assertEqual(len(pkts_tp), 17)  # one Marketplace entry held only orphan fragments
 
         # Handler teleport queueing
         h = TurbineHandshakeHandler(start_zone="the_grotto", quiet=True)

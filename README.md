@@ -86,6 +86,19 @@
 
 ---
 
+## Launcher: Account, Panel and Co-Op
+
+| Button | What it does |
+| --- | --- |
+| **COMMUNITY** / **SUPPORT** | Open the [DDO Offline Discord](https://discord.gg/ddo-offline) and its support channel |
+| **ACCOUNT** | Your Co-Op account name (chosen during setup) and the link to your Discord account |
+| **PANEL** | Server settings (experience and gold rates, DDO Points, VIP, expansions & packs) and a character editor with past lives, showing the game's own icons from your client |
+| **CO-OP** | The players who added you to their session: green while they host, red when offline. Select one and press **PLAY** to join with your own characters; their progress comes home when you quit |
+
+To host, turn on **Hosting** in the Co-Op list (or *Host Co-Op When I Play* in the ▼ menu), add your friends with **Add player...**, and press PLAY. Each player keeps their own experience rate and settings. The launcher asks your router to open the ports with UPnP; if it can't, forward **UDP 9000, 9001, 2900** and **TCP 9010** to your PC (or play over a LAN / VPN such as Tailscale). Guests on the same network connect directly.
+
+---
+
 ## In-game commands
 
 Type these in local **Say** chat while in-game:

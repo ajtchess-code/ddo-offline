@@ -19,6 +19,13 @@ def default_db_path() -> Path:
         return Path(override)
     return Path(__file__).resolve().parent.parent / "data" / "ddo_offline.db"
 
+DISCORD_INVITE_URL = "https://discord.gg/ddo-offline"
+DISCORD_SUPPORT_URL = "https://discord.com/channels/1577710697092092164/1578105367806615634"
+_OLD_COMMUNITY_URLS = {
+    "https://github.com/ajtchess-code/ddo-offline": DISCORD_INVITE_URL,
+    "https://github.com/ajtchess-code/ddo-offline/issues": DISCORD_SUPPORT_URL,
+}
+
 COMMON_DDO_PATHS = [
     Path(r"C:\Program Files (x86)\StandingStoneGames\Dungeons & Dragons Online"),
     Path(r"C:\Program Files\StandingStoneGames\Dungeons & Dragons Online"),
@@ -46,8 +53,13 @@ class OfflineConfig:
     chat_udp_port: int = 2900
     database_path: str = "data/ddo_offline.db"
     capture_dir: str = "captures"
-    community_url: str = "https://github.com/ajtchess-code/ddo-offline"
-    support_url: str = "https://github.com/ajtchess-code/ddo-offline/issues"
+    community_url: str = DISCORD_INVITE_URL
+    support_url: str = DISCORD_SUPPORT_URL
+    # HTTPS origin of the DDO Offline Discord bot's web service (account linking, Co-Op, bug reports).
+    community_api_url: str = ""
+    coop_http_port: int = 9010
+    # Host a Co-Op session whenever this player presses PLAY (toggled in the launcher's CO-OP list).
+    coop_host_enabled: bool = False
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "OfflineConfig":
@@ -57,6 +69,10 @@ class OfflineConfig:
         raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         valid_fields = {f for f in cls.__dataclass_fields__}
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
+        # Installs from before the Discord server still point COMMUNITY/SUPPORT at GitHub.
+        for key in ("community_url", "support_url"):
+            if filtered.get(key) in _OLD_COMMUNITY_URLS:
+                filtered[key] = _OLD_COMMUNITY_URLS[filtered[key]]
         return cls(**filtered)
 
     def save(self, path: Optional[Path] = None) -> Path:

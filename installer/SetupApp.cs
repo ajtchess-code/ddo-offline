@@ -59,7 +59,7 @@ namespace DdoOfflineSetup
 
         private Button btnCancel, btnBack, btnNext;
         private CheckBox chkAccept, chkDesk, chkStart, chkEmbed, chkLaunchNow;
-        private TextBox txtInst, txtDdo, txtLog;
+        private TextBox txtInst, txtDdo, txtLog, txtAccount;
         private Label lblDdoStatus, lblProgStatus, lblCompleteBody;
         private Panel progBar;
 
@@ -333,7 +333,11 @@ namespace DdoOfflineSetup
             chkStart = new CheckBox { Text = "Create Start Menu shortcuts (Play, Update, Uninstall)", Checked = true, Font = fBody, ForeColor = C_TEXT, Location = new Point(28, 252), Size = new Size(460, 24) };
             chkEmbed = new CheckBox { Text = "Automatically download portable Python 3.12 if Python 3.10+ is missing", Checked = true, Font = fBody, ForeColor = C_TEXT, Location = new Point(28, 282), Size = new Size(500, 24) };
 
-            p2.Controls.AddRange(new Control[] { txtInst, btnBrInst, txtDdo, btnBrDdo, lblDdoStatus, chkDesk, chkStart, chkEmbed });
+            // Co-Op account name: how other players find and add you (claimed on the DDO Offline Discord service).
+            p2.Controls.Add(new Label { Text = "Account name (other players add you to Co-Op by this):", Font = fBold, ForeColor = C_TEXT, Location = new Point(28, 316), Size = new Size(330, 20) });
+            txtAccount = new TextBox { Text = SuggestAccountName(), MaxLength = 20, BackColor = C_INPUT, ForeColor = C_TEXT, Font = fBody, BorderStyle = BorderStyle.FixedSingle, Location = new Point(362, 313), Size = new Size(182, 26) };
+
+            p2.Controls.AddRange(new Control[] { txtInst, btnBrInst, txtDdo, btnBrDdo, lblDdoStatus, chkDesk, chkStart, chkEmbed, txtAccount });
             pages.Add(p2);
 
             // Page 3: Installing
@@ -375,6 +379,16 @@ namespace DdoOfflineSetup
             pages.Add(p4);
 
             foreach (var p in pages) host.Controls.Add(p);
+        }
+
+        private static readonly Regex AccountNameRe = new Regex("^[A-Za-z][A-Za-z0-9_-]{2,19}$");
+
+        private static string SuggestAccountName()
+        {
+            string n = Regex.Replace(Environment.UserName ?? "", "[^A-Za-z0-9_-]", "");
+            if (n.Length > 0 && !char.IsLetter(n[0])) n = "Hero" + n;
+            if (n.Length > 20) n = n.Substring(0, 20);
+            return AccountNameRe.IsMatch(n) ? n : "Adventurer" + new Random().Next(100, 999);
         }
 
         private void ShowPage(int idx)
@@ -422,6 +436,14 @@ namespace DdoOfflineSetup
             if (currentPage < 2) { ShowPage(currentPage + 1); return; }
             if (currentPage == 2)
             {
+                string accountName = txtAccount.Text.Trim();
+                if (!AccountNameRe.IsMatch(accountName))
+                {
+                    MessageBox.Show("Choose an account name of 3-20 letters, numbers, _ or -, starting with a letter.\n\nOther players add you to their Co-Op sessions by this name.",
+                        "DDO Offline Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    txtAccount.Focus();
+                    return;
+                }
                 installedDir = ResolveInstallDir(txtInst.Text.Trim(), txtDdo.Text.Trim());
                 if (installedDir == null) return;
                 txtInst.Text = installedDir;
@@ -433,7 +455,7 @@ namespace DdoOfflineSetup
                 txtLog.Clear();
                 try
                 {
-                    string ver = await Task.Run(() => RunInstall(installedDir, ddoPath, desk, start, embed));
+                    string ver = await Task.Run(() => RunInstall(installedDir, ddoPath, desk, start, embed, accountName));
                     lblCompleteBody.Text =
                         "Dungeons & Dragons Online — Offline Edition (v" + ver + ") has been installed!\r\n\r\n" +
                         "  Install Folder : " + installedDir + "\r\n" +
@@ -602,7 +624,7 @@ namespace DdoOfflineSetup
             return wc;
         }
 
-        private string RunInstall(string targetDir, string ddoPath, bool createDesk, bool createStart, bool allowEmbed)
+        private string RunInstall(string targetDir, string ddoPath, bool createDesk, bool createStart, bool allowEmbed, string accountName)
         {
             ReportProgress(5, "Preparing installation directory: " + targetDir);
             Directory.CreateDirectory(targetDir);
@@ -702,7 +724,7 @@ namespace DdoOfflineSetup
                     "  \"ddo_install_dir\": \"" + JsonEscape(ddoPath) + "\",\n" +
                     "  \"ddobuilder_data_dir\": \"\",\n" +
                     "  \"world_name\": \"Offline Eberron\",\n" +
-                    "  \"account_name\": \"offline_hero\",\n" +
+                    "  \"account_name\": \"" + JsonEscape(accountName) + "\",\n" +
                     "  \"subscription_name\": \"DDO_OFFLINE_SUB\",\n" +
                     "  \"language\": \"EN\",\n" +
                     "  \"bind_host\": \"127.0.0.1\",\n" +
@@ -712,10 +734,20 @@ namespace DdoOfflineSetup
                     "  \"chat_udp_port\": 2900,\n" +
                     "  \"database_path\": \"data/ddo_offline.db\",\n" +
                     "  \"capture_dir\": \"captures\",\n" +
-                    "  \"community_url\": \"https://github.com/" + Repo + "\",\n" +
-                    "  \"support_url\": \"https://github.com/" + Repo + "/issues\"\n" +
+                    "  \"community_url\": \"https://discord.gg/ddo-offline\",\n" +
+                    "  \"support_url\": \"https://discord.com/channels/1577710697092092164/1578105367806615634\",\n" +
+                    "  \"community_api_url\": \"\",\n" +
+                    "  \"coop_http_port\": 9010\n" +
                     "}\n";
                 File.WriteAllText(cfgPath, cfgJson, new UTF8Encoding(false));
+            }
+            else
+            {
+                // Reinstall/upgrade: keep every setting, only take the account name chosen in this wizard.
+                string raw = File.ReadAllText(cfgPath, Encoding.UTF8);
+                string updated = Regex.Replace(raw, "\"account_name\"\\s*:\\s*\"[^\"]*\"",
+                    "\"account_name\": \"" + JsonEscape(accountName) + "\"");
+                if (updated != raw) File.WriteAllText(cfgPath, updated, new UTF8Encoding(false));
             }
 
             string version = "0.2.1";

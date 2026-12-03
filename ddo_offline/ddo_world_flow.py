@@ -96,6 +96,9 @@ def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, by
     if action[2] & 0x01:  # Zone init flag word (4B, e.g. 02 00 00 80)
         pieces.append((body[pos : pos + 4], b""))
         pos += 4
+    if action[2] & 0x10:  # 8-byte field seen before the latency/telemetry fields (e.g. action 0c 00 10 06)
+        pieces.append((body[pos : pos + 8], b""))
+        pos += 8
     if action[0] & 0x01:  # ServerTime double (8B)
         pieces.append((body[pos : pos + 8], b""))
         pos += 8
@@ -141,9 +144,16 @@ def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, by
             pos += hlen + total_data
             continue
 
-        # Classic 01 00 / 01 02 single-fragment DataObject (10B prefix + op + len)
-        if b0 == 0x01 and b1 in (0x00, 0x02):
+        # Classic 01 00 / 01 02 / 01 04 / 01 06 single-fragment DataObject (10B prefix + op + len)
+        if b0 == 0x01 and b1 in (0x00, 0x02, 0x04, 0x06):
             op0 = body[pos + 10]
+            if op0 == 0xF0 and body[pos + 11] == 0x00:
+                # `f0 00 <u16 subtype> <len>`: the word after the op is a subtype, not the length
+                # (live: subtype 0x19 len 1, 0x0c len 2, 0x17 len 7/19, 0x16 len 268 = a login token).
+                dlen, hend = _read_len_after_op(body, pos + 14, pos, is_2byte_op=True)
+                pieces.append((body[pos:hend], body[hend : hend + dlen]))
+                pos = hend + dlen
+                continue
             if op0 >= 0x80:
                 dlen = struct.unpack_from("<H", body, pos + 12)[0]
                 hlen = 14
@@ -192,6 +202,30 @@ def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, by
             pos += hlen + dlen
             continue
 
+        # Fragmented 01 50 (UI channel, like 02 50 with a 4-byte prefix):
+        #   `01 50 <ch u16> <fidx u8> <fcnt u8> [op if fidx == 0] <len>`
+        if b0 == 0x01 and b1 == 0x50:
+            fidx = body[pos + 4]
+            p = pos + 6
+            if fidx == 0:
+                p += 2 if body[p] >= 0x80 else 1
+            dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=True)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Fragmented chat-server object 02 10:
+        #   `02 10 <ch u16> <msg u16> <fidx u8> <fcnt u8> + 8B (`17 04 00000000 0006`) + [op if fidx == 0] + len`
+        if b0 == 0x02 and b1 == 0x10:
+            fidx = body[pos + 6]
+            p = pos + 16
+            if fidx == 0:
+                p += 2 if body[p] >= 0x80 else 1
+            dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=True)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
         # Compact zero-payload ack/marker `04 C0` / `02 C0` (6 bytes total)
         if b0 in (0x02, 0x04) and b1 == 0xC0:
             pieces.append((body[pos : pos + 6], b""))
@@ -232,8 +266,23 @@ def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, by
             pos = end_h + dlen
             continue
 
-        # Compact entity-addressed 04 00: 6B prefix + 8B IID + op + len
-        if b0 == 0x04 and b1 == 0x00:
+        # Chat-server object `02 00 <ch u16> <seq u16>` + `xx 04 00000000 0006` + op + len
+        # (e.g. `02 00 01 00 03 00 16 04 00 00 00 00 00 06 81 3e 09 00`, keepalive pings on :2900).
+        if b0 == 0x02 and b1 == 0x00:
+            op0 = body[pos + 14]
+            if op0 >= 0x80:
+                dlen = struct.unpack_from("<H", body, pos + 16)[0]
+                hlen = 18
+            else:
+                dlen = body[pos + 15]
+                hlen = 16
+            pieces.append((body[pos : pos + hlen], body[pos + hlen : pos + hlen + dlen]))
+            pos += hlen + dlen
+            continue
+
+        # Compact entity-addressed 04 00 / 04 04: 6B prefix + 8B IID + op + len
+        # (`04 04` is the same layout on another delivery mode, e.g. `.. 6c 01 00`).
+        if b0 == 0x04 and b1 in (0x00, 0x04):
             op0 = body[pos + 14]
             is2 = op0 >= 0x80
             dlen, end_h = _read_len_after_op(body, pos + (16 if is2 else 15), pos, is_2byte_op=is2)
@@ -241,11 +290,13 @@ def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, by
             pos = end_h + dlen
             continue
 
-        # Compact entity-addressed multi-frag 04 10: 6B prefix + 8B IID + fidx + fcnt + [op] + len
-        if b0 == 0x04 and b1 == 0x10:
-            p = pos + 14
-            fidx, p = _read_varint16_be(body, p)
-            fcnt, p = _read_varint16_be(body, p)
+        # Compact entity-addressed multi-frag 04 10 / 04 14:
+        #   `04 10 <ch u16> <msg u16> <fidx u8> <fcnt u8> <8B IID> [op if fidx == 0] <len>`
+        # (the fragment index/count come BEFORE the IID; reading them after it only happened to work
+        # for fragments 1.., and fragment 0 -- the one naming the message -- was always lost).
+        if b0 == 0x04 and b1 in (0x10, 0x14):
+            fidx = body[pos + 6]
+            p = pos + 16
             if fidx == 0:
                 op0 = body[p]
                 is2 = op0 >= 0x80
@@ -253,6 +304,18 @@ def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, by
                 dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=is2)
             else:
                 dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=True)
+            pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
+            pos = end_h + dlen
+            continue
+
+        # Fragmented compact physics 03 50 (big client movement frames):
+        #   `03 50 <ch u8> <seq u16> <fidx u8> <fcnt u8> [op if fidx == 0] <len>`
+        if b0 == 0x03 and b1 == 0x50:
+            fidx = body[pos + 5]
+            p = pos + 7
+            if fidx == 0:
+                p += 2 if body[p] >= 0x80 else 1
+            dlen, end_h = _read_len_after_op(body, p, pos, is_2byte_op=True, is_physics_03=True)
             pieces.append((body[pos:end_h], body[end_h : end_h + dlen]))
             pos = end_h + dlen
             continue
@@ -351,6 +414,61 @@ class PendingZoneTransfer:
 _STREAM_CACHE: dict[str, list[dict]] = {}
 
 
+def _fragment_group(h: bytes) -> Optional[tuple[tuple, int, int]]:
+    """(group, index, count) for a fragmented entity/UI sub-object header, else None."""
+    if len(h) >= 16 and h[:2] in (b"\x04\x10", b"\x04\x14"):
+        return (h[:2], h[2:6], h[8:16]), h[6], h[7]
+    if len(h) >= 8 and h[:2] in (b"\x02\x50", b"\x04\x50"):
+        fidx, p = _read_varint16_be(h, 6)  # `80 ea 80 eb` = fragment 234 of 235
+        fcnt, _p = _read_varint16_be(h, p)
+        return (h[:2], h[2:6]), fidx, fcnt
+    return None
+
+
+def drop_incomplete_fragments(stream: list[dict]) -> tuple[list[dict], int]:
+    """Remove pieces of fragmented messages that aren't complete in `stream`.
+
+    Older captures were split with a bug that lost fragment 0 (the one carrying the message type) of
+    every fragmented entity message, so zone streams sent the client fragments 1.. of ~150 objects it
+    could never assemble. Fragments of other players' objects are dropped as well (they only exist
+    because the old filter read their instance id at the wrong offset)."""
+    seen: dict[tuple, set[int]] = {}
+    counts: dict[tuple, int] = {}
+    for entry in stream:
+        if not isinstance(entry, dict):
+            return stream, 0
+        for h_hex, _d in entry.get("pieces", []):
+            info = _fragment_group(bytes.fromhex(h_hex))
+            if info:
+                seen.setdefault(info[0], set()).add(info[1])
+                counts[info[0]] = info[2]
+    bad = {g for g, idx in seen.items() if not all(i in idx for i in range(counts[g]))}
+    bad |= {g for g in seen if len(g) == 3 and _is_player_iid(g[2])}
+    if not bad:
+        return stream, 0
+    removed = 0
+    out = []
+    for entry in stream:
+        pieces = entry.get("pieces")
+        if pieces is None:
+            out.append(entry)
+            continue
+        kept = []
+        for h_hex, d_hex in pieces:
+            info = _fragment_group(bytes.fromhex(h_hex))
+            if info and info[0] in bad:
+                removed += 1
+                continue
+            kept.append([h_hex, d_hex])
+        if kept or not pieces:
+            out.append(dict(entry, pieces=kept))
+    return out, removed
+
+
+def _is_player_iid(iid: bytes) -> bool:
+    return len(iid) == 8 and iid[4:8] == b"\x00\x00\x2a\x02" and struct.unpack_from("<I", iid, 0)[0] >= 0x0100
+
+
 def _load_stream(path: Path) -> list[dict]:
     key = str(path.resolve())
     if key in _STREAM_CACHE:
@@ -359,6 +477,8 @@ def _load_stream(path: Path) -> list[dict]:
         return []
     with gzip.open(path, "rt", encoding="utf-8") as fh:
         data = json.load(fh)
+    if isinstance(data, list):
+        data, _removed = drop_incomplete_fragments(data)
     _STREAM_CACHE[key] = data
     return data
 
@@ -577,7 +697,9 @@ def _is_other_online_player_sub_object(hdr: bytes, char_iid: bytes) -> bool:
     and low 32-bit `>= 0x0100`. Filtering other online players keeps Stormreach cleanly single-player!
     """
     iid = b""
-    if len(hdr) >= 14 and hdr[0] == 0x04 and hdr[1] in (0x00, 0x10):
+    if len(hdr) >= 16 and hdr[0] == 0x04 and hdr[1] in (0x10, 0x14):
+        iid = hdr[8:16]  # fragmented: <fidx> <fcnt> come before the instance id
+    elif len(hdr) >= 14 and hdr[0] == 0x04 and hdr[1] in (0x00, 0x04):
         iid = hdr[6:14]
     elif len(hdr) >= 13 and hdr[:2] == b"\x03\x00":
         iid = hdr[5:13]

@@ -51,8 +51,8 @@ function Load-Config {
     $defaults = [ordered]@{
         ddo_install_dir = ""
         world_name      = "DDO Offline"
-        community_url   = "https://github.com/ajtchess-code/ddo-offline"
-        support_url     = "https://github.com/ajtchess-code/ddo-offline/issues"
+        community_url   = "https://discord.gg/ddo-offline"
+        support_url     = "https://discord.com/channels/1577710697092092164/1578105367806615634"
         bind_host       = "127.0.0.1"
         gls_http_port   = 8080
     }

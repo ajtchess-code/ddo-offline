@@ -68,6 +68,26 @@ DEFAULT_ALL_UNLOCKED_BILLING_ROLES_WIRE = bytes.fromhex(
 )
 
 
+def _account_type(account: str, db_path: Optional[Path] = None) -> int:
+    """Billing@Player.AccountType for `account`: VIP unless the PANEL switched VIP off."""
+    from .server_settings import account_type
+
+    try:
+        return account_type(account, db_path or DEFAULT_DB_PATH)
+    except Exception:
+        return 1
+
+
+def _account_billing_roles(account: str, wire: bytes, db_path: Optional[Path] = None) -> bytes:
+    """All unlocks, minus the entitlements (expansions, packs, races ...) the PANEL switched off."""
+    from .server_settings import apply_entitlement_settings
+
+    try:
+        return apply_entitlement_settings(wire, account, db_path or DEFAULT_DB_PATH)
+    except Exception:
+        return wire
+
+
 def _db_for(data_dir: Path) -> Path:
     """The save DB for `data_dir` (the configured default DB when `data_dir` is the bundled data folder)."""
     return DEFAULT_DB_PATH if Path(data_dir).resolve() == DEFAULT_DATA_DIR.resolve() else Path(data_dir) / "ddo_offline.db"
@@ -424,7 +444,7 @@ def build_ddo_phase1_packets(session: TurbineSession) -> list[bytes]:
     packets.append(session.pack_multi_data([_auth_token_2b(b"\x9E\x81\xE5\x0A")]))
 
     # seq=4 (#00026): BillingRoles (ALL unlocked!), BillingName, 0x100041A5, NumCharactersAllowedForType x2, F000, Token #2
-    billing_roles_wire = build_all_unlocked_billing_roles()
+    billing_roles_wire = _account_billing_roles(billing_name, build_all_unlocked_billing_roles())
     billing_prop = b"\x00\x06\xF3\x01" + _encode_turbine_utf16(billing_name) + b"\x01\x00\x00\x00\x00"
     f000_hdr = bytes.fromhex("01020204000000000006f000")
     f000_obj = build_raw_object(f000_hdr, bytes.fromhex("1900010000"))
@@ -433,7 +453,7 @@ def build_ddo_phase1_packets(session: TurbineSession) -> list[bytes]:
             [
                 _prop_810e(b"\x00\x06\xF6" + billing_roles_wire),
                 _prop_810e(billing_prop),
-                _prop_810e(bytes.fromhex("0080a54100100001")),  # Billing@Player.AccountType = 1 (VIP Subscription)
+                _prop_810e(bytes.fromhex("0080a541001000") + bytes([_account_type(billing_name)])),  # Billing@Player.AccountType (1 = VIP)
                 _prop_810e(bytes.fromhex("0007f90100000007fa0207f70007f80002")),
                 _prop_810e(bytes.fromhex("0007f90100000007fa0207f73207f80002")),
                 f000_obj,
@@ -552,7 +572,7 @@ def build_ddo_phase3_charselect(
     #   [0x00 RPC prefix][uint32 LE num_chars][CharacterSummary * num_chars][packed_uint prop_count][Account props]
     # When saved characters exist, also include `0x7F6A` (LastPlayedCharacterIID) so Character Select
     # immediately highlights the most recent character on the 3D pedestal!
-    billing_roles_wire = build_all_unlocked_billing_roles(db_path=_db_for(data_dir))
+    billing_roles_wire = _account_billing_roles(acct, build_all_unlocked_billing_roles(db_path=_db_for(data_dir)), _db_for(data_dir))
     acct_prop_count = 9 if saved else 8
     last_played_prop = (b"\x7F\x6A" + saved[-1][0][:8]) if saved else b""
     acct36_data = (
@@ -560,7 +580,7 @@ def build_ddo_phase3_charselect(
         + struct.pack("<I", len(saved))
         + bytes(char_entries_bytes)
         + encode_packed_uint(acct_prop_count)
-        + bytes.fromhex("80a54100100001")  # 0x100041A5 Billing@Player.AccountType = 1 (VIP Subscription)
+        + bytes.fromhex("80a541001000") + bytes([_account_type(acct, _db_for(data_dir))])  # 0x100041A5 AccountType (1 = VIP)
         + b"\x06\xF6" + billing_roles_wire  # Account_BillingRoles (ALL races/classes/archetypes/iconics/packs!)
         + last_played_prop                 # 0x7F6A LastPlayedCharacterIID (when saved chars exist)
         + b"\x08\x02\x01" + _encode_turbine_utf16(acct) + b"\x01\x00\x00\x00\x00"  # Account_GameAccountName

@@ -259,6 +259,32 @@ def _refresh_strings_if_incomplete(cfg: OfflineConfig, install_dir: Optional[Pat
         print(f"[Server] String import skipped: {exc}")
 
 
+def _refresh_enums_if_missing(cfg: OfflineConfig, install_dir: Optional[Path]) -> None:
+    """Import the client's enum tables once (account unlock names for billing roles and the PANEL)."""
+    if install_dir is None:
+        return
+    dat_path = install_dir / "client_general.dat"
+    if not dat_path.exists():
+        return
+    try:
+        with OfflineRulesDB(cfg.resolve_path(cfg.database_path)) as db:
+            if db.enum_count() > 0:
+                return
+            print("[Server] Importing the game's enum tables (one time) ...")
+            batch: list[tuple[int, int, str]] = []
+            total = 0
+            for row in iter_enum_entries(dat_path):
+                batch.append(row)
+                if len(batch) >= 5000:
+                    total += db.bulk_upsert_enums(batch)
+                    batch.clear()
+            if batch:
+                total += db.bulk_upsert_enums(batch)
+            print(f"[Server] {total:,} enum values imported (unlocks, races, classes)")
+    except Exception as exc:  # never block play on this
+        print(f"[Server] Enum import skipped: {exc}")
+
+
 PLAY_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 _HIDDEN = False
 
@@ -312,10 +338,122 @@ def _run_hidden(fn: Callable[[], int]) -> int:
         fh.flush()
 
 
+def _cmd_account(args: argparse.Namespace, cfg: OfflineConfig) -> int:
+    from . import coop
+
+    if args.action == "status":
+        def status():
+            res = coop.account_status()
+            res.setdefault("account", "")
+            res["local_account"] = cfg.account_name
+            return res
+
+        print(coop.cli_json(status))
+    elif args.action == "link":
+        print(coop.cli_json(lambda: {"url": coop.account_link_url()}))
+    elif args.action == "unlink":
+        print(coop.cli_json(coop.account_unlink))
+    else:
+        print(coop.cli_json(lambda: coop.claim_account(args.name or cfg.account_name)))
+    return 0
+
+
+def _cmd_panel(args: argparse.Namespace, cfg: OfflineConfig) -> int:
+    """Open the panel on the running game server, or start a panel-only server for it."""
+    import urllib.request
+    import webbrowser
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{cfg.gls_http_port}/api/panel/ping", timeout=1.0) as resp:
+            if resp.status == 200:
+                if not args.no_browser:
+                    webbrowser.open(f"http://127.0.0.1:{cfg.gls_http_port}/panel")
+                return 0
+    except Exception:
+        pass
+    from .panel import serve_panel
+
+    _refresh_enums_if_missing(cfg, cfg.find_ddo_install())
+    return serve_panel(cfg, port=args.port, open_browser=not args.no_browser)
+
+
+def _cmd_coop(args: argparse.Namespace, cfg: OfflineConfig) -> int:
+    from . import coop
+
+    if args.action == "list":
+        def listing():
+            res = coop.coop_list()
+            res["hosting_enabled"] = cfg.coop_host_enabled
+            res["account"] = cfg.account_name
+            return res
+
+        print(coop.cli_json(listing))
+    elif args.action == "add":
+        print(coop.cli_json(lambda: coop.coop_add(args.name)))
+    elif args.action == "remove":
+        print(coop.cli_json(lambda: coop.coop_remove(args.name)))
+    else:
+        cfg.coop_host_enabled = args.action == "host-on"
+        cfg.save()
+        print(json.dumps({"ok": True, "hosting_enabled": cfg.coop_host_enabled}))
+    return 0
+
+
+def _cmd_join(args: argparse.Namespace, cfg: OfflineConfig) -> int:
+    """Play on a friend's Co-Op host: bring your characters there, play, bring them home."""
+    import dataclasses
+
+    from . import coop
+
+    db_path = cfg.resolve_path(cfg.database_path)
+    print(f"[Co-Op] Joining {args.join}'s session...")
+    try:
+        joined = coop.join_session(args.join, cfg, db_path)
+    except coop.CoopError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        _pause_or_notify(f"Couldn't join {args.join}: {exc}")
+        return 1
+    guest_cfg = dataclasses.replace(
+        cfg,
+        bind_host=str(joined["host"]),
+        world_udp_port=int(joined.get("world_port") or cfg.world_udp_port),
+        chat_udp_port=int(joined.get("chat_port") or cfg.chat_udp_port),
+        subscription_name=str(joined["account"]),
+    )
+    print(f"[Co-Op] Your characters are on {args.join}'s server; launching DDO -> {joined['host']}")
+    try:
+        _cmd, proc = launch_offline_client(guest_cfg, prefer_64bit=not args.x86, dry_run=False)
+        if proc is not None:
+            proc.wait()
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        _pause_or_notify(f"Could not start the game: {exc}")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for attempt in range(3):
+            try:
+                n = coop.leave_session(joined, cfg, db_path)
+                print(f"[Co-Op] Brought {n} character(s) home from {args.join}.")
+                break
+            except coop.CoopError as exc:
+                print(f"[Co-Op] Couldn't bring your characters home yet ({exc}); retrying...", file=sys.stderr)
+                time.sleep(3)
+        else:
+            _pause_or_notify(
+                f"Your characters' progress from {args.join}'s session could not be brought home.\n"
+                "Your characters from before the session are still here."
+            )
+    return 0
+
+
 def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
     """One-click player launcher: auto-update from GitHub -> start local server -> launch DDO."""
     import subprocess
     import urllib.request
+
+    if getattr(args, "join", ""):
+        return _cmd_join(args, cfg)
 
     if not args.no_update:
         from .updater import perform_update
@@ -365,6 +503,8 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
 
     udp = None
     gls = None
+    coop_host = None
+    presence = None
     if not server_already_up:
         install_dir = cfg.find_ddo_install()
         huffman = None
@@ -378,7 +518,15 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         n_props = len(PropertySchemaCache.get(cfg.resolve_path(cfg.database_path)))
         print(f"[Server] Property schema ready ({n_props:,} properties)")
         _refresh_strings_if_incomplete(cfg, install_dir)
-        udp = LocalUDPServer(cfg, quiet=args.quiet, verbose=False, capture=getattr(args, "capture", False))
+        _refresh_enums_if_missing(cfg, install_dir)
+        hosting = bool(getattr(args, "host", False))
+        udp_cfg = cfg
+        if hosting:
+            import dataclasses
+
+            # Guests reach the game ports from other PCs; the web dashboard/GLS stays on this PC only.
+            udp_cfg = dataclasses.replace(cfg, bind_host="0.0.0.0")
+        udp = LocalUDPServer(udp_cfg, quiet=args.quiet, verbose=False, capture=getattr(args, "capture", False))
         store_url = f"http://{cfg.bind_host}:{cfg.gls_http_port}/store/"
         handshake = TurbineHandshakeHandler(
             server_id=0x00F1,
@@ -392,8 +540,11 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             store_url=store_url,
             quiet=args.quiet,
             verbose=False,
+            local_account=cfg.subscription_name,
         )
         handshake.marker_writer = udp.write_marker
+        if hosting:
+            coop_host, presence = _start_coop_host(cfg, handshake)
         udp.register_handler(handshake.handle_packet)
         udp.register_tick_handler(handshake.on_tick)
         web_router = OfflineWebRouter(
@@ -403,6 +554,7 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             teleport_handler=handshake.request_zone_teleport,
             store_grant_handler=handshake.grant_store_item,
             ddo_install_dir=install_dir,
+            panel_account=cfg.subscription_name,
         )
         gls = LocalGLSServer(cfg, quiet=args.quiet, web_router=web_router)
         try:
@@ -442,11 +594,47 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
     except KeyboardInterrupt:
         print("\n[Server] Stopping DDO Offline...")
     finally:
+        if coop_host is not None:
+            coop_host.stop()
+        if presence is not None:
+            presence.stop()
         if udp is not None:
             udp.stop()
         if gls is not None:
             gls.stop()
     return 0
+
+
+def _start_coop_host(cfg: OfflineConfig, handshake) -> tuple:
+    """Open this PC to the players who added it: ticket-checked joins, presence, router ports."""
+    import threading
+
+    from . import coop
+
+    host = coop.CoopHost(cfg, cfg.resolve_path(cfg.database_path), port=cfg.coop_http_port)
+    try:
+        host.start()
+    except OSError as exc:
+        print(f"[Co-Op] Couldn't open the Co-Op port {cfg.coop_http_port} ({exc}); playing without hosting.")
+        return None, None
+    handshake.coop_gate = host.is_allowed
+    handshake.coop_lan_ip = coop.lan_ip()
+    presence = coop.PresenceBeat(hosting=True, port=cfg.coop_http_port)
+    presence.start()
+    handshake.coop_public_ip = presence.public_ip
+    print(f"[Co-Op] Hosting as {cfg.account_name} (LAN {handshake.coop_lan_ip or '?'}, internet {presence.public_ip or '?'})")
+
+    def map_ports():
+        ports = [("UDP", cfg.world_udp_port), ("UDP", cfg.zone_udp_port), ("UDP", cfg.chat_udp_port), ("TCP", cfg.coop_http_port)]
+        done = coop.upnp_map_ports(ports)
+        if done:
+            print(f"[Co-Op] Router forwarded {', '.join(done)} (UPnP)")
+        else:
+            print("[Co-Op] The router didn't accept UPnP; guests outside your network need these ports forwarded: "
+                  + ", ".join(f"{p} {n}" for p, n in ports))
+
+    threading.Thread(target=map_ports, name="ddo-coop-upnp", daemon=True).start()
+    return host, presence
 
 
 def _cmd_dat(args: argparse.Namespace, cfg: OfflineConfig) -> int:
@@ -791,6 +979,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="No console: write output to logs/play.log and show errors as message boxes (used by the launcher)",
     )
+    p_play.add_argument("--host", action="store_true", help="Host a Co-Op session: players you added can join your world")
+    p_play.add_argument("--join", default="", metavar="ACCOUNT", help="Join the Co-Op session hosted by ACCOUNT instead of playing locally")
+
+    # account (Discord link + Co-Op account name; JSON output for the launcher)
+    p_acct = sub.add_parser("account", help="Discord account link and Co-Op account name (JSON output)")
+    p_acct.add_argument("action", choices=("status", "link", "unlink", "claim"))
+    p_acct.add_argument("name", nargs="?", default="", help="Account name for `claim`")
+
+    # panel (server settings & character editor in the browser)
+    p_panel = sub.add_parser("panel", help="Open the PANEL (server settings & character editor) in your browser")
+    p_panel.add_argument("--port", type=int, default=8081, help="Port for the panel when the game isn't running")
+    p_panel.add_argument("--no-browser", action="store_true", help="Don't open a browser")
+
+    # coop (friends list; JSON output for the launcher)
+    p_coop = sub.add_parser("coop", help="Co-Op player list (JSON output)")
+    p_coop.add_argument("action", choices=("list", "add", "remove", "host-on", "host-off"))
+    p_coop.add_argument("name", nargs="?", default="", help="Account name for add/remove")
 
     # update
     p_capt = sub.add_parser("capture", help="Record a play session, decode it, scrub personal data and upload it for review")
@@ -1024,6 +1229,12 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "hidden", False):
             return _run_hidden(lambda: _cmd_play(args, cfg))
         return _cmd_play(args, cfg)
+    if args.command == "account":
+        return _cmd_account(args, cfg)
+    if args.command == "coop":
+        return _cmd_coop(args, cfg)
+    if args.command == "panel":
+        return _cmd_panel(args, cfg)
     if args.command == "capture":
         from .capture_tool import main as capture_main
 

@@ -1,7 +1,7 @@
 """Build new offline zones (and their portals) from a decoded live capture session.
 
 Usage:
-    python tools/build_zone_streams.py [--db strings.db] [--names iid_names.json] <session_dir_or_packets.partNN.jsonl.gz ...>
+    python tools/build_zone_streams.py [--db strings.db] [--names iid_names.json] [--rebuild slug,slug] <session_dir_or_packets.partNN.jsonl.gz ...>
 
 For every zone visit in the session (a new server session on a zone port), the zone is identified by
 the area/quest names in its own messages. Zones the server doesn't have yet are written to
@@ -120,10 +120,17 @@ def rename(hexdata: str) -> str:
     return hexdata.replace(live, ref)
 
 
+def _is_player(iid_hex: str) -> bool:
+    return iid_hex.endswith("00002a02") and struct.unpack("<I", bytes.fromhex(iid_hex[:8]))[0] >= 0x100
+
+
 def build_stream(sess: dict) -> tuple[list[dict], list[dict]]:
     entries: list[dict] = []
     seen: set[int] = set()
     created: dict[str, tuple[str, str, int]] = {}
+    # Big creations come in several `04 10` fragments (often over several packets, fragment 0 not first).
+    frag_groups: dict[tuple, dict[int, list[str]]] = {}
+    frag_created: dict[str, tuple[list[list[str]], int]] = {}
     first_move: dict[str, dict] = {}
     for r in sess["recs"]:
         if r["dir"] != "S->C" or "act" not in r or not r.get("pieces"):
@@ -141,6 +148,16 @@ def build_stream(sess: dict) -> tuple[list[dict], list[dict]]:
             continue
         for h, d in pieces:
             hb = bytes.fromhex(h)
+            if len(hb) >= 17 and hb[:2] == b"\x04\x10":
+                iid = hb[8:16].hex()
+                grp = frag_groups.setdefault((hb[2:6], iid), {})
+                grp[hb[6]] = [h, d]
+                if len(grp) == hb[7] and all(i in grp for i in range(hb[7])):
+                    first = bytes.fromhex(grp[0][0])
+                    data = bytes.fromhex("".join(grp[i][1] for i in range(hb[7])))
+                    if first[16:18] == b"\x80\x83" and len(data) >= 13 and not _is_player(iid):
+                        frag_created.setdefault(iid, ([grp[i] for i in range(hb[7])], struct.unpack_from("<I", data, 9)[0]))
+                continue
             if len(hb) >= 16 and hb[:6] == b"\x04\x00\x01\x00\x00\x00" and hb[14:16] == b"\x80\x83":
                 created.setdefault(hb[6:14].hex(), (h, d, struct.unpack_from("<I", bytes.fromhex(d), 9)[0]))
             elif len(hb) >= 14 and hb[:3] == b"\x03\x00\x02" and hb[13] == 0x53:
@@ -150,7 +167,10 @@ def build_stream(sess: dict) -> tuple[list[dict], list[dict]]:
     in_entry = {h[12:28] for e in entries for h, _ in e["pieces"] if h.startswith("040001000000")}
     spawns: list[dict] = []
     pop: list[list[str]] = []
-    for iid, (h, d, did) in created.items():
+    in_entry |= {h[16:32] for e in entries for h, _ in e["pieces"] if h.startswith("0410")}
+    todo: list[tuple[str, list[list[str]], int]] = [(iid, [[h, d]], did) for iid, (h, d, did) in created.items()]
+    todo += [(iid, frags, did) for iid, (frags, did) in frag_created.items() if iid not in created]
+    for iid, creation, did in todo:
         if iid.endswith("2a02") or iid in in_entry or iid not in first_move:
             continue
         mv = first_move[iid]
@@ -159,7 +179,7 @@ def build_stream(sess: dict) -> tuple[list[dict], list[dict]]:
             int(mv.get("yaw", 0)), pos_flags=int(mv["pos_flags"]) & ~0x08, room=mv.get("room"),
             game_time=float(mv["time"]),
         )
-        pop += [[h, d], [move[:16].hex(), move[16:].hex()]]
+        pop += creation + [[move[:16].hex(), move[16:].hex()]]
         spawns.append({"iid": iid, "did": did, "x": mv["x"], "y": mv["y"], "z": mv["z"]})
     chunk: list[list[str]] = []
     for p in pop:
@@ -183,6 +203,10 @@ def main(argv: list[str]) -> int:
             nm = v[3] if isinstance(v, list) else str(v)
             if nm:
                 names[k] = nm
+        argv = argv[2:]
+    rebuild: set[str] = set()
+    if argv[:1] == ["--rebuild"] and len(argv) >= 2:
+        rebuild = {x for x in argv[1].split(",") if x}  # existing zone slugs to rebuild from this session
         argv = argv[2:]
     if not argv:
         print(__doc__)
@@ -213,7 +237,7 @@ def main(argv: list[str]) -> int:
         slug = hint[1] if hint else ZONES.get(zone_name, "")
         s["slug"] = slug
         print(f"  {s['port']} {s['t0']:7.1f}-{s['t1']:7.1f} {len(s['recs']):5d} records -> {slug or '?'}")
-        if not slug or slug in have:
+        if not slug or (slug in have and slug not in rebuild):
             continue
         if slug in built and len(built[slug]["session"]["recs"]) >= len(s["recs"]):
             continue
@@ -228,6 +252,13 @@ def main(argv: list[str]) -> int:
                        "prev": prev}
 
     for slug, b in built.items():
+        if slug in have:
+            # Rebuilding: keep the names the catalog already had (they came from the game files).
+            for sp in catalog["zone_spawns"]:
+                if sp["zone_slug"] == slug and sp.get("name"):
+                    names.setdefault(sp["entity_iid"], sp["name"])
+            catalog["imported_zones"] = [z for z in catalog["imported_zones"] if z["slug"] != slug]
+            catalog["zone_spawns"] = [sp for sp in catalog["zone_spawns"] if sp["zone_slug"] != slug]
         path = zones_dir / f"{slug}.json.gz"
         with gzip.open(path, "wt", encoding="utf-8") as fh:
             json.dump(b["entries"], fh, separators=(",", ":"))

@@ -701,8 +701,19 @@ class TurbineHandshakeHandler:
         store_url: str = "http://127.0.0.1:8080/store/",
         quiet: bool = False,
         verbose: bool = False,
+        local_account: str = "",
+        coop_lan_ip: str = "",
+        coop_public_ip: str = "",
     ) -> None:
         self.server_id = server_id
+        # Co-Op hosting: the account of the player at this PC (dashboard teleports and store purchases
+        # only ever go to them), and the addresses guests use to reach this PC for zone handoffs.
+        self.local_account = local_account
+        self.coop_lan_ip = coop_lan_ip
+        self.coop_public_ip = coop_public_ip
+        self.coop_outbound: list[tuple[str, tuple[str, int], bytes]] = []
+        # Set while hosting: (guest_ip, account) -> True when that guest joined with a valid ticket.
+        self.coop_gate = None
         # `verbose` prints every packet (slow on Windows consoles at hundreds of packets/sec);
         # otherwise only meaningful events ([LOGIN], [ZONE:...], [HANDSHAKE], ...) are printed.
         self.verbose = verbose and not quiet
@@ -725,6 +736,41 @@ class TurbineHandshakeHandler:
         self.pending_zone_transfers: dict[bytes, object] = {}
         self.last_zone_transfer: Optional[object] = None
         self._next_id = 1
+
+    def is_local_player(self, session: "TurbineSession") -> bool:
+        """The player sitting at this PC (not a Co-Op guest)."""
+        host = session.endpoint[0] if session.endpoint else ""
+        if host.startswith("127.") or host in ("::1", "localhost", ""):
+            return True
+        return bool(self.local_account) and (session.subscription or "").lower() == self.local_account.lower()
+
+    def coop_admits(self, addr: tuple[str, int], account: str) -> bool:
+        """Logins from this PC always work; while hosting, other PCs need a Co-Op join for `account`."""
+        host = addr[0] if addr else ""
+        if host.startswith("127.") or host in ("::1", "localhost", ""):
+            return True
+        if self.coop_gate is None:
+            return False
+        try:
+            return bool(self.coop_gate(host, account))
+        except Exception:
+            return False
+
+    def zone_ip_for(self, session: "TurbineSession") -> str:
+        """Address a client is told to reach the zone server on: loopback for the host's own game,
+        the LAN address for guests on the same network, the public address for everyone else."""
+        host = session.endpoint[0] if session.endpoint else ""
+        if host.startswith("127.") or host == "::1" or not (self.coop_lan_ip or self.coop_public_ip):
+            return self.zone_bind_host if self.zone_bind_host not in ("0.0.0.0", "") else "127.0.0.1"
+        import ipaddress
+
+        try:
+            private = ipaddress.ip_address(host).is_private
+        except ValueError:
+            private = False
+        if private and self.coop_lan_ip:
+            return self.coop_lan_ip
+        return self.coop_public_ip or self.coop_lan_ip
 
     def grant_store_item(self, item: dict[str, object]) -> dict[str, object]:
         """Queue a purchased Offline DDO Store item for live in-game delivery on `:9001`."""
@@ -793,14 +839,15 @@ class TurbineHandshakeHandler:
             from .ddo_login_flow import update_roster_progress
             from .world_combat import build_server_chat_packet
 
-            cs.xp += int(events.xp)
+            quest_xp = cs.scale_xp(int(events.xp))
+            cs.xp += quest_xp
             cs.check_level_ups()
             update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
             pkts.append(cs.build_player_stats_sync_packet(session))
             pkts.append(
                 build_server_chat_packet(
                     session,
-                    f"[Quest] Adventure complete! +{events.xp} XP (Total XP {cs.xp}, Level {cs.level}).",
+                    f"[Quest] Adventure complete! +{quest_xp} XP (Total XP {cs.xp}, Level {cs.level}).",
                 )
             )
         if events.completed and not self.quiet:
@@ -899,6 +946,17 @@ class TurbineHandshakeHandler:
                 )
                 if npkt is not None:
                     out.append((session.channel, session.endpoint, npkt))
+        # Co-Op: other players' avatars, their movement, and relayed chat.
+        try:
+            from .coop_world import coop_tick
+
+            out.extend(coop_tick(self.sessions_by_id.values(), now))
+        except Exception as exc:  # never let Co-Op sync stall the server tick
+            if not self.quiet:
+                print(f"  [COOP] Sync error: {exc!r}")
+        if self.coop_outbound:
+            out.extend(self.coop_outbound)
+            self.coop_outbound = []
         return out
 
     def get_active_sessions_snapshot(self) -> list[dict[str, object]]:
@@ -1208,7 +1266,7 @@ class TurbineHandshakeHandler:
                                 ew_pkts = build_enter_world_logon_packets(
                                     session,
                                     transfer=transfer,
-                                    zone_ip=self.zone_bind_host,
+                                    zone_ip=self.zone_ip_for(session),
                                     zone_port=self.zone_udp_port,
                                 )
                                 if not self.quiet:
@@ -1223,7 +1281,7 @@ class TurbineHandshakeHandler:
                     elif rec.channel == "zone":
                         # Live 3D Zone Instance loop (`:9001`):
                         # 0) Check for pending live Zone Teleport triggered from Web UI / API!
-                        if self.pending_teleport_slug and session.zone_transfer is not None:
+                        if self.pending_teleport_slug and session.zone_transfer is not None and self.is_local_player(session):
                             from .ddo_world_flow import PendingZoneTransfer, build_zone_handoff_packet
 
                             target_slug = self.pending_teleport_slug
@@ -1248,7 +1306,7 @@ class TurbineHandshakeHandler:
                             tp_pkt = build_zone_handoff_packet(
                                 session,
                                 handoff_token=new_token,
-                                zone_ip=self.zone_bind_host,
+                                zone_ip=self.zone_ip_for(session),
                                 zone_port=self.zone_udp_port,
                             )
                             if not self.quiet:
@@ -1259,7 +1317,7 @@ class TurbineHandshakeHandler:
                             replies.append(tp_pkt)
 
                         # 0b) Deliver any purchased Offline DDO Store items live to the active character!
-                        if self.pending_store_grants and session.combat_state is not None:
+                        if self.pending_store_grants and session.combat_state is not None and self.is_local_player(session):
                             from .ddo_login_flow import update_roster_progress
                             from .world_combat import (
                                 build_server_chat_packet,
@@ -1315,7 +1373,7 @@ class TurbineHandshakeHandler:
                                 elif eff == "rest":
                                     replies.extend(cs.build_rest_packets(session))
                                 elif eff == "xp":
-                                    cs.xp += max(100, val)
+                                    cs.xp += cs.scale_xp(max(100, val))
                                     cs.check_level_ups()
                                     if session.zone_transfer is not None:
                                         update_roster_progress(
@@ -1482,7 +1540,7 @@ class TurbineHandshakeHandler:
                                     )
                                 replies.append(
                                     build_zone_handoff_packet(
-                                        session, new_token, self.zone_bind_host, self.zone_udp_port
+                                        session, new_token, self.zone_ip_for(session), self.zone_udp_port
                                     )
                                 )
 
@@ -1760,6 +1818,10 @@ class TurbineHandshakeHandler:
                                 if not self.quiet:
                                     print(f"  [ZONE:SAY] Player said: {say_text!r}")
                                 low = say_text.lower()
+                                if not low.startswith(("!", "/")):
+                                    from .coop_world import relay_say_chat
+
+                                    self.coop_outbound.extend(relay_say_chat(self.sessions_by_id.values(), session, say_text))
                                 if (low.startswith("!tp ") or low.startswith("/tp ")) and session.zone_transfer is not None:
                                     target_q = say_text.split(None, 1)[1].strip()
                                     resolved = resolve_zone_alias(target_q)
@@ -1879,6 +1941,10 @@ class TurbineHandshakeHandler:
         # 1. SYN (00 01 00 00) -> Reply with SYNACK (00 04 00 00)
         if hdr.action == ACTION_SYN:
             cr = rec.connect_request or {}
+            if not self.coop_admits(addr, str(cr.get("subscription", ""))):
+                if not self.quiet:
+                    print(f"  [COOP] Ignored a login from {addr[0]}: no Co-Op join ticket for that account.")
+                return None
             session = self._allocate_session(
                 channel=rec.channel,
                 endpoint=addr,
@@ -1914,7 +1980,11 @@ class TurbineHandshakeHandler:
             from .ddo_world_flow import PendingZoneTransfer
 
             tok_rev = payload[:8]
-            transfer = self.pending_zone_transfers.get(tok_rev) or self.last_zone_transfer
+            transfer = self.pending_zone_transfers.get(tok_rev)
+            if transfer is None and self.coop_gate is None:
+                transfer = self.last_zone_transfer
+            if not self.coop_admits(addr, transfer.subscription if transfer is not None else ""):
+                return None
             if transfer is None:
                 transfer = PendingZoneTransfer(
                     handoff_token=tok_rev[::-1],
@@ -2009,6 +2079,11 @@ class TurbineHandshakeHandler:
                                 player_name=session.zone_transfer.char_name,
                                 class_did=getattr(session.zone_transfer, "class_did", 0x70000004),
                             )
+                            from .server_settings import get_settings as _acct_settings
+
+                            _st = _acct_settings(session.subscription or session.zone_transfer.subscription)
+                            session.combat_state.xp_rate = float(_st.get("xp_rate", 1.0))
+                            session.combat_state.gold_rate = float(_st.get("gold_rate", 1.0))
                             from .ddo_login_flow import load_roster_progress
 
                             from .ddo_world_flow import catalog_zone_slug as _cat_slug
