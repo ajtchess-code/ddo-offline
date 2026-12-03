@@ -24,16 +24,20 @@ test('startup pulls the branch, adopts good updates and falls back on a failing 
   git('config', 'user.name', 'DDO Offline bootstrap test');
   writeFileSync(join(repo, 'discord_bot', 'package.json'), '{"type":"module"}');
   copyFileSync(new URL('../bootstrap.mjs', import.meta.url), join(host, 'bootstrap.mjs'));
+  copyFileSync(new URL('../index.js', import.meta.url), join(host, 'index.js'));
+  writeFileSync(join(host, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(host, '.env'), 'DISCORD_TOKEN=fixture-only\n');
   const npm = join(temp, 'npm-stub.mjs');
   writeFileSync(npm, `import { mkdirSync, writeFileSync } from 'node:fs';
     if (process.env.DISCORD_TOKEN) throw new Error('A bot credential reached the dependency installer');
     mkdirSync('node_modules/discord.js', { recursive: true });
     writeFileSync('node_modules/discord.js/package.json', '{}');`);
   const env = {
-    ...process.env, DDO_AUTO_UPDATE: 'true', DDO_UPDATE_BRANCH: 'feat/ddo-offline-discord-bot', DISCORD_TOKEN: 'fixture-only',
+    ...process.env, DDO_AUTO_UPDATE: 'true', DDO_UPDATE_BRANCH: 'feat/ddo-offline-discord-bot',
     npm_execpath: npm, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${bundle}.insteadOf`,
     GIT_CONFIG_VALUE_0: 'https://github.com/ajtchess-code/ddo-offline.git',
   };
+  delete env.DISCORD_TOKEN;
   const commit = (name, body) => {
     writeFileSync(entry, body);
     git('add', '.');
@@ -43,7 +47,7 @@ test('startup pulls the branch, adopts good updates and falls back on a failing 
   };
   const good = label => `if (process.env.DISCORD_TOKEN !== 'fixture-only') throw Error('missing configuration');
     console.log('${label}'); process.send?.('ddo:ready'); setTimeout(() => process.exit(0), 250);`;
-  const start = () => spawnSync(process.execPath, ['bootstrap.mjs'], { cwd: host, env, encoding: 'utf8', timeout: 20_000 });
+  const start = () => spawnSync(process.execPath, ['index.js'], { cwd: host, env, encoding: 'utf8', timeout: 20_000 });
   const pointer = () => readFileSync(join(host, '.ddo-runtime', 'last-good'), 'utf8').trim();
   const first = commit('initial release', good('fixture-v1'));
   const initial = start();

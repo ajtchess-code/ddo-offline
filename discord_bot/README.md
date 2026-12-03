@@ -4,10 +4,12 @@ DDO Offline uses TypeScript, PostgreSQL for durable state, and Redis for fast le
 
 ## Upload to a Node.js host
 
-1. Extract the host ZIP into the server's working directory. `bootstrap.mjs`, `package.json`, `.env.example`, `src/`, and `assets/` should be at the top level.
+1. Extract the host ZIP into the server's working directory. `index.js`, `bootstrap.mjs`, `package.json`, `.env.example`, `src/`, and `assets/` should be at the top level.
 2. Copy `.env.example` to `.env` and enter the Discord bot token, Discord server ID, GitHub token, and PostgreSQL connection URL. Set `REDIS_URL` if your host provides Redis. You can also set these values in the hosting panel's environment settings. Keep `.env` private.
-3. Use a startup image with **Node.js 22.18 or later, npm, and Git**. Run `npm start`. If your host asks for an entry file or a startup command, use `bootstrap.mjs` with `node --env-file-if-exists=.env bootstrap.mjs`. The bootstrap installs runtime dependencies on the first start.
+3. Use a startup image with **Node.js 22.18 or later, npm, and Git**. Run `npm start`. For a host that asks for an entry file, use `index.js`. For a startup command, use `node index.js`. The entry point loads `.env` and runs the bootstrap, which installs runtime dependencies with npm.
 4. Once the bot starts, it registers its Discord commands and posts or refreshes the configured panels. `/ddo-setup` lets staff check the panels and role artwork on demand.
+
+On Novonode, put `index.js` beside `package.json` in `/home/container`. If the panel offers a package-manager choice, select npm, or disable its preinstall step and let the bot bootstrap install its dependencies. If the host forces `pnpm install --manage-package-manager-versions=false` and the error prevents it from ever launching `index.js`, ask Novonode to remove the unsupported flag or switch the server to a Node.js template that runs `node index.js`.
 
 ### What happens after a restart
 
