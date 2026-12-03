@@ -153,13 +153,62 @@ def decode_move_frame(d27: bytes) -> Optional[dict[str, Any]]:
 # `00 <u16 type> <u16 packed id> <u32 length> ...`, with string tokens inline.
 # Identified from the Grotto + Korthos live capture by the strings each type carries.
 UI_MESSAGE_TYPES: dict[int, str] = {
+    0x02: "action_result",    # timed-action outcome text: "Success", "Rested.", "Dead"
     0x04: "panel",            # adventure score card / area summary panel (XP breakdown, bonuses)
     0x06: "dialogue",         # NPC conversation window: NPC text + reply options, ends with NPC iid
+    0x08: "hail",             # player + NPC names when a conversation/hail starts
     0x09: "banner",           # centre-screen banner: Quest Advanced / New Objective / Adventure Completed
+    0x0a: "dialogue_close",   # 9 bytes, same class (73 85) as dialogue
+    0x0b: "death_notice",     # "Death has claimed another! <name> was slain by <monster> at level <n>"
+    0x0d: "description",      # reply to the client's 0x0b description request (both class 26 8b)
+    0x0e: "socket_info",      # augment socket / crest names ("Bat Socket", "Crest of the Snake")
     0x1b: "system_text",      # combat log + system chat (attack rolls, damage, XP gained, NPC barks)
-    0x1e: "examine",          # item examine text
+    0x1e: "examine",          # item examine text (reply to the client's 0x1d examine request)
+    0x21: "companion_bar",    # hireling/companion command tooltips
+    0x23: "item_info",        # item name + description for inventory items
+    0x3e: "quest_list",       # quests available here (DungeonMaster, quest names)
     0x41: "objectives",       # quest journal objective list (incl. optional / Inferno objectives)
     0x42: "area_info",        # area / quest description, zone name on entry
+    0x44: "xp_popup",         # floating "+ XP"
+    0x46: "npc_speech",       # NPC overhead speech ("Follow me.", "Go up the ladder...")
+    0xb4: "social_names",     # server-wide who/social feed with character names (not used offline)
+    0xbb: "social_guilds",    # server-wide who/social feed with names and guild names (not used offline)
+    0xc8: "social_feed",      # server-wide who/social feed (~7,000 per session; not used offline)
+}
+
+# Client requests on `02 40 .. 80 bd` (body `00 <u16 type> <u16 class> ...`), see docs/PROTOCOL_MESSAGES.md.
+CLIENT_REQUEST_TYPES: dict[int, str] = {
+    0x01: "hover",            # every ~0.34 s: the object under the cursor (iid, or ffffffff for none)
+    0x03: "target",
+    0x04: "quest_panel",
+    0x05: "tooltip",
+    0x09: "use_timed_object",
+    0x0b: "description_request",
+    0x10: "quest_entrance",
+    0x11: "move_item",
+    0x1d: "examine_request",
+    0x21: "equip_or_use",
+    0x33: "take_item",
+    0x39: "select_item",
+}
+
+# Per-object operations (`04 00 <channel> <seq> <iid> <op>`, `04 40` for the player's own object, and
+# `02 40` for the player's private properties). Identified with the game's property schema.
+OBJECT_OPS: dict[str, str] = {
+    "8083": "create",                 # object creation (fragmented with `04 10` when large)
+    "5f": "set_property",             # 00 <prop id> <value>
+    "61": "clear_property",           # 00 <u32 prop id>: AI target cleared, Enraged/Helpless ended...
+    "6c": "remove",                   # `04 04` form; bursts on zone exit, objects leaving range
+    "4d": "script_start",             # 00 <3-byte script> <instance> ... (action/effect bundle)
+    "7a": "script_progress",          # 00 <3-byte script> <instance> <f32 0..1>
+    "4e": "script_end",               # 00 <3-byte script> <instance> <f64 time>
+    "80ab": "unidentified_timed",     # 00 <u32 count> <ids...> <f64 server time>
+    "80bd": "ui_message",
+}
+PLAYER_CHANNEL_OPS: dict[str, str] = {
+    "5e": "set_private_property",     # e.g. Conversation_TalkingToNPC, Ki_RegenRate, Combat_AttackBonus
+    "60": "clear_private_property",   # 00 <u32 prop id>
+    "80bd": "ui_message",
 }
 
 
@@ -290,6 +339,10 @@ def annotate(
                 ph = dict(ph)
                 ph["trailer"] = bytes(ph["trailer"]).hex()  # type: ignore[arg-type]
                 notes.setdefault("physics", []).append(ph)
+        if direction == "C->S" and h[:2] == b"\x02\x40" and h[6:8] == b"\x80\xbd" and len(d) >= 5:
+            rtype = struct.unpack_from("<H", d, 1)[0]
+            if rtype in CLIENT_REQUEST_TYPES and rtype != 0x01:  # hover is ~3/s: not worth a note each
+                notes.setdefault("requests", []).append({"type": rtype, "kind": CLIENT_REQUEST_TYPES[rtype]})
         if direction == "C->S" and h[:3] == b"\x03\x40\x02" and len(h) >= 6 and h[5] == 0x27:
             mv = decode_move_frame(d)
             if mv is not None:

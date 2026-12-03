@@ -1,5 +1,7 @@
 # What the live session taught the server
 
+See also [PROTOCOL_MESSAGES.md](PROTOCOL_MESSAGES.md) for every message type identified so far and what's still unknown.
+
 Source: the scrubbed live capture `2026-12-02_1831_decode` (Shipwreck Shore → Grotto → Korthos
 Village → Heyton's Rest → Storehouse → Cannith Crystal → Wavecrest Tavern/Redemption → Korthos Island →
 Stopping the Sahuagin). Everything below is checked against that capture.
