@@ -208,3 +208,29 @@ CREATE TABLE IF NOT EXISTS notification_queue (
 );
 CREATE INDEX IF NOT EXISTS notification_pending ON notification_queue(next_attempt) WHERE sent_at IS NULL;
 ALTER TABLE notification_queue ADD COLUMN IF NOT EXISTS channel text;
+
+-- Launcher accounts (ACCOUNT button) and Co-Op. Device keys are only stored as SHA-256 hashes.
+CREATE TABLE IF NOT EXISTS launcher_accounts (
+    device_hash text PRIMARY KEY,
+    account text NOT NULL,
+    hosting boolean NOT NULL DEFAULT false,
+    host_ip text,
+    host_port integer,
+    lan_ip text,
+    last_seen timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS launcher_accounts_name ON launcher_accounts (lower(account));
+CREATE TABLE IF NOT EXISTS coop_members (
+    owner text NOT NULL REFERENCES launcher_accounts(device_hash) ON DELETE CASCADE,
+    member text NOT NULL REFERENCES launcher_accounts(device_hash) ON DELETE CASCADE,
+    added_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner, member)
+);
+CREATE INDEX IF NOT EXISTS coop_members_member ON coop_members (member);
+CREATE TABLE IF NOT EXISTS coop_tickets (
+    token_hash text PRIMARY KEY,
+    host text NOT NULL,
+    guest text NOT NULL,
+    expires_at timestamptz NOT NULL
+);

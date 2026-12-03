@@ -235,8 +235,8 @@ function Invoke-DdoInstall {
             chat_udp_port       = 2900
             database_path       = "data/ddo_offline.db"
             capture_dir         = "captures"
-            community_url       = "https://github.com/$Repo"
-            support_url         = "https://github.com/$Repo/issues"
+            community_url       = "https://discord.gg/ddo-offline"
+            support_url         = "https://discord.com/channels/1577710697092092164/1578105367806615634"
         }
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

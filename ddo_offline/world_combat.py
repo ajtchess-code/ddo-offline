@@ -581,6 +581,9 @@ class LiveZoneCombatState:
     xp: int = 0
     gold: int = 0
     kills: int = 0
+    # Per-account PANEL rates (each Co-Op player keeps their own).
+    xp_rate: float = 1.0
+    gold_rate: float = 1.0
     sub_seq_0440: int = 0x00AA
     sub_seq_0240: int = 0x00DC
     sub_seq_0340_05: int = 0x000D
@@ -797,6 +800,14 @@ class LiveZoneCombatState:
             self._gain_level()
             gained = True
         return gained
+
+    def scale_xp(self, xp: int) -> int:
+        """Experience after this account's PANEL XP rate (a positive award never rounds to nothing)."""
+        if xp <= 0 or self.xp_rate == 1.0:
+            return xp
+        if self.xp_rate <= 0:
+            return 0
+        return max(1, int(round(xp * self.xp_rate)))
 
     def apply_saved_progress(self, level: int, xp: int, gold: int) -> None:
         """Restore a character's saved level/XP/gold (from `offline_roster`) when entering a zone.
@@ -1804,8 +1815,10 @@ class LiveZoneCombatState:
         mob.engaged = False
         mob.hp = -10
         self.kills += 1
-        self.xp += mob.xp_reward
-        self.gold += mob.gold_reward
+        xp_gain = self.scale_xp(mob.xp_reward)
+        gold_gain = max(0, int(round(mob.gold_reward * self.gold_rate)))
+        self.xp += xp_gain
+        self.gold += gold_gain
         lvl_msg = ""
         if self.check_level_ups():
             lvl_msg = f" LEVEL UP! Now Level {self.level} (Max HP {self.max_hp}, Max SP {self.max_sp})!"
@@ -1821,7 +1834,7 @@ class LiveZoneCombatState:
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Victory] You slew {mob.name}! +{mob.xp_reward} XP, +{mob.gold_reward} gp "
+                f"[Victory] You slew {mob.name}! +{xp_gain} XP, +{gold_gain} gp "
                 f"(Total XP {self.xp}, Kills {self.kills}).{lvl_msg}",
             ),
         ]

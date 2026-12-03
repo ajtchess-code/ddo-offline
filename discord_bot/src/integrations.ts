@@ -6,6 +6,7 @@ import type { Community } from './community.ts';
 import { redact } from './casework.ts';
 import { repo, repoUrl, UserError } from './github.ts';
 import { reportCategories } from './workflow-data.ts';
+import { LauncherAccounts, LauncherError } from './launcher-accounts.ts';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const random = () => randomBytes(32).toString('base64url');
@@ -38,6 +39,7 @@ export class Integrations {
   readonly base: string;
   private readonly client: Client;
   private readonly server;
+  readonly accounts: LauncherAccounts;
 
   constructor(community: Community, client: Client) {
     this.community=community;
@@ -50,6 +52,18 @@ export class Integrations {
       }
       this.base=value.origin;
     } else this.base='';
+    this.accounts=new LauncherAccounts({
+      db:community.store.db,
+      trustProxy:process.env.DDO_TRUST_PROXY==='true',
+      authorize:async subject=>{
+        try { return await this.authorize('discord',subject); }
+        catch (error) { throw new LauncherError(error instanceof UserError ? error.message : 'Discord login is unavailable.',503); }
+      },
+      discordUser:async id=>{
+        const user=await client.users.fetch(id);
+        return { id:user.id, username:user.globalName ?? user.username, avatar:user.displayAvatarURL({ size:64 }) };
+      },
+    });
     this.server=createServer({requestTimeout:15000,headersTimeout:10000},(req,res)=>{
       void this.route(req,res).catch(error=>{
         if (res.headersSent) { res.end(); return; }
@@ -110,6 +124,13 @@ export class Integrations {
     });
     const user=await identity.json() as {id?:number|string;login?:string};
     if (!identity.ok || !/^\d+$/.test(String(user.id))) throw new UserError('The account identity could not be verified.');
+    if (!github && rows[0].subject.startsWith('device:')) {
+      // Launcher ACCOUNT button: remember which Discord account this launcher install belongs to.
+      await db.query(`INSERT INTO launcher_devices(token_hash,member) VALUES($1,$2)
+        ON CONFLICT(token_hash) DO UPDATE SET member=excluded.member,linked_at=now()`,[rows[0].subject.slice(7),String(user.id)]);
+      page(res,'Discord linked',`<p>Your DDO Offline launcher is now linked to your Discord account. You can close this page and return to the launcher.</p>`);
+      return;
+    }
     if (github) {
       if (!user.login) throw new UserError('GitHub did not return a username.');
       const result=await db.query(`WITH linked AS (INSERT INTO github_links(member,github_id,login) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING member)
@@ -129,6 +150,7 @@ export class Integrations {
   private async route(req: IncomingMessage,res: ServerResponse) {
     const url=new URL(req.url ?? '/',this.base || 'http://localhost');
     const db=this.community.store.db;
+    if (await this.accounts.handle(req,res,url.pathname)) return;
     if (req.method==='POST' && url.pathname==='/github/webhook') {
       const secret=process.env.GITHUB_WEBHOOK_SECRET ?? '';
       if (!secret) { res.writeHead(404).end(); return; }
@@ -232,5 +254,6 @@ export class Integrations {
     const db=this.community.store.db;
     await db.query(`DELETE FROM launcher_intake WHERE expires_at<now(); DELETE FROM oauth_states WHERE expires_at<now();
       DELETE FROM github_deliveries WHERE received_at<now()-interval '14 days'; DELETE FROM ticket_transcripts WHERE expires_at<now();`);
+    await this.accounts.cleanup();
   }
 }

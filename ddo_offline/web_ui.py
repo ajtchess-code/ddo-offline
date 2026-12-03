@@ -450,8 +450,11 @@ class OfflineWebRouter:
         teleport_handler: Optional[Callable[[str], dict[str, object]]] = None,
         store_grant_handler: Optional[Callable[[dict[str, object]], dict[str, object]]] = None,
         ddo_install_dir: Optional[Path] = None,
+        panel_account: str = "DDO_OFFLINE_SUB",
     ) -> None:
         self.db_path = db_path
+        # The account the PANEL edits: the player at this PC (their `-a` subscription name).
+        self.panel_account = panel_account
         self.world_name = world_name
         self.session_provider = session_provider
         self.teleport_handler = teleport_handler
@@ -468,6 +471,16 @@ class OfflineWebRouter:
 
         if path in ("/", "/ui"):
             return HTTPStatus.OK, "text/html; charset=utf-8", DASHBOARD_HTML
+
+        if path == "/panel":
+            from .panel import PANEL_HTML
+
+            return HTTPStatus.OK, "text/html; charset=utf-8", PANEL_HTML
+
+        if path.startswith("/api/panel"):
+            from .panel import handle_panel_api
+
+            return handle_panel_api("GET", path, {}, self.panel_account, self.db_path)
 
         if path.startswith("/api/store/icon/"):
             slug = path.rsplit("/", 1)[-1]
@@ -677,6 +690,13 @@ class OfflineWebRouter:
             data = json.loads(body.decode("utf-8")) if body else {}
         except Exception:
             return HTTPStatus.BAD_REQUEST, "application/json", json.dumps({"error": "Invalid JSON body"})
+        if not isinstance(data, dict):
+            return HTTPStatus.BAD_REQUEST, "application/json", json.dumps({"error": "Invalid JSON body"})
+
+        if path.startswith("/api/panel"):
+            from .panel import handle_panel_api
+
+            return handle_panel_api("POST", path, data, self.panel_account, self.db_path)
 
         try:
             with OfflineRulesDB(self.db_path) as db:
@@ -695,13 +715,26 @@ class OfflineWebRouter:
                             "value": int(data.get("value", 1) or 1),
                             "item_did": int(data.get("item_did", 0) or 0),
                         }
+                    # PANEL: DDO Points are only charged when the player switched store charging on.
+                    from .server_settings import spend_points
+
+                    cost = int(item.get("orig_dp", 0) or 0)
+                    paid, balance = spend_points(self.panel_account, cost, self.db_path)
+                    if not paid:
+                        return HTTPStatus.PAYMENT_REQUIRED, "application/json", json.dumps(
+                            {"ok": False, "error": f"Not enough DDO Points ({balance:,} of {cost:,}). Add more in the launcher's PANEL.",
+                             "points_balance": balance}
+                        )
+                    from .server_settings import get_settings
+
+                    charged = cost if get_settings(self.panel_account, self.db_path).get("store_charges_points") else 0
                     conn = sqlite3.connect(str(self.db_path))
                     try:
                         _ensure_store_table(conn)
                         conn.execute(
                             "INSERT INTO offline_store_purchases (item_id, item_name, category, price_dp) "
                             "VALUES (?, ?, ?, ?)",
-                            (str(item["id"]), str(item["name"]), str(item.get("category", "")), 0),
+                            (str(item["id"]), str(item["name"]), str(item.get("category", "")), charged),
                         )
                         conn.commit()
                     finally:
@@ -714,7 +747,7 @@ class OfflineWebRouter:
                     return HTTPStatus.OK, "application/json", json.dumps(
                         {
                             "ok": True,
-                            "points_balance": 999999,
+                            "points_balance": balance if charged else 999999,
                             "item": item,
                             "delivery": delivery,
                         }
