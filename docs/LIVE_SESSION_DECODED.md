@@ -87,11 +87,45 @@ The `41 85…`, `26 00…`, `1e 00…` and `40 db/dc/dd…` fragments that looke
 - The zone catalog now **merges** into existing databases, so installed copies pick up new zones and
   portals without losing anything.
 
+## Korthos quests (derived automatically)
+
+`tools/build_quest_scripts.py` turns any quest visit in a capture into a script:
+- Every objective or banner update the server sent becomes a step.
+- Each step's trigger is inferred from what the player did just before: using an NPC plus clicking
+  through dialogue (`conversation`), using an object (`use`), monsters dying (`kills`, covering everything
+  killed since the previous step), or else arriving at that spot (`area`).
+- XP is the step's share of the live Character_TotalXP increases. The live total itself is never replayed.
+
+Checked on the Grotto, it finds the same conversations, kill groups and 545 XP as the hand-tuned script.
+
+| quest | steps | XP (= live) |
+|---|---|---|
+| Heyton's Rest | 41 | 685 |
+| The Storehouse's Secret | 29 | 850 |
+| The Cannith Crystal | 21 | 611 |
+| Redemption | 15 | 3,057 |
+| Stopping the Sahuagin | 43 | 2,159 |
+
+Each quest's zone is rebuilt from the same visit, so every object, NPC and monster a step refers to
+exists with the same ID. Exits back to the village come from the doors actually used.
+
+Loot and quest rewards are inventory item creations (`04 00 02 00 <seq> <iid> 80 83`). The server now
+renumbers that channel too. Taking items from the Grotto chest (`33 00 12 84 <item>`) gives you the
+items, and the end reward arrives when the quest completes, as it did live.
+
+## Checking an offline playthrough
+
+`tools/compare_sessions.py --db <strings db> <live session> <offline session> report.md` lines up the
+quest messages of each zone the offline run visited with the live visit. It reports what share was
+reproduced, the first live message the offline run never sent (with what the live player had just
+done), messages only the offline run sent, side-by-side kills/deaths/movement/XP, and your notes.
+
 ## Rebuilding from a new capture
 
 ```
 python tools/build_grotto_quest.py --names names.json <session dir>
 python tools/build_zone_streams.py --db <db with full strings> --names names.json <session dir>
+python tools/build_quest_scripts.py --db <db with full strings> --names names.json <session dir>
 python tools/strip_social_feed.py
 ```
 `names.json` maps entity iid → name, as produced by `capture_decode.EntityNamer` on the PC that has the game.
@@ -101,5 +135,4 @@ python tools/strip_social_feed.py
 - Data shipped from **earlier** captures still contains a few other players' and the earlier capturer's
   character names inside fragmented objects and world lists. Cutting individual fragments would corrupt those objects. A fresh
   capture per zone would fix this properly.
-- The end-of-quest reward pick (`05 00 f6 86`) isn't handled yet. The XP is awarded, but the chosen item isn't granted.
 - The key in the Grotto had no creation packet in the capture, so walking up to it also counts as picking it up.

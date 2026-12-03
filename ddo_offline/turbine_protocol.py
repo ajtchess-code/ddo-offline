@@ -1636,6 +1636,10 @@ class TurbineHandshakeHandler:
                                             )
                                         replies.extend(atk_pkts)
 
+                            # 2c-quest) Client requests a recorded quest reacts to (taking chest loot, ...)
+                            if session.quest_runner is not None:
+                                replies.extend(self._quest_emit(session, session.quest_runner.on_request(sub_body, now_ts)))
+
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
                             if (
                                 session.quest_runner is not None

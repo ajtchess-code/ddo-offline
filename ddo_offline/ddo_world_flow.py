@@ -869,7 +869,8 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                 max_0440 = max(max_0440, struct.unpack_from("<H", h, 4)[0])
             elif len(h) >= 6 and h[:4] in (b"\x02\x40\x01\x00", b"\x02\x50\x01\x00"):
                 max_0240 = max(max_0240, struct.unpack_from("<H", h, 4)[0])
-            elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
+            elif len(h) >= 14 and h[:2] == b"\x04\x00" and h[2:4] in (b"\x01\x00", b"\x02\x00"):
+            # `04 00 01 00` world objects, `04 00 02 00` inventory items (loot, quest rewards)
                 eiid = h[6:14]
                 eseq = struct.unpack_from("<H", h, 4)[0]
                 # `-1` default: an entity whose only update is #0 must still be recorded (next = 1).

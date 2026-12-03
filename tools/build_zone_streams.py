@@ -268,8 +268,10 @@ def main(argv: list[str]) -> int:
             use = last_use(prev_sess["recs"], t - 30, t) or last_use(prev_sess["recs"], t - 90, t)
             if use and not use.endswith("2a02") and prev_sess["slug"] != sess["slug"]:
                 src, dst = prev_sess["slug"], sess["slug"]
-                if src in built or dst in built:
-                    portals.setdefault((src, use), dst)
+                # Village doors are registered per shipped village instance below; everything else
+                # (dungeon exits, tavern doors, quest-giver NPCs) uses ids from this same visit.
+                if src not in VILLAGE_SLUGS and (src, use) not in portals:
+                    portals[(src, use)] = dst
                     print(f"  portal {src} --{use}--> {dst}")
         prev_sess = sess
 

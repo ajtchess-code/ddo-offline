@@ -35,6 +35,7 @@ PROTECTED_REL_PATHS = {
     "data/ddo_offline.db-shm",
     "data/ddo_offline.db-journal",
     "data/install_meta.json",
+    "data/launcher_build.json",  # local launcher build record (launcher_build.py)
 }
 PROTECTED_TOP_DIRS = {"captures", "runtime", "refs", ".git", ".venv", "venv", "dist", "build"}
 
@@ -376,6 +377,12 @@ def apply_zip_update(
         if seed_path.is_file():
             seeded = seed_zone_catalog_if_empty(db_path=db_path, seed_path=seed_path, force=True)
 
+        # 4b. Rebuild the launcher exe if its source changed (the old launcher can't do this itself)
+        from .launcher_build import rebuild_launcher
+
+        launcher_status = rebuild_launcher(app_root)
+        say(launcher_status)
+
         # 5. Read newly installed version from updated `__init__.py` if not provided
         new_ver = remote_version or __version__
         init_py = app_root / "ddo_offline" / "__init__.py"
@@ -407,6 +414,7 @@ def apply_zip_update(
             "files_updated": files_updated,
             "files_removed": files_removed,
             "seeded": seeded,
+            "launcher": launcher_status,
         }
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

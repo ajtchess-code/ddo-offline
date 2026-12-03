@@ -1,0 +1,84 @@
+name: Release
+
+# Builds DDO-Offline-Setup.exe and DDO-Offline-Launcher.exe on Windows. Signs them with SignPath
+# when it is configured (see docs/RELEASES.md), then publishes a GitHub release for version tags.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      can-sign: ${{ steps.signing.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build installer and launcher (csc.exe, .NET Framework 4)
+        shell: pwsh
+        run: ./installer/build_installer_exe.ps1
+      - name: Check signing configuration
+        id: signing
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "${{ vars.SIGNPATH_ORGANIZATION_ID }}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SignPath is not configured; the release will be unsigned (see docs/RELEASES.md)."
+          fi
+      - name: Upload unsigned executables
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ddo-offline-unsigned
+          path: dist/*.exe
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: needs.build.outputs.can-sign == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sign with SignPath
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ddo-offline' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'initial' }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ddo-offline-signed
+          path: signed/*.exe
+          if-no-files-found: error
+
+  release:
+    needs: [build, sign]
+    if: always() && needs.build.result == 'success' && needs.sign.result != 'failure' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.sign.result == 'success' && 'ddo-offline-signed' || 'ddo-offline-unsigned' }}
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.sign.result == 'success' }}
+        run: |
+          note="Windows executables built by GitHub Actions from ${GITHUB_SHA::7}."
+          if [ "$SIGNED" != "true" ]; then
+            note="$note Not code-signed yet: Windows SmartScreen may warn; choose More info -> Run anyway."
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$note"
