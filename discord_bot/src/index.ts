@@ -6,6 +6,7 @@ import { Community, noMentions } from './community.ts';
 import { loadConfig } from './config.ts';
 import { Dashboard } from './dashboard.ts';
 import { repoUrl, UserError } from './github.ts';
+import { startLocalRedis } from './local-redis.ts';
 import { CommunityRoles } from './roles.ts';
 import { discord, roadmapStages } from './server.ts';
 import type { Bounty, Report } from './store.ts';
@@ -19,6 +20,7 @@ const roles = new CommunityRoles(store);
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: noMentions, rest: { timeout: 8_000 } });
 const v2 = MessageFlags.IsComponentsV2;
 const timers: NodeJS.Timeout[] = [];
+const localRedisShutdown = new AbortController();
 
 function isStaff(interaction: Interaction): boolean {
   if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
@@ -275,6 +277,7 @@ function periodic(label: string, seconds: number, task: () => Promise<void>) {
 
 async function shutdown(exitCode = 0) {
   for (const timer of timers) clearInterval(timer);
+  localRedisShutdown.abort();
   client.destroy();
   await store.close();
   process.exitCode = exitCode;
@@ -315,6 +318,10 @@ client.once(Events.ClientReady, ready => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void shutdown());
 try {
   await store.init(config.guild);
+  void startLocalRedis(config.redisUrl, localRedisShutdown.signal).catch(error => {
+    if (localRedisShutdown.signal.aborted) return;
+    console.warn(`Could not start local Redis. The bot will use PostgreSQL for its leaderboard. ${error instanceof Error ? error.message : ''}`);
+  });
   await client.login(config.discordToken);
 } catch (error) {
   logError('Bot startup failed', error);

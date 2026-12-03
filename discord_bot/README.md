@@ -17,6 +17,12 @@ On Novonode, put `index.js` beside `package.json` in `/home/container`. If the p
 
 The launcher records a revision only after Discord login and command registration succeed. If GitHub is unavailable, dependency installation fails, or the new revision exits before reporting ready, the launcher tries the last working revision. On a first boot it can also use the source bundled in the ZIP. Use `DDO_AUTO_UPDATE=false` or `npm run start:local` to run the uploaded build. Keep `.ddo-runtime/` across restarts to preserve the cached revision. The root `.env` and PostgreSQL data are outside staged source directories. Updates to the bootstrap itself require replacing `bootstrap.mjs` on the host.
 
+### Local Redis on Novonode
+
+Set `REDIS_URL=redis://127.0.0.1:6379` and restart. If Redis is already listening locally, the bot uses it. Otherwise it starts an installed `redis-server` or downloads and verifies the official Redis Alpine image runtime, then caches the required files under `.ddo-runtime/redis`. This runs as the bot user on Linux x64 or arm64 and needs `tar` plus outbound Docker Hub access. It does not require root or the Docker CLI. The cache binds only to loopback, has a 32 MB Redis data limit, and keeps no Redis data on disk. PostgreSQL remains the source of truth and serves leaderboard requests while Redis is unavailable.
+
+Use `DDO_LOCAL_REDIS=false` if you manage your own local Redis process. Use a remote URL for a managed Redis instance, or leave `REDIS_URL` blank for PostgreSQL-only operation. A first start may initially log one Redis warning while the runtime downloads. Look for `Local Redis is listening on loopback port 6379` and `Redis reconnected. Leaderboard caching is active.`
+
 ### Credentials and permissions
 
 - Create a **DDO Offline** application in the [Discord Developer Portal](https://discord.com/developers/applications). Install it with the `bot` and `applications.commands` scopes. The bot uses no privileged intents.

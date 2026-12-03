@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import pg, { type PoolClient } from 'pg';
 import { createClient } from 'redis';
@@ -26,16 +25,7 @@ export class Store {
     this.scoreKey = `ddo-offline:${guild}:leaderboard`;
     if (redisUrl) {
       this.redis = createClient({ url: redisUrl, disableOfflineQueue: true, socket: { connectTimeout: 2_000 } });
-      let checkLocalBinary = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(redisUrl).hostname.toLowerCase());
-      this.redis.on('error', error => {
-        this.warnRedisUnavailable(error);
-        if (!checkLocalBinary) return;
-        checkLocalBinary = false;
-        execFile('redis-server', ['--version'], { timeout: 2_000 }, failure => {
-          if (failure?.code === 'ENOENT') console.warn('redis-server was not found on the bot container PATH.');
-          if (!failure) console.info('redis-server is available in the bot container. Start it before the bot to use local Redis.');
-        });
-      });
+      this.redis.on('error', error => this.warnRedisUnavailable(error));
       this.redis.on('ready', () => {
         if (this.redisUnavailable) console.info('Redis reconnected. Leaderboard caching is active.');
         this.redisUnavailable = false;
