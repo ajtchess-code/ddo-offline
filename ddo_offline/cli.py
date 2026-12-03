@@ -730,6 +730,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_capt.add_argument("--start-zone", default="the_grotto", help="Start zone for --offline (default: the_grotto)")
     p_capt.add_argument("--no-upload", action="store_true", help="Only decode and save locally")
     p_capt.add_argument("--repo", default="ddo-captures", help="Private repo name to upload to (default: ddo-captures)")
+    p_capt.add_argument("--checklist", action="store_true", help="Show which zones/quests still need recording")
     p_capt.add_argument("--pause", action="store_true", help=argparse.SUPPRESS)
 
     p_upd = sub.add_parser("update", help="Check for and install updates from GitHub")

@@ -149,14 +149,27 @@ Found something broken (a jump, a dialogue, falling through the floor)? Record i
 1. Start **Record DDO Capture** (Start Menu, the launcher's **▼** menu, or `installer\Capture-DDO-Offline.cmd`).
 2. Choose **1** to record a session on DDO Offline, or **2** to record the official game for comparison
    (uses Windows' built-in `pktmon`; Windows asks for admin rights).
-3. Give it a short name and say what you're testing, then play. Type a note and press **Enter** at any
-   moment (e.g. `about to jump`) to timestamp it.
+3. Give it a short name and say what you're testing, then play. Two ways to mark moments:
+   - press **Ctrl+Alt+N** in the game (you'll hear a beep) and describe each marker when you finish, or
+   - type a note in the capture window and press **Enter** (e.g. `lever did nothing`).
+
+   The capture window's title shows the recording time, packet count and markers so far.
 4. When the game closes, the tool decodes every packet with your own game files, removes your account
    name and login tickets, and uploads the result to a **private** `ddo-captures` repo on your GitHub
    (it creates the repo the first time and asks once for a token). Share the printed link with whoever
    is helping, person or AI.
 
-From a terminal: `python -m ddo_offline capture --offline|--live|--decode FILE|--upload FOLDER`.
+After decoding, the tool also:
+- **checks the recording's quality** by counting the zone packets that never made it into the
+  capture. Wi-Fi recordings of the official game often drop several percent, mostly in the burst when
+  you enter a zone, which loses monsters and NPCs. **Record the live game over wired Ethernet if you can.**
+- **names the zones and quests** it saw, and keeps a checklist of what's been recorded. Choose
+  **5) What should I record next?** (or `capture --checklist`) to see it. Scripted quests need an
+  offline run; the rest need a live one.
+- **includes the game client's own log** (`dndclient64.log`, scrubbed), with its errors summarized in
+  the session README. These explain why the client rejected something the offline server sent.
+
+From a terminal: `python -m ddo_offline capture --offline|--live|--decode FILE|--upload FOLDER|--checklist`.
 
 ## For developers
 
@@ -171,7 +184,7 @@ python -m ddo_offline play --no-update
 python -m ddo_offline serve
 python -m ddo_offline launch
 
-# Run all 52 unit tests (zero external dependencies)
+# Run the unit tests (zero external dependencies)
 python -m unittest discover -s tests -v
 
 # Rebuild dist/DDO-Offline-Setup.exe using built-in Windows .NET csc.exe
