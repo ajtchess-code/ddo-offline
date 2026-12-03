@@ -691,6 +691,20 @@ def build_chat_init_packet(session: TurbineSession) -> bytes:
     return session.pack_multi_data([obj], include_server_time=True)
 
 
+# Sent by the live chat server right after login (2026-12 live capture, t=183.7 s), before any
+# keepalive: `81 2c` (17 B) and `81 3a` (13 B). Exact bytes from the capture.
+CHAT_SETUP_OBJECTS = (
+    ("01001704000000000006812c1100", "000c0000000000000005000000ffffffff"),
+    ("01001704000000000006813a0d00", "000d0000000000000000000000"),
+)
+
+
+def build_chat_setup_packet(session: TurbineSession) -> bytes:
+    """Build the live chat server's post-login setup messages (`81 2c` + `81 3a`) in one packet."""
+    objs = [build_raw_object(bytes.fromhex(h), bytes.fromhex(d)) for h, d in CHAT_SETUP_OBJECTS]
+    return session.pack_multi_data(objs)
+
+
 def build_chat_keepalive_pong(session: TurbineSession, ping_counter_le4: bytes) -> bytes:
     """Build live-verified DDO 2026 Chat `:2900` keepalive pong (`81 34`, matching `#00092`)."""
     hdr = bytes.fromhex("0100170400000000000681340900")

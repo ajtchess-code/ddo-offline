@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .ddo_world_flow import catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
+from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
 from .wire_properties import (
@@ -103,9 +103,18 @@ JUMP_ACTION_SIG = struct.pack("<I", 0x1EB88F10)
 JUMP_VZ_MPS = 6.232
 JUMP_GRAVITY_MPS2 = 25.5
 TRAILER_AIRBORNE_INDEX = 9
+# Monster movement, measured from live `03 00 02 .. 53` updates of Sahuagin in the Grotto:
+# they run at 9.27 units/s, the server sends a move update every ~0.34 s while they run,
+# and they stop ~2-3 units from you to swing.
+MONSTER_RUN_SPEED = 9.27
+MONSTER_MOVE_UPDATE_SEC = 0.34
+MONSTER_MELEE_RANGE = 2.5
 # Physics 0x75 trailer byte 10 mirrors the player's Death_LifeState (04 alive, 02 dying, 03 dead);
 # this matched 100% of 7,190 live replies.
 TRAILER_LIFE_STATE_INDEX = 10
+LIFE_ALIVE, LIFE_DYING, LIFE_DEAD = 4, 2, 3
+# How long you stay dead before the Spirit Binder revives you (the live game waits for you to release).
+DEATH_RELEASE_SEC = 10.0
 
 # Equip/unequip actions without a timestamp are treated as client resends only within this window.
 EQUIP_RESEND_WINDOW_SEC = 1.0
@@ -191,6 +200,9 @@ _ARCHETYPE_BASE: dict[str, str] = {
 }
 
 # Non-hostile keywords (friendly NPCs, doors, vendors, quest givers)
+# Monster families that are always hostile, even when their name contains a friendly word
+# (e.g. "Sahuagin Elite Guard" contains "guard").
+_HOSTILE_WORDS = ("sahuagin", "kobold", "skeleton", "zombie", "spider", "rat", "devourer", "priestess", "hobgoblin")
 _NON_HOSTILE_WORDS = (
     "jeets", "cellimas", "talbron", "vendor", "barkeep", "merchant", "trainer",
     "banker", "auctioneer", "mail", "guard", "refugee", "captain", "exit",
@@ -407,6 +419,12 @@ def decode_c2s_move_byte(move_byte: int) -> tuple[float, float]:
     return fwd / 8.0, strafe / 7.0
 
 
+def heading_to_yaw_byte(dx: float, dy: float) -> int:
+    """Yaw byte for facing world direction (dx, dy). Live fit: heading = 90 deg - yaw/256*360."""
+    ang = math.atan2(dy, dx)
+    return int(round(((math.pi / 2.0 - ang) / (2.0 * math.pi)) * 256.0)) & 0xFF
+
+
 def build_physics_ack_75_sub_object(
     seq_0340_05: int,
     client_tick: int,
@@ -523,6 +541,10 @@ class LiveMonster:
     next_swing_ts: float = 0.0
     last_player_hit_ts: float = 0.0
     home: Optional[tuple[float, float, float]] = None
+    # Live position while chasing (starts at `home`), and when the last `03 00 02 .. 53` move was sent.
+    pos: Optional[list[float]] = None
+    moving: bool = False
+    last_move_ts: float = 0.0
 
 
 @dataclass
@@ -573,6 +595,10 @@ class LiveZoneCombatState:
     processed_equip_keys: dict[tuple[int, bytes, bytes], float] = field(default_factory=dict)
     next_backpack_slot: int = 5
     monsters: dict[bytes, LiveMonster] = field(default_factory=dict)
+    recent_kills: list[bytes] = field(default_factory=list)  # drained by the quest script runner
+    life_state: int = 4  # LIFE_ALIVE
+    dead_until: float = 0.0
+    last_tick_now: float = 0.0
     spawn_names: dict[bytes, tuple[int, str]] = field(default_factory=dict)
     spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
     weapon_did: int = 0
@@ -625,9 +651,13 @@ class LiveZoneCombatState:
         return v
 
     def next_entity_0300_seq(self, entity_iid: bytes) -> int:
-        """Next contiguous `03 00 02` entity transform/attach sequence number for `entity_iid`."""
+        """Next contiguous `03 00 02` entity transform/attach sequence number for `entity_iid`.
+
+        Separate from the `04 00` property channel. Like it, an entity the zone stream never moved
+        starts at #0 (live: most monsters' first movement update is #0).
+        """
         key = entity_iid[:8]
-        v = self.entity_0300_seqs.get(key, 1)
+        v = self.entity_0300_seqs.get(key, 0)
         self.entity_0300_seqs[key] = (v + 1) & 0xFFFF or 1
         return v
 
@@ -658,11 +688,19 @@ class LiveZoneCombatState:
             pos_flags=self.pos_flags,
             room=self.room,
             contact=self.ack_contact,
-            ground_trailer=self.ack_ground_trailer,
-            move_trailer=self.ack_move_trailer,
+            ground_trailer=self._life_trailer(self.ack_ground_trailer, _PHYSICS_75_GROUND_TRAILER[1:]),
+            move_trailer=self._life_trailer(self.ack_move_trailer, _PHYSICS_75_MOVING_TRAILER),
             vz=self.vel_z if self.airborne else None,
             fall_from_z=self.jump_apex_z if self.airborne else None,
         )
+
+    def _life_trailer(self, trailer: Optional[bytes], default: bytes) -> Optional[bytes]:
+        """Physics trailer with byte 10 = the player's life state (only patched while not alive)."""
+        if self.life_state == LIFE_ALIVE:
+            return trailer
+        t = bytearray(trailer if trailer is not None and len(trailer) >= 20 else default)
+        t[TRAILER_LIFE_STATE_INDEX] = self.life_state & 0xFF
+        return bytes(t)
 
     def _start_jump(self, client_tick: int) -> None:
         self.airborne = True
@@ -802,6 +840,7 @@ class LiveZoneCombatState:
             sub_seq_0240=int(zinfo["next_0240"]),
             sub_seq_0340_05=int(zinfo["next_0340_05"]),
             entity_seqs=dict(zinfo.get("entity_next") or {}),
+            entity_0300_seqs=dict(zinfo.get("entity_0300_next") or {}),
             cell_id=int(zinfo["cell_id"]),
             pos_x=float(zinfo["x"]),
             pos_y=float(zinfo["y"]),
@@ -1262,6 +1301,17 @@ class LiveZoneCombatState:
         return pack_combat_sub_objects(session, [sub75])
 
     def load_zone_spawns(self, db_path: Path = DEFAULT_DB_PATH) -> None:
+        # Entities added from a recorded live run ship with the quest script (names + positions).
+        try:
+            from .quest_script import load_quest_script
+
+            script = load_quest_script(catalog_zone_slug(self.zone_slug))
+            for sp in (script or {}).get("spawns", []):
+                iid_b = bytes.fromhex(sp["iid"])
+                self.spawn_names.setdefault(iid_b, (int(sp.get("did", 0)), str(sp.get("name") or "")))
+                self.spawn_pos.setdefault(iid_b, (float(sp["x"]), float(sp["y"]), float(sp.get("z") or 0.0)))
+        except (KeyError, ValueError, TypeError):
+            pass
         if not db_path.exists():
             return
         conn = sqlite3.connect(str(db_path))
@@ -1291,7 +1341,7 @@ class LiveZoneCombatState:
         clean_name = raw_name.split("[")[0].strip() if raw_name else f"Foe ({target_iid[:2].hex().upper()})"
         low = clean_name.lower()
         # Do not attack friendly NPCs / doors / shrines!
-        if any(w in low for w in _NON_HOSTILE_WORDS):
+        if any(w in low for w in _NON_HOSTILE_WORDS) and not any(w in low for w in _HOSTILE_WORDS):
             return None
         # Assign authentic low-level DDO stats based on creature type
         if "boss" in low or "priestess" in low or "devourer" in low or "jacoby" in low:
@@ -1416,6 +1466,8 @@ class LiveZoneCombatState:
             return []
         self.last_attack_ts = now
 
+        if self.life_state != LIFE_ALIVE:
+            return []
         mob = self._get_or_create_monster(target_iid)
         if mob is None or not mob.alive:
             return []
@@ -1477,8 +1529,24 @@ class LiveZoneCombatState:
         """Run monster AI: engaged monsters attack on their own timer, and give up (healing back to full)
         when you stop fighting them or run far from where they spawned. Called ~20x/sec."""
         now = time.time() if now is None else now
+        self.last_tick_now = now
         r = rng or random
         subs: list[bytes] = []
+        if self.life_state != LIFE_ALIVE:
+            if now < self.dead_until:
+                return []
+            self.life_state = LIFE_ALIVE
+            self.hp = self.max_hp
+            self.sp = self.max_sp
+            subs = [
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_DEATH_LIFE_STATE, b"\x00\x04"),
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_SPELL_POINTS, encode_signed_int32_wire(self.sp)),
+                build_server_chat_sub_object(
+                    self.next_chat_seq(), self.next_msg_seq(), "[Revived] The Spirit Binder restores you to full HP/SP."
+                ),
+            ]
+            return [pack_combat_sub_objects(session, subs)]
         for mob in list(self.monsters.values()):
             if not (mob.alive and mob.engaged):
                 continue
@@ -1488,7 +1556,10 @@ class LiveZoneCombatState:
             if far or (now - mob.last_player_hit_ts) > MONSTER_LEASH_SEC:
                 subs.extend(self._disengage(mob, reset_hp=True, reason="loses interest" if not far else "gives up the chase"))
                 continue
-            if now >= mob.next_swing_ts:
+            in_reach = True
+            if mob.home is not None:
+                in_reach = self._chase_step(mob, now, subs)
+            if in_reach and now >= mob.next_swing_ts:
                 mob.next_swing_ts = now + MONSTER_SWING_SEC
                 subs.extend(self._monster_counter_attack(mob, r))
         if subs and not any(m.alive and m.engaged for m in self.monsters.values()):
@@ -1500,9 +1571,63 @@ class LiveZoneCombatState:
             packets.append(pack_combat_sub_objects(session, subs[i : i + 8]))
         return packets
 
+    def _mob_move_sub(self, mob: LiveMonster, vx: Optional[float] = None, vy: Optional[float] = None) -> bytes:
+        assert mob.pos is not None
+        dx, dy = (vx, vy) if vx is not None else (self.pos_x - mob.pos[0], self.pos_y - mob.pos[1])
+        return build_entity_move_53(
+            self.next_entity_0300_seq(mob.iid),
+            mob.iid,
+            self.cell_id,
+            mob.pos[0],
+            mob.pos[1],
+            mob.pos[2],
+            heading_to_yaw_byte(dx or 0.0, dy or 0.0),
+            pos_flags=self.pos_flags & ~0x08,
+            room=self.room if (self.pos_flags & 0x08) else None,
+            vx=vx,
+            vy=vy,
+        )
+
+    def _chase_step(self, mob: LiveMonster, now: float, subs: list[bytes]) -> bool:
+        """Run `mob` toward the player. Returns True once it is close enough to swing."""
+        if mob.pos is None:
+            mob.pos = list(mob.home) if mob.home is not None else [self.pos_x, self.pos_y, self.pos_z]
+            mob.last_move_ts = now
+        dt = max(0.0, min(1.0, now - mob.last_move_ts)) if mob.moving else 0.0
+        dx, dy = self.pos_x - mob.pos[0], self.pos_y - mob.pos[1]
+        dist = math.hypot(dx, dy)
+        if dist <= MONSTER_MELEE_RANGE:
+            if mob.moving:
+                mob.moving = False
+                mob.last_move_ts = now
+                subs.append(self._mob_move_sub(mob))
+            return True
+        if mob.moving and dt < MONSTER_MOVE_UPDATE_SEC:
+            return False
+        step = min(MONSTER_RUN_SPEED * dt, max(0.0, dist - MONSTER_MELEE_RANGE))
+        if step > 0.0:
+            mob.pos[0] += dx / dist * step
+            mob.pos[1] += dy / dist * step
+            mob.pos[2] = self.pos_z
+            dx, dy = self.pos_x - mob.pos[0], self.pos_y - mob.pos[1]
+            dist = math.hypot(dx, dy)
+        mob.last_move_ts = now
+        if dist <= MONSTER_MELEE_RANGE:
+            mob.moving = False
+            subs.append(self._mob_move_sub(mob))
+            return True
+        mob.moving = True
+        subs.append(self._mob_move_sub(mob, dx / dist * MONSTER_RUN_SPEED, dy / dist * MONSTER_RUN_SPEED))
+        return False
+
     def _disengage(self, mob: LiveMonster, reset_hp: bool, reason: str = "") -> list[bytes]:
         mob.engaged = False
         out = [build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, b"\x00" * 8)]
+        if mob.pos is not None and mob.home is not None:
+            # Back to its post (the live server walks it back; snapping keeps the offline server simple).
+            mob.pos = list(mob.home)
+            mob.moving = False
+            out.append(self._mob_move_sub(mob))
         if reset_hp and mob.hp < mob.max_hp:
             mob.hp = mob.max_hp
             out.append(
@@ -1587,6 +1712,7 @@ class LiveZoneCombatState:
         return [pack_combat_sub_objects(session, subs)]
 
     def _finish_monster_kill(self, mob: LiveMonster) -> list[bytes]:
+        self.recent_kills.append(mob.iid)
         mob.alive = False
         mob.engaged = False
         mob.hp = -10
@@ -1635,22 +1761,25 @@ class LiveZoneCombatState:
         m_dmg = r.randint(1, max(1, mob.damage_max))
         self.hp -= m_dmg
         if self.hp <= 0:
-            # Defeated: the Spirit Binder revives you, and every monster fighting you resets.
+            # Defeated: you lie dead (life state 3, as live) and every monster fighting you resets;
+            # the Spirit Binder revives you after DEATH_RELEASE_SEC (see `tick`).
             self.deaths += 1
-            self.hp = self.max_hp
-            self.sp = self.max_sp
+            self.hp = 0
+            self.life_state = LIFE_DEAD
+            self.dead_until = (self.last_tick_now or time.time()) + DEATH_RELEASE_SEC
             out: list[bytes] = []
             for other in self.monsters.values():
                 if other.alive and other.engaged:
                     out.extend(self._disengage(other, reset_hp=True))
             out += [
-                build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
-                build_self_prop_sub_object(self.next_sub_seq(), PROP_SPELL_POINTS, encode_signed_int32_wire(self.sp)),
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(0)),
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_DEATH_LIFE_STATE, b"\x00\x03"),
                 build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Defeated] {mob.name} hit you for {m_dmg} and you fell! The Spirit Binder revived you at full HP/SP.",
+                    f"[Defeated] {mob.name} hit you for {m_dmg} damage and you fell! "
+                    f"The Spirit Binder will revive you in {int(DEATH_RELEASE_SEC)} seconds.",
                 ),
             ]
             return out

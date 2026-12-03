@@ -1,0 +1,105 @@
+# What the live session taught the server
+
+Source: the scrubbed live capture `2026-12-02_1831_decode` (Shipwreck Shore → Grotto → Korthos
+Village → Heyton's Rest → Storehouse → Cannith Crystal → Wavecrest Tavern/Redemption → Korthos Island →
+Stopping the Sahuagin). Everything below is checked against that capture.
+
+## NPC / monster movement: `03 00 02 <u16 seq> <iid> 53 <u16 len>`
+
+```
+00 <flags> <f64 server_time> <mode>
+   [u8 state   if flags & 0x08]
+   [f32 vx     if flags & 0x10]   world frame, units/s
+   [f32 vy     if flags & 0x20]
+   [f32 vz     if flags & 0x40]
+   [u32 ?      if flags & 0x01]   player characters only
+   <u32 landblock> <u8 pos_flags> [u16 room if pos_flags & 8] <f32 x y z>
+   <u8 yaw | f32x4 quaternion if mode & 0x10> <u8 pos_seq>
+mode & 0x04: attached to a parent object (weapon in hand / item in inventory) instead
+```
+- **All 14,424** movement messages in the session parse exactly. `build_entity_move_53` rebuilds
+  13,695 of them **byte for byte**. The other 46 are static objects with full rotations, which the server never builds.
+- Yaw byte: `yaw = (90° − heading) / 360° × 256`, where heading = atan2(vy, vx) in world coordinates.
+- Each entity has its **own** `03 00 02` sequence, separate from its `04 00` property channel, starting at #0.
+- Sahuagin run at **9.27 units/s**, get an update every **~0.34 s**, and stop **~2–3 units** away to swing.
+- Server: monsters now chase you (`_chase_step`), stop in melee range, and snap back to their post when they give up.
+
+## Client requests (`02 40 … 80bd`, client → server)
+
+| body start | meaning |
+|---|---|
+| `01 00 73 85 <i32 option> <u32 dialog>` | dialogue click (`-1` = the single/continue option) |
+| `39 00 12 84 <iid>` | select / examine item |
+| `33 00 12 84 <iid>` | take item from a chest |
+| `21 00 12 84 <chest iid>` | close the loot window |
+| `11 00 12 84 …` | move an item between inventory slots |
+| `21 00 a9 83 <u32 n> <iid>` | equip / use item |
+| `03 00 3b 8a <iid>` | clear / set target |
+| `05 00 cb 86 <did>` | hover tooltip (asks for a DID's info) |
+| `0b 00 26 8b <did>` | ask for an object's description when it comes into view |
+| `09 00 9e 87 <did> <iid> …` | use a timed object (rest shrine: DID 0x7000257b) |
+| `05 00 f6 86 <iid>` | pick the end-of-quest reward |
+| `10 00 ad 86 …`, `04 00 aa 86 <did>` | quest entrance / difficulty panel |
+
+The `41 85…`, `26 00…`, `1e 00…` and `40 db/dc/dd…` fragments that looked like actions are transport fields
+(acks, time sync, telemetry) that the framing code already handles.
+
+## Server → client feeds
+
+- `01 40 80 bd 19 … af 85` (~7,000 per session): a **server-wide social/"who" feed** of other characters'
+  IDs, levels and areas, with names in the `0xbb`/`0xb4` variants. Not needed offline, and it identifies
+  real players, so `tools/strip_social_feed.py` removed all **1,743** of them from the shipped data and both builders drop it.
+- Chat server (`:2900`): after login the live server sends only `81 2c` and `81 3a` (now sent byte for byte
+  by `build_chat_setup_packet`), then keepalives (`81 3e` ping → `81 34` pong, already handled).
+  The "Joining channel: …" lines come over the zone connection and are already in the zone data.
+
+## Physics reply trailer
+
+`10 01 00 00 00 [b5] [b6] 00 00 [b9] [b10] [b11] 04 00 00 00 <f32>`
+
+| byte | meaning |
+|---|---|
+| b5 | `0x08` normally; cleared while busy with a timed action (Using/Searching/Opening/Resting) |
+| b6 | `0x10` while moving |
+| b9 | `01` on the ground, `03` airborne |
+| b10 | player **Death_LifeState**: `04` alive, `02` dying, `03` dead (100% of 7,190 replies) |
+| b11 | effect bits: `0x0c` during the Grotto, `0x04` once its quest buff ends, `0x14` from Korthos on |
+
+## Server features built from this
+
+- **Grotto quest** (`data/quests/the_grotto.json.gz`, `ddo_offline/quest_script.py`): 21 steps. Each is
+  triggered by using an object, finishing a conversation, reaching an area, killing a group (the ambush,
+  the High Priestess and her guards) or a timer. Each step replays exactly what the live server sent:
+  objectives, banners, dialogue windows, door/lever/trap/chest state and the score card, with the original
+  timing (e.g. *Resting...* → *Rested.* 12 s later). The chat channel is renumbered with no gaps. Your character's ID and
+  name replace the recorded character's. Completing the quest awards 545 XP.
+- **Grotto population**: the dungeon had 11 entities offline. It now has every one the live run showed
+  (Jeets, the Sahuagin, Elite Guards, the High Priestess, chest, traps…). Five monsters whose creation
+  packets were dropped by the Wi-Fi capture are recreated from a same-type template at the spot where they first appeared.
+- **Real death**: at 0 HP you lie dead (life state 3, physics byte 10 = 3), monsters reset, and the
+  Spirit Binder revives you after 10 s.
+- **New zones**: The Cannith Crystal, Stopping the Sahuagin, The Wavecrest Tavern, Redemption, Korthos
+  Island. Each is the full zone-in burst plus every entity seen later in the visit.
+- **Portals**: taken from the doors and NPCs you actually used between zones. Village door IDs are
+  `<index> 00 <instance> 78 16 04` with a fixed index (01 crypt, 04 storehouse, 03 Korthos Hall, 1d tavern,
+  06 island). The shipped village's crypt door had been registered with **another instance's** ID, so it
+  didn't work. All village doors are now registered for both shipped village instances.
+- The zone catalog now **merges** into existing databases, so installed copies pick up new zones and
+  portals without losing anything.
+
+## Rebuilding from a new capture
+
+```
+python tools/build_grotto_quest.py --names names.json <session dir>
+python tools/build_zone_streams.py --db <db with full strings> --names names.json <session dir>
+python tools/strip_social_feed.py
+```
+`names.json` maps entity iid → name, as produced by `capture_decode.EntityNamer` on the PC that has the game.
+
+## Known gaps
+
+- Data shipped from **earlier** captures still contains a few other players' and the earlier capturer's
+  character names inside fragmented objects and world lists. Cutting individual fragments would corrupt those objects. A fresh
+  capture per zone would fix this properly.
+- The end-of-quest reward pick (`05 00 f6 86`) isn't handled yet. The XP is awarded, but the chosen item isn't granted.
+- The key in the Grotto had no creation packet in the capture, so walking up to it also counts as picking it up.

@@ -627,6 +627,64 @@ class TestMonsterBehaviour(unittest.TestCase):
         st.tick(sess, now=2000.5, rng=_random.Random(2))
         self.assertFalse(mob.engaged)
 
+    def test_monster_runs_to_player_then_swings(self) -> None:
+        import random as _random
+
+        from ddo_offline.ddo_world_flow import parse_entity_53
+        from ddo_offline.world_combat import MONSTER_MELEE_RANGE, MONSTER_RUN_SPEED
+
+        st, sess, mob_iid = self._setup()
+        st.spawn_pos[mob_iid] = (st.pos_x + 20.0, st.pos_y, st.pos_z)
+        with unittest.mock.patch("ddo_offline.world_combat.time.time", return_value=1000.0):
+            st.handle_attack(sess, bytes(8), mob_iid, rng=_random.Random(1))
+        mob = st.monsters[mob_iid]
+        if not mob.alive:
+            self.skipTest("one-shot kill with this seed")
+        moves = []
+        t = 1000.0
+        for _ in range(20):
+            t += 0.35
+            for pkt in st.tick(sess, now=t, rng=_random.Random(4)):
+                i = pkt.find(b"\x03\x00\x02")
+                while i != -1:
+                    if pkt[i + 13] == 0x53:
+                        ln = int.from_bytes(pkt[i + 14 : i + 16], "little")
+                        moves.append(parse_entity_53(pkt[i + 16 : i + 16 + ln]))
+                    i = pkt.find(b"\x03\x00\x02", i + 1)
+        running = [m for m in moves if m and "vx" in m]
+        self.assertTrue(running, "monster should send run updates")
+        self.assertAlmostEqual(running[0]["vx"], -MONSTER_RUN_SPEED, places=3)  # toward the player (-x)
+        self.assertLessEqual(abs(mob.pos[0] - st.pos_x), MONSTER_MELEE_RANGE + 1e-6)
+        self.assertFalse(mob.moving)
+
+    def test_player_dies_then_is_revived(self) -> None:
+        import random as _random
+
+        from ddo_offline.ddo_world_flow import parse_physics_75
+        from ddo_offline.world_combat import DEATH_RELEASE_SEC, LIFE_ALIVE, LIFE_DEAD
+
+        st, sess, mob_iid = self._setup()
+        mob = st._get_or_create_monster(mob_iid)
+        mob.attack_bonus = 100  # always hits
+        st.hp = 1
+        st.last_tick_now = 500.0
+        st._monster_counter_attack(mob, _random.Random(3))
+        self.assertEqual(st.life_state, LIFE_DEAD)
+        self.assertEqual(st.hp, 0)
+        sub = st._ack75(10)
+        ph = parse_physics_75(sub[8:])  # `03 40 05 <seq> 75 <len>` header is 8 bytes
+        self.assertEqual(bytes(ph["trailer"])[10], 3)  # trailer byte 10 = life state (dead)
+        self.assertEqual(st.tick(sess, now=500.0 + DEATH_RELEASE_SEC - 1), [])
+        self.assertTrue(st.tick(sess, now=500.0 + DEATH_RELEASE_SEC + 0.1))
+        self.assertEqual(st.life_state, LIFE_ALIVE)
+        self.assertEqual(st.hp, st.max_hp)
+
+    def test_heading_to_yaw_matches_live(self) -> None:
+        from ddo_offline.world_combat import heading_to_yaw_byte
+
+        # Live NPC update: velocity (11.30, -1.54) was sent with yaw byte 70
+        self.assertLessEqual(abs(heading_to_yaw_byte(11.302642822265625, -1.543212890625) - 70), 1)
+
     def test_level_up_uses_real_xp_table(self) -> None:
         from ddo_offline.character_service import HEROIC_XP_TABLE
 

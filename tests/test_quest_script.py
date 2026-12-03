@@ -1,0 +1,167 @@
+"""The recorded Grotto quest script plays through from start to finish."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import unittest
+from pathlib import Path
+
+import struct
+import time
+
+from ddo_offline.ddo_world_flow import (
+    GROTTO_DUNGEON_SLUG,
+    PendingZoneTransfer,
+    build_npc_script_entry_packet,
+    split_world_packet,
+)
+from ddo_offline.quest_script import QuestScriptRunner, make_runner
+from ddo_offline.turbine_protocol import TurbineHeader, TurbineSession
+
+from ddo_offline.world_combat import LiveZoneCombatState
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+
+
+def _play_through(runner: QuestScriptRunner) -> tuple[list[dict], int]:
+    now = 1000.0
+    sent: list[dict] = []
+    xp = 0
+    for beat in runner.beats:
+        now += 5.0
+        if beat["kind"] == "use":
+            ev = runner.on_use(beat["iid"], now)
+        elif beat["kind"] == "area":
+            ev = runner.on_position(*beat["pos"], now)
+        elif beat["kind"] == "kills":
+            ev = None
+            for iid in beat["iids"]:
+                ev = runner.on_kill(iid, now)
+        else:  # conversation: open, click through every window, then the closing click
+            ev = runner.on_use(beat["npc"], now)
+            sent += ev.entries
+            for _ in range(len(beat.get("groups") or [])):
+                ev = runner.on_dialogue_click(now)
+                sent += ev.entries
+                xp += ev.xp
+            continue
+        sent += ev.entries
+        xp += ev.xp
+        now += 20.0
+        sent += runner.poll(now).entries
+    sent += runner.poll(now + 60).entries
+    return sent, xp
+
+
+@unittest.skipUnless((DATA / "quests" / "the_grotto.json.gz").exists(), "quest data not built")
+class GrottoQuestScriptTests(unittest.TestCase):
+    def test_every_step_fires_in_order_and_awards_xp(self) -> None:
+        runner = make_runner("the_grotto", char_name="Fatecraft")
+        assert runner is not None
+        sent, xp = _play_through(runner)
+        self.assertEqual(runner.done, {b["id"] for b in runner.beats})
+        self.assertEqual(xp, 545)
+        self.assertGreater(len(sent), 40)
+        self.assertIn("complete", runner.status())
+
+    def test_responses_pack_into_valid_packets_for_the_offline_character(self) -> None:
+        st = LiveZoneCombatState.create_for_zone(GROTTO_DUNGEON_SLUG, "Fatecraft", class_did=0x7000000B)
+        sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=2)
+        sess.seq_server = 2
+        me = bytes.fromhex("e114080000002a02")
+        tr = PendingZoneTransfer(
+            handoff_token=b"\x01" * 8, char_iid=me, char_name="Fatecraft", entity_did=0x7002DFBA,
+            gender_enum=0x1000, subscription="DDO_OFFLINE_SUB", created_at=time.time(),
+        )
+        runner = make_runner("the_grotto", char_name="Fatecraft")
+        assert runner is not None
+        sent, _ = _play_through(runner)
+        chat_seqs: list[int] = []
+        for entry in sent:
+            pkt = build_npc_script_entry_packet(sess, tr, entry, combat_state=st)
+            self.assertIsNotNone(pkt)
+            assert pkt is not None
+            hdr = TurbineHeader.unpack_raw20(pkt[:20])
+            assert hdr is not None
+            pieces, _chk = split_world_packet(hdr.action, pkt[20:])
+            for h, d in pieces:
+                self.assertNotIn(bytes.fromhex("2817080000002a02"), h + d)  # live player id swapped out
+                self.assertNotIn("Monkfoot".encode("utf-16-le"), d)
+                if h[:4] in (b"\x02\x40\x01\x00", b"\x02\x50\x01\x00"):
+                    seq = struct.unpack_from("<H", h, 4)[0]
+                    if not chat_seqs or chat_seqs[-1] != seq:  # fragments of one message share a number
+                        chat_seqs.append(seq)
+        # The renumbered chat channel (02 40 + fragmented 02 50) is gap-free, so nothing gets buffered.
+        self.assertEqual(chat_seqs, list(range(chat_seqs[0], chat_seqs[0] + len(chat_seqs))))
+
+
+class RunnerLogicTests(unittest.TestCase):
+    SCRIPT = {
+        "live_player_name": "Monkfoot [M]",
+        "beats": [
+            {"id": "a", "kind": "use", "iid": "aa", "response": [{"delay": 0, "pieces": [["0240", "00"]]}]},
+            {"id": "opt", "kind": "use", "iid": "bb", "optional": True, "response": []},
+            {"id": "b", "kind": "area", "pos": [0, 0, 0], "radius": 5, "response": [{"delay": 12, "pieces": [["0240", "01"]]}]},
+            {"id": "c", "kind": "kills", "iids": ["m1", "m2"], "response": [], "xp": 10},
+        ],
+    }
+
+    def test_order_optional_delay_kills(self) -> None:
+        r = QuestScriptRunner(script=self.SCRIPT)
+        self.assertFalse(r.on_position(0, 0, 0, 0.0))  # "b" is not reachable before "a"
+        self.assertEqual(len(r.on_use("aa", 0.0).entries), 1)
+        self.assertFalse(r.on_use("aa", 1.0))  # fires once
+        ev = r.on_position(1, 1, 0, 2.0)  # skips the optional beat
+        self.assertIn("opt", r.done)
+        self.assertEqual(ev.entries, [])  # its response is delayed 12 s
+        self.assertEqual(len(r.poll(14.5).entries), 1)
+        self.assertFalse(r.on_kill("m1", 15.0))
+        self.assertEqual(r.on_kill("m2", 16.0).xp, 10)
+
+    def test_name_is_swapped_without_changing_length(self) -> None:
+        live = "Monkfoot [M]"
+        data = (bytes([len(live)]) + live.encode("utf-16-le")).hex()
+        script = {"live_player_name": live, "beats": [{"id": "a", "kind": "use", "iid": "aa",
+                                                     "response": [{"delay": 0, "pieces": [["0240", data]]}]}]}
+        r = QuestScriptRunner(script=script, char_name="Fatecraft")
+        out = bytes.fromhex(r.on_use("aa", 0).entries[0]["pieces"][0][1])
+        self.assertEqual(len(out), len(bytes.fromhex(data)))
+        self.assertIn("Fatecraft".encode("utf-16-le"), out)
+        self.assertNotIn("Monkfoot".encode("utf-16-le"), out)
+
+
+class NewZoneStreamTests(unittest.TestCase):
+    NEW_ZONES = ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "redemption", "korthos_island")
+
+    def test_new_zones_stream_in_completely(self) -> None:
+        from ddo_offline.ddo_world_flow import build_zone_stage_packets, inspect_zone_stream_state
+
+        for slug in self.NEW_ZONES:
+            with self.subTest(zone=slug):
+                self.assertTrue((DATA / "zones" / f"{slug}.json.gz").exists())
+                sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=3)
+                sess.seq_server = 2
+                tr = PendingZoneTransfer(
+                    handoff_token=b"\\x02" * 8, char_iid=bytes.fromhex("e114080000002a02"), char_name="Fatecraft",
+                    entity_did=0x7002DFBA, gender_enum=0x1000, subscription="DDO_OFFLINE_SUB",
+                    created_at=time.time(), zone_slug=slug,
+                )
+                total, stage, done = 0, 0, False
+                first = None
+                while not done and stage < 40:
+                    pkts, done = build_zone_stage_packets(sess, tr, stage=stage)
+                    for pkt in pkts:
+                        hdr = TurbineHeader.unpack_raw20(pkt[:20])
+                        assert hdr is not None
+                        pieces, _ = split_world_packet(hdr.action, pkt[20:])
+                        self.assertTrue(pieces)
+                        if first is None:
+                            first = pieces
+                    total += len(pkts)
+                    stage += 1
+                self.assertTrue(done)
+                self.assertGreater(total, 150)
+                info = inspect_zone_stream_state(slug)
+                self.assertTrue(info["entity_next"])
+                self.assertNotEqual((info["x"], info["y"]), (0.0, 0.0))  # a real arrival position

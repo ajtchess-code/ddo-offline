@@ -124,15 +124,23 @@ def seed_zone_catalog_if_empty(
     conn = sqlite3.connect(str(db_path))
     try:
         _ensure_zone_tables(conn)
-        if not force:
-            existing = conn.execute("SELECT COUNT(*) FROM imported_zones").fetchone()[0]
-            if existing > 0:
-                return {"zones": 0, "portals": 0, "spawns": 0}
         with gzip.open(src, "rt", encoding="utf-8") as fh:
             payload = json.load(fh)
         zones = payload.get("imported_zones") or []
         portals = payload.get("zone_portals") or []
         spawns = payload.get("zone_spawns") or []
+        if not force:
+            existing = {r[0] for r in conn.execute("SELECT slug FROM imported_zones")}
+            if existing:
+                # Already seeded: only add what a newer catalog brings (new zones, their spawns, new
+                # portals). Never overwrites rows that are already there.
+                known_portals = {(r[0], r[1]) for r in conn.execute("SELECT source_zone, portal_iid FROM zone_portals")}
+                new_slugs = {z["slug"] for z in zones} - existing
+                zones = [z for z in zones if z["slug"] in new_slugs]
+                spawns = [s for s in spawns if s["zone_slug"] in new_slugs]
+                portals = [p for p in portals if (p["source_zone"], p["portal_iid"]) not in known_portals]
+                if not (zones or spawns or portals):
+                    return {"zones": 0, "portals": 0, "spawns": 0}
         conn.executemany(
             """
             INSERT OR REPLACE INTO imported_zones
