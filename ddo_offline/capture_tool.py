@@ -31,6 +31,19 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .capture_decode import DecodeStats, EntityNamer, Scrubber, decode_capture, load_codebooks, load_string_tokens, write_records
+from .capture_quality import (
+    HOTKEY_LABEL,
+    Coverage,
+    LIVE_LOGIN_PORTS,
+    HotkeyMarker,
+    StatusTitle,
+    client_log_highlights,
+    copy_client_log,
+    LineCounter,
+    identify_zones,
+    loss_advice,
+    measure_loss,
+)
 from .config import OfflineConfig, default_db_path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -55,7 +68,37 @@ class NoteTaker:
     def __init__(self) -> None:
         self.t0 = time.time()
         self.notes: list[tuple[float, str]] = []
+        self.marks: list[float] = []  # Ctrl+Alt+N presses (described after recording)
         self.stop = threading.Event()
+        self._hotkey: Optional[HotkeyMarker] = None
+        self._status: Optional[StatusTitle] = None
+
+    def start_helpers(self, packets: Callable[[], Optional[int]] = lambda: None) -> None:
+        """Hotkey markers + recording status in the window title (Windows)."""
+        self._hotkey = HotkeyMarker(self.t0, self.marks.append)
+        if self._hotkey.start():
+            print(f"Press {HOTKEY_LABEL} in the game to drop a marker (you'll hear a beep); describe them afterwards.")
+        self._status = StatusTitle(self.t0, packets, lambda: len(self.notes) + len(self.marks))
+        self._status.start()
+
+    def stop_helpers(self) -> None:
+        if self._hotkey:
+            self._hotkey.stop()
+        if self._status:
+            self._status.stop()
+
+    def describe_marks(self, ask: Callable[[str], str] = input) -> None:
+        """Ask what each hotkey marker was about; unanswered ones are kept as plain markers."""
+        if not self.marks:
+            return
+        print(f"\nYou dropped {len(self.marks)} marker(s). Describe each (Enter to keep it as just a marker):")
+        for i, t in enumerate(self.marks, 1):
+            try:
+                text = ask(f"  marker {i} at {int(t) // 60}:{int(t) % 60:02d} - what happened? ").strip()
+            except (EOFError, KeyboardInterrupt):
+                text = ""
+            self.notes.append((t, text or f"marker {i} ({HOTKEY_LABEL})"))
+        self.marks.clear()
 
     def run(self, prompt: str = "") -> None:
         while not self.stop.is_set():
@@ -110,6 +153,14 @@ def record_offline(cfg: OfflineConfig, start_zone: str, notes: NoteTaker) -> Opt
     flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
     print("\nStarting DDO Offline with packet capture in a new window ...")
     proc = subprocess.Popen(cmd, cwd=str(APP_ROOT), creationflags=flags)
+
+    counter = LineCounter()
+
+    def _packets() -> Optional[int]:
+        new = [p for p in cap_dir.glob("ddo_udp_*.jsonl") if p.name not in before]
+        return counter(max(new, key=lambda p: p.stat().st_mtime) if new else None)
+
+    notes.start_helpers(_packets)
     print("Play normally. Type a note here and press Enter at any moment to timestamp it")
     print("(e.g. 'about to jump', 'fell through floor', 'Cellimas dialogue wrong'). Type 'q' to stop early.\n")
     t = threading.Thread(target=notes.run, args=("note> ",), daemon=True)
@@ -119,6 +170,8 @@ def record_offline(cfg: OfflineConfig, start_zone: str, notes: NoteTaker) -> Opt
     if proc.poll() is None:
         proc.terminate()
     notes.stop.set()
+    notes.stop_helpers()
+    notes.describe_marks()
     new = sorted((p for p in cap_dir.glob("ddo_udp_*.jsonl") if p.name not in before), key=lambda p: p.stat().st_mtime)
     return new[-1] if new else None
 
@@ -156,7 +209,9 @@ def record_live(out_dir: Path, notes: NoteTaker, launch_official: Optional[Path]
         if launch_official and launch_official.exists():
             print(f"Starting the official launcher: {launch_official}")
             subprocess.Popen([str(launch_official)], cwd=str(launch_official.parent))
+        notes.start_helpers()
         print("Recording. Log in and play. Type a note and press Enter to timestamp it; type 'q' when done.")
+        print("Tip: a wired (Ethernet) connection records far more reliably than Wi-Fi.")
         print("(Recording also stops a few seconds after the game closes.)\n")
         t = threading.Thread(target=notes.run, args=("note> ",), daemon=True)
         t.start()
@@ -170,6 +225,7 @@ def record_live(out_dir: Path, notes: NoteTaker, launch_official: Optional[Path]
                 break
     finally:
         notes.stop.set()
+        notes.stop_helpers()
         if use_pktmon:
             _pktmon("stop", check=False)
             _pktmon("filter", "remove", check=False)
@@ -187,13 +243,23 @@ def record_live(out_dir: Path, notes: NoteTaker, launch_official: Optional[Path]
         elif proc is not None:
             proc.terminate()
             proc.wait(timeout=10)
+    notes.describe_marks()
     return pcapng if pcapng.exists() else None
 
 
 # --------------------------------------------------------------------------- session summary
 
 
-def summarize(label: str, source: Path, stats: DecodeStats, records: list[dict[str, Any]], description: str) -> str:
+def summarize(
+    label: str,
+    source: Path,
+    stats: DecodeStats,
+    records: list[dict[str, Any]],
+    description: str,
+    loss: Optional[dict[str, Any]] = None,
+    zones: Optional[list[dict[str, Any]]] = None,
+    log_lines: Optional[list[str]] = None,
+) -> str:
     rooms: dict[str, set] = {}
     for r in records:
         for ph in r.get("physics", []) or []:
@@ -212,6 +278,16 @@ def summarize(label: str, source: Path, stats: DecodeStats, records: list[dict[s
         f"- **Source:** `{source.name}` ({'live official game' if source.suffix != '.jsonl' else 'DDO Offline server'})",
         f"- **Recorded:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')} local, {duration/60:.1f} minutes",
         f"- **Packets:** {stats.datagrams:,} ({stats.decoded:,} decoded; framing {stats.by_framing})",
+    ]
+    if loss is not None:
+        lines.append(
+            f"- **Capture loss:** {loss['missing']:,} of {loss['expected']:,} zone packets missing ({loss['pct']:.1f}%)"
+        )
+    if zones:
+        lines.append("- **Zones / quests:** " + ", ".join(
+            f"{z['name']} ({z['t0'] / 60:.0f}-{z['t1'] / 60:.0f} min)" for z in zones
+        ))
+    lines += [
         "",
         "## Notes and markers (seconds from start)",
         "",
@@ -220,6 +296,8 @@ def summarize(label: str, source: Path, stats: DecodeStats, records: list[dict[s
     lines += ["", "## Server ports (zones) in this session", "", "| Port | Zone | Packets | Dungeon rooms seen |", "|---|---|---|---|"]
     for port, n in sorted(stats.zones.items(), key=lambda kv: -kv[1]):
         lines.append(f"| {port} | {ZONE_PORT_NAMES.get(port, '')} | {n:,} | {', '.join(str(x) for x in sorted(rooms.get(str(port), [])))} |")
+    if log_lines:
+        lines += ["", "## Game client log: errors (full log in `client_log.txt`)", ""] + [f"- `{x}`" for x in log_lines]
     lines += ["", "## Readable text seen (first 40)", ""] + [f"- {t}" for t in texts[:40]]
     lines += [
         "",
@@ -419,15 +497,44 @@ def process_and_upload(
         )
         return None
 
+    live = source.suffix.lower() != ".jsonl"
+    loss = measure_loss(records, exclude_ports=LIVE_LOGIN_PORTS if live else ())
+    print("  " + loss_advice(loss, live))
+    zones = identify_zones(records)
+    if zones:
+        print("  Zones/quests recorded: " + ", ".join(z["name"] for z in zones))
+
     stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
     session_dir = cfg.resolve_path(cfg.capture_dir) / "sessions" / f"{stamp}_{_slug(label)}"
     session_dir.mkdir(parents=True, exist_ok=True)
     write_records(records, session_dir)
-    (session_dir / "README.md").write_text(summarize(label, source, stats, records, description), encoding="utf-8")
+    since = notes.t0 - 60 if notes else (source.stat().st_mtime - 6 * 3600)
+    log_path = copy_client_log(install, since, session_dir, scrub.scrub_text)
+    log_lines = client_log_highlights(log_path)
+    if log_path:
+        print(f"  Included the game's own log ({len(log_lines)} kinds of client errors/warnings)")
+    (session_dir / "README.md").write_text(
+        summarize(label, source, stats, records, description, loss=loss, zones=zones, log_lines=log_lines),
+        encoding="utf-8",
+    )
     print(f"  Saved: {session_dir}")
+    cov = Coverage(cfg.resolve_path(cfg.capture_dir) / "coverage.json")
+    if zones:
+        cov.record([z["key"] for z in zones], live=live, session=session_dir.name)
+    nxt = cov.next_up()
+    if nxt:
+        print(f"  Next on the recording checklist: {nxt[1]} - {nxt[2]}")
 
     if not upload:
         return session_dir
+    if live and loss["pct"] >= 5.0:
+        try:
+            ans = input("  This recording is missing a lot of packets. Upload anyway? [Y/n] ").strip().lower()
+        except EOFError:
+            ans = ""
+        if ans in ("n", "no"):
+            print(f"Not uploaded. The decoded capture is saved in {session_dir}")
+            return session_dir
     token = _find_token() or _ask_for_token()
     if not token:
         print("Upload skipped. You can upload later with: python -m ddo_offline capture --upload", session_dir)
@@ -452,10 +559,25 @@ def main(args: Any, cfg: OfflineConfig) -> int:
         print("  2) Record the official live game (for comparison; needs admin)")
         print("  3) Decode + upload an existing capture file")
         print("  4) Upload an already-decoded session folder")
-        choice = input("\nChoose 1-4: ").strip()
-        mode = {"1": "offline", "2": "live", "3": "decode", "4": "upload"}.get(choice, "")
+        print("  5) What should I record next?")
+        choice = input("\nChoose 1-5: ").strip()
+        mode = {"1": "offline", "2": "live", "3": "decode", "4": "upload", "5": "checklist"}.get(choice, "")
         if not mode:
             return 1
+
+    if mode == "checklist" or getattr(args, "checklist", False):
+        cov = Coverage(cfg.resolve_path(cfg.capture_dir) / "coverage.json")
+        print("\nRecording checklist ([x] = done; scripted quests need an OFFLINE run, the rest a LIVE one):\n")
+        print("\n".join(cov.checklist_lines()))
+        nxt = cov.next_up()
+        if nxt:
+            print(f"\nNext: {nxt[1]} - {nxt[2]}")
+        if args.pause:
+            try:
+                input("\nPress Enter to close this window.")
+            except EOFError:
+                pass
+        return 0
 
     if mode == "upload":
         folder = Path(args.upload or input("Session folder: ").strip().strip('"'))

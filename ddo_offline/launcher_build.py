@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+APP_ROOT_DEFAULT = Path(__file__).resolve().parent.parent
 LAUNCHER_EXE = "DDO-Offline-Launcher.exe"
 LAUNCHER_SRC = Path("installer") / "LauncherApp.cs"
 LAUNCHER_ICON = Path("installer") / "ddo_offline.ico"

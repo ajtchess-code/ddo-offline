@@ -82,6 +82,38 @@ class TestCaptureDecode(unittest.TestCase):
             self.assertIn("6", md.split("| 9001 |")[1].splitlines()[0])
 
 
+class TestProcessSession(unittest.TestCase):
+    def test_offline_session_saved_with_quality_zones_log_and_checklist(self) -> None:
+        from unittest import mock
+
+        from ddo_offline.capture_tool import NoteTaker, process_and_upload
+        from ddo_offline.config import OfflineConfig
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            inst = root / "ddo"
+            inst.mkdir()
+            (inst / "dndclient64.log").write_text("1.0: error: The animation has 3 bones\n", encoding="utf-8")
+            log = root / "ddo_udp_x.jsonl"
+            _jsonl(log, [
+                {"channel": "zone", "direction": "S->C", "remote_port": 1, "raw_hex": _raw20(_physics_piece(4)).hex()},
+            ])
+            cfg = OfflineConfig()
+            cfg.capture_dir = str(root / "captures")
+            notes = NoteTaker()
+            notes.notes.append((3.0, "testing"))
+            with mock.patch.object(OfflineConfig, "find_ddo_install", return_value=inst), \
+                    mock.patch("ddo_offline.capture_tool.load_codebooks", return_value=(None, None)), \
+                    mock.patch("ddo_offline.capture_tool.load_string_tokens", return_value={}):
+                out = process_and_upload(log, cfg, "grotto run", "first offline test", notes, upload=False)
+            assert out is not None
+            readme = (out / "README.md").read_text(encoding="utf-8")
+            self.assertIn("Capture loss", readme)
+            self.assertIn("Game client log", readme)
+            self.assertTrue((out / "client_log.txt").is_file())
+            self.assertTrue(list(out.glob("packets.part*.jsonl.gz")))
+
+
 class _FakeResp(io.BytesIO):
     def __init__(self, status: int, payload) -> None:
         super().__init__(json.dumps(payload).encode() if payload is not None else b"")

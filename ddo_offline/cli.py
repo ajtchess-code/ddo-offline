@@ -213,6 +213,17 @@ def _cmd_update(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             f"DDO Offline updated to v{res.get('version')} "
             f"({str(res.get('commit_sha', ''))[:7]}) — {res.get('files_updated', 0)} file(s) updated."
         )
+    # A fresh process runs the just-installed code (this one still has the previous version loaded).
+    import subprocess
+
+    subprocess.call([sys.executable, "-m", "ddo_offline", "rebuild-launcher"])
+    return 0
+
+
+def _cmd_rebuild_launcher(args: argparse.Namespace, cfg: OfflineConfig) -> int:
+    from .launcher_build import APP_ROOT_DEFAULT, rebuild_launcher
+
+    print(rebuild_launcher(APP_ROOT_DEFAULT, force=bool(getattr(args, "force", False))))
     return 0
 
 
@@ -273,6 +284,14 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             print(f"[Updater] {upd['message']}")
         elif upd.get("error"):
             print(f"[Updater] Offline or check skipped ({upd['error']}); continuing with local build.")
+
+    # Rebuild the launcher exe if its source changed. Done here (and not only in the updater) because
+    # the update itself runs with the previous version's code, which may not know how to.
+    from .launcher_build import APP_ROOT_DEFAULT, rebuild_launcher
+
+    _lb = rebuild_launcher(APP_ROOT_DEFAULT)
+    if "rebuilt" in _lb or "failed" in _lb:
+        print(f"[Updater] {_lb}")
 
     from .zone_importer import seed_zone_catalog_if_empty
 
@@ -730,7 +749,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_capt.add_argument("--start-zone", default="the_grotto", help="Start zone for --offline (default: the_grotto)")
     p_capt.add_argument("--no-upload", action="store_true", help="Only decode and save locally")
     p_capt.add_argument("--repo", default="ddo-captures", help="Private repo name to upload to (default: ddo-captures)")
+    p_capt.add_argument("--checklist", action="store_true", help="Show which zones/quests still need recording")
     p_capt.add_argument("--pause", action="store_true", help=argparse.SUPPRESS)
+
+    p_rl = sub.add_parser("rebuild-launcher", help="Rebuild DDO-Offline-Launcher.exe from installer/LauncherApp.cs")
+    p_rl.add_argument("--force", action="store_true", help="Rebuild even if the source didn't change")
 
     p_upd = sub.add_parser("update", help="Check for and install updates from GitHub")
     p_upd.add_argument("--check", action="store_true", help="Only check for updates without installing")
@@ -949,6 +972,8 @@ def main(argv: list[str] | None = None) -> int:
         from .capture_tool import main as capture_main
 
         return capture_main(args, cfg)
+    if args.command == "rebuild-launcher":
+        return _cmd_rebuild_launcher(args, cfg)
     if args.command == "update":
         return _cmd_update(args, cfg)
     if args.command == "dat":
