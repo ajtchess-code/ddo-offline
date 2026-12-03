@@ -527,6 +527,23 @@ namespace DdoOfflineLauncher
                 if (File.Exists(cmd))
                     Process.Start(new ProcessStartInfo(cmd) { WorkingDirectory = appRoot, UseShellExecute = true });
             });
+            ctx.Items.Add("Report a Bug with Discord...", null, async (s, e) =>
+            {
+                var include = MessageBox.Show(this,
+                    "Include a redacted excerpt of your local play.log for preview on the private report page? Choose No to send only the installed version and system details.",
+                    "DDO Offline Support", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (include == DialogResult.Cancel) return;
+                string output = await Task.Run(() => RunPythonSnippet(
+                    "from ddo_offline.support import launcher_report; print(launcher_report(" +
+                    (include == DialogResult.Yes ? "True" : "False") + "))", 15000));
+                Uri uri;
+                if (Uri.TryCreate(output, UriKind.Absolute, out uri) && uri.Scheme == Uri.UriSchemeHttps)
+                    OpenUrl(uri.AbsoluteUri);
+                else
+                    MessageBox.Show(this, output.StartsWith("ERROR:") ? output.Substring(6).Trim() :
+                        "The support page could not be opened. Use the Discord bug report form.",
+                        "DDO Offline Support", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            });
             ctx.Items.Add("Open Server Log", null, (s, e) =>
             {
                 string log = Path.Combine(appRoot, @"logs\play.log");
