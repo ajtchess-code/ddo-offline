@@ -81,13 +81,16 @@ export class Dashboard {
       const items = rows.map(bug => `• [#${bug.number}](${repoUrl}/issues/${bug.number}) ${plain(bug.title, 105)}`).join('\n');
       const empty = cached ? 'No open bugs are listed right now.' : 'The GitHub issue list is syncing.';
       const panel=card('Known Bugs', `${items || empty}\n\n[Browse all GitHub issues](${repoUrl}/issues) · <#${discord.channels.reports}>`, 0xe68948);
-      if (rows.length) panel.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(rows.slice(0,4).map(issue=>
-        new ButtonBuilder().setCustomId(`ddo:known-repro:${issue.number}`).setLabel(`Reproduce #${issue.number}`).setStyle(ButtonStyle.Secondary))));
+      for (const issue of rows.slice(0,3)) panel.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`ddo:known-repro:${issue.number}`).setLabel(`Reproduce #${issue.number}`).setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`ddo:known-watch:${issue.number}`).setLabel(`Watch #${issue.number}`).setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`ddo:known-view:${issue.number}`).setLabel(`Workaround #${issue.number}`).setStyle(ButtonStyle.Secondary),
+      ));
       return [panel];
     }
     if (panel === 'bounties') {
-      const { rows } = await store.db.query<Bounty>("SELECT * FROM bounties WHERE status IN ('open','claimed','submitted') ORDER BY (status = 'open') DESC, issue LIMIT 10");
-      const items = rows.map(bounty => `• [#${bounty.issue}](${repoUrl}/issues/${bounty.issue}) ${plain(bounty.title, 90)} · **${bounty.points} pts** · ${bounty.status}`).join('\n');
+      const { rows } = await store.db.query<Bounty>("SELECT * FROM bounties WHERE status IN ('scheduled','open','claimed','submitted','needs_retest') ORDER BY (status = 'open') DESC, issue LIMIT 10");
+      const items = rows.map(bounty => `• [#${bounty.issue}](${repoUrl}/issues/${bounty.issue}) ${plain(bounty.title, 75)} · **${bounty.points} pts** · ${bounty.status.replaceAll('_',' ')}\n-# ${bounty.good_first ? 'Good first bounty' : bounty.difficulty}${bounty.skills ? ` · ${plain(bounty.skills,70)}` : ''}${bounty.status==='scheduled' && bounty.opens_at ? ` · Opens <t:${Math.floor(bounty.opens_at.getTime()/1000)}:f>` : ''}`).join('\n');
       return [card('Bug Bounty Board', `${items || 'No active bounties right now.'}\n\nUse \`/github link\` to verify your account, then \`/bounty claim\` and \`/bounty submit\`.`, 0xd9ac52)];
     }
     if (panel === 'changelog') {

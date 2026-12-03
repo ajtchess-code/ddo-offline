@@ -1,6 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, escapeMarkdown, type ChatInputCommandInteraction, type InteractionEditReplyOptions } from 'discord.js';
 import type { Community } from './community.ts';
-import { repo, repoUrl, UserError } from './github.ts';
+import { repo, repoUrl, UserError, type Issue } from './github.ts';
 import { discord, rankFor, ranks, roadmapStages } from './server.ts';
 import { card, requiredText } from './ui.ts';
 
@@ -73,6 +73,21 @@ export async function communityAction(community: Community, interaction: ChatInp
       if (options.getString('mode')!=='apply') return `Preview for PR #${number}: ${existing.rowCount ? 'already credited' : `would award ${community.config.contributionPoints} points to <@${rows[0].member}>`}.`;
       const awarded=await store.creditContribution(number,String(pull.user.id),community.config.contributionPoints);
       return awarded ? `Credited PR #${number}.` : `PR #${number} is already credited.`;
+    }
+    if (action==='reconcile-issue') {
+      requireStaff();
+      const repository=options.getString('repository')==='secondary' ? process.env.GITHUB_SECONDARY_REPO : repo;
+      if (!repository) throw new UserError('A secondary support repository has not been configured.');
+      const issue=await github.lookup(repository,'issue',options.getInteger('issue',true)) as Issue;
+      if (issue.pull_request) throw new UserError('Choose a GitHub issue number.');
+      const snapshot=JSON.stringify({state:issue.state,labels:issue.labels,assignees:issue.assignees?.map(person=>person.login)});
+      const args=[repository,issue.number,snapshot];
+      if (options.getString('mode')==='preview') {
+        const { rows }=await db.query<{count:string}>('SELECT count(*) FROM reports WHERE linked_repo=$1 AND issue=$2 AND github_state IS DISTINCT FROM $3::jsonb',args);
+        return `Preview: ${rows[0].count} report(s) would refresh from ${repository}#${issue.number}.`;
+      }
+      const result=await db.query('UPDATE reports SET github_state=$3 WHERE linked_repo=$1 AND issue=$2 AND github_state IS DISTINCT FROM $3::jsonb',args);
+      return `Refreshed ${result.rowCount} report(s) from ${repository}#${issue.number}.`;
     }
   }
   if (commandName==='profile') {

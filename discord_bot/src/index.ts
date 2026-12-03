@@ -109,6 +109,12 @@ async function dispatch(interaction: Interaction) {
     }
     const knownButton=/^ddo:known-repro:(\d+)$/.exec(interaction.customId);
     if (knownButton) return interaction.showModal(confirmationForm(Number(knownButton[1])));
+    const knownAction=/^ddo:known-(watch|view):(\d+)$/.exec(interaction.customId);
+    if (knownAction) {
+      await interaction.deferReply({flags:MessageFlags.Ephemeral});
+      const issue=Number(knownAction[2]);
+      return interaction.editReply({content:knownAction[1]==='watch' ? await cases.watchIssue(issue,interaction.user.id) : await cases.workaround(issue),allowedMentions:noMentions});
+    }
     if (interaction.customId==='ddo:ticket-help') {
       const help=card('DDO Offline support',`Use \`/help troubleshoot\` for launcher, installation, and loading problems. Check <#${discord.channels.knownBugs}> for current bugs. If you still need help, open a private ticket.`)
         .addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(

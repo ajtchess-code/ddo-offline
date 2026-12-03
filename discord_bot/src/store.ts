@@ -10,7 +10,7 @@ export type Report = {
 };
 export type Ticket = { id: number; opener: string; subject: string; description: string; channel: string | null; intro_sent: boolean; category: string; routed_role: string | null };
 export type Link = { member: string; github_id: string; login: string };
-export type Bounty = { issue: number; title: string; points: number; status: string; claimant: string | null; github_id: string | null; pr: number | null };
+export type Bounty = { issue: number; title: string; points: number; status: string; claimant: string | null; github_id: string | null; pr: number | null; difficulty:string; skills:string|null; opens_at:Date|null; good_first:boolean };
 export type Score = { member: string; report: string; contribution: string; bounty: string; total: string };
 
 export class Store {

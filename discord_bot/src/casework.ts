@@ -1,5 +1,5 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, escapeMarkdown, type Attachment, type Client } from 'discord.js';
-import { UserError, repo, repoUrl } from './github.ts';
+import { UserError, repo, repoUrl, type Issue } from './github.ts';
 import type { Community } from './community.ts';
 import type { Report } from './store.ts';
 import { card } from './ui.ts';
@@ -48,6 +48,18 @@ export class Casework {
   }
 
   async verifyKnownIssue(issue: number) { return this.community.github.issue(issue); }
+
+  async watchIssue(issue:number,member:string) {
+    await this.verifyKnownIssue(issue);
+    const inserted=await this.db.query('INSERT INTO known_bug_follows VALUES($1,$2) ON CONFLICT DO NOTHING',[issue,member]);
+    if (!inserted.rowCount) await this.db.query('DELETE FROM known_bug_follows WHERE issue=$1 AND member=$2',[issue,member]);
+    return `Issue #${issue} notifications ${inserted.rowCount?'enabled':'disabled'}.`;
+  }
+
+  async workaround(issue:number) {
+    const {rows}=await this.db.query<{body:string}>('SELECT body FROM known_bug_workarounds WHERE issue=$1',[issue]);
+    return `**Known issue #${issue}**\n${rows[0]?.body ?? 'Staff haven’t added a workaround yet.'}\n${repoUrl}/issues/${issue}`;
+  }
 
   prompt(id: number, suggestions: { number: number; title: string }[] = [], category = '') {
     const hints = suggestions.map(item => `[#${item.number}](${repoUrl}/issues/${item.number}) ${escapeMarkdown(item.title).slice(0, 130)}`).join('\n');
@@ -99,13 +111,14 @@ export class Casework {
     });
   }
 
-  async link(id: number, actor: string, issue: number) {
-    await this.community.github.issue(issue);
+  async link(id: number, actor: string, issue: number, repository:string=repo) {
+    const target=await this.community.github.lookup(repository,'issue',issue) as Issue;
+    if (target.pull_request) throw new UserError('Choose a GitHub issue number.');
     const result = await this.db.query(`WITH changed AS (
       UPDATE reports SET issue=$3,linked_repo=$4,status='accepted',review_state='confirmed',updated_at=now(),reviewed_by=$2
       WHERE id=$1 AND reporter<>$2 AND status='pending' AND duplicate_of IS NULL RETURNING id,reporter
     ), awarded AS (INSERT INTO point_awards(kind,source,member,points) SELECT 'report',id,reporter,$5 FROM changed ON CONFLICT DO NOTHING)
-    INSERT INTO case_events(report,actor,action,note) SELECT id,$2,'linked',$3::text FROM changed`, [id,actor,issue,repo,this.community.config.reportPoints]);
+    INSERT INTO case_events(report,actor,action,note) SELECT id,$2,'linked',$4 || '#' || $3::text FROM changed`, [id,actor,issue,repository,this.community.config.reportPoints]);
     if (!result.rowCount) throw new UserError('Only an unpublished report from another member can be linked.');
     this.community.store.invalidateScores();
   }

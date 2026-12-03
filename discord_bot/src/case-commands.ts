@@ -34,13 +34,9 @@ export async function runCaseCommand(cases: Casework, interaction: ChatInputComm
   }
   if (action==='watch' || action==='workaround') {
     const issue=options.getInteger('issue',true);
+    if (action==='watch') return cases.watchIssue(issue,user.id);
     if (action==='workaround' && !staff) throw new UserError('Staff access is required.');
     await cases.verifyKnownIssue(issue);
-    if (action==='watch') {
-      const result=await db.query('INSERT INTO known_bug_follows VALUES($1,$2) ON CONFLICT DO NOTHING',[issue,user.id]);
-      if (!result.rowCount) await db.query('DELETE FROM known_bug_follows WHERE issue=$1 AND member=$2',[issue,user.id]);
-      return `Issue #${issue} notifications ${result.rowCount?'enabled':'disabled'}.`;
-    }
     await db.query('INSERT INTO known_bug_workarounds VALUES($1,$2,$3) ON CONFLICT(issue) DO UPDATE SET body=excluded.body,actor=excluded.actor',[issue,options.getString('body',true),user.id]);
     return `Added a workaround for issue #${issue}.`;
   }
@@ -110,7 +106,9 @@ export async function runCaseCommand(cases: Casework, interaction: ChatInputComm
     return `Linked duplicate report #${id}.`;
   }
   if (action === 'link') {
-    await cases.link(id,user.id,options.getInteger('issue',true));
+    const repository=options.getString('repository')==='secondary' ? process.env.GITHUB_SECONDARY_REPO : repo;
+    if (!repository) throw new UserError('A secondary support repository has not been configured.');
+    await cases.link(id,user.id,options.getInteger('issue',true),repository);
     return `Linked report #${id} and recorded reporter credit.`;
   }
   if (action === 'audit') {
