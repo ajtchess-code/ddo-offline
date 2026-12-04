@@ -10,7 +10,7 @@ December 2026, from the player's own install. Decoders in `ddo_offline/` unless 
 | Enum names (0x23), 560 tables / 50,855 names | client_general.dat | Complete (`enum_reader.py`) |
 | Entity descriptions (0x47), 24,902 | client_gamelogic.dat | Complete: kind, visual description (0x1f), properties, movement preset (`gamelogic_records.parse_entity_desc`) |
 | Movement / controller presets (0x78), 1,066 | client_gamelogic.dat | Complete (property records) |
-| Script library (0x56000000) | client_gamelogic.dat | Container, section map and its 1,947 text strings; bytecode not decompiled |
+| Script library (0x56000000) | client_gamelogic.dat | Complete instruction set; all 12,316 functions disassemble and decompile to pseudo-code (`wlib_disasm.py`, `tools/wlib_dump.py`) |
 | Node-graph scripts (0x07), 36,044 | client_gamelogic.dat | Text (designer comments, node names) and referenced properties; graph not decoded |
 | Dialogue / logic graphs (0x0c), 21,524 | client_gamelogic.dat | Same as 0x07 |
 | Rooms, room meshes, floors, walls | client_cell_N.dat, client_general.dat | Complete for collision — [ROOMS.md](ROOMS.md) |
@@ -33,14 +33,78 @@ December 2026, from the player's own install. Decoders in `ddo_offline/` unless 
 | 512, 1024 | 13 KB each | debug tables keyed by name hashes |
 
 In `dndclient64.exe` (build 8200.0054.6064.4007) the loader is at `0x140c4fa40`: it checks
-version 38 and the section marker, and hands each section to `0x140c4f410`. The opcode dispatch
-hasn't been found yet (no bounds-checked switch over ~0xAF cases; probably a handler table).
+version 38 and the section marker, and hands each section to `0x140c4f410`.
 
 It is the same interpreter family as Asheron's Call 2 (AC2RE's `ByteStream`), but DDO's version 38
-has no function or class names (only hashes) and its own instruction numbering (opcodes up to 0xAE,
-AC2 stops at 0x62). Decompiling it means reverse-engineering the interpreter in `dndclient64.exe`.
-The string table already shows the admin command set (`/generator`, `/dungeonevent`, `/setXPScale`,
-`/epicdestiny`, `/favor`, `/monstermanual` ...), useful for building the offline server's own.
+has no function or class names (only hashes) and its own instruction numbering. The string table
+shows the admin command set (`/generator`, `/dungeonevent`, `/setXPScale`, `/epicdestiny`,
+`/favor`, `/monstermanual` ...), useful for building the offline server's own.
+
+### Instruction set
+
+The interpreter is a threaded loop at `0x140305850`: it reads a 32-bit word, advances 4 bytes and
+jumps through a 224-entry handler table (image offset `0x30a434`, opcodes `0x00-0xdf`,
+`0xc0-0xc3` unused). Each handler was read and named in `wlib_disasm.NAMES`.
+
+- Word: opcode (bits 0-7), tag (8-15), signed immediate (16-31). Ten opcodes take 1-2 operand
+  words; the four switch opcodes carry `default, count` and a case table.
+- Stack cells are 8 bytes: a 32-bit value plus a type tag (1 object handle, 2 int, 3 float,
+  0x82/0x83 halves of a 64-bit int/double). The null handle is -1.
+- Most operations come in 32/64-bit pairs (`add` 0x17, `add64` 0x18 ...); float and double have
+  their own (`fadd` 0x27, `dadd` 0x28 ...).
+- `enter` (0x10) starts each function; its operand is `argument bytes << 16 | local bytes`. The
+  last argument pushed is the receiver (`this`, slot -1); members are read with
+  `load_self_member` (0x4c, `this.mN`) and `load_member` (0x4a, `obj.mN`). Member, index and
+  dynamic-slot stores leave the value on the stack (assignment expressions).
+- Branches are relative to the next word, in bytes. All 16,445 branch targets in the library land
+  on instruction boundaries, which confirms the instruction lengths. 0xc4-0xd7 are fused
+  compare-and-branch.
+- `call` (0x16) takes a bytecode offset; `call_native` (0x15) takes a native id and the argument
+  bytes in the immediate; `call_method` (0x14) calls a method by number on an object (the
+  property system's typed getters use it).
+- Natives are registered by the exe (3,206 of them, ids `group << 16 | index`; there are no names).
+  Group 0x53 is the math library, named from the code (round, max, min, floor, pow ...).
+  Group 0x102 holds the property setters.
+
+### Pseudo-code
+
+`wlib_disasm.pseudocode()` turns a function's stack code into statements and
+`auto_names()` names 1,140 property getters, 34 setters and 36 `compute_*` functions from the
+property ids they pass. Output reads like `local2 = this.m5.get_Combat_InnateArmorBonus()` /
+`return math.max(local0, local2)`. For example, the armour part of AC (`@5f170`) works out as
+
+    innate = round(Combat_InnateArmorBonus × (1 + Effect_Innate_Armor_Bonus_Adjustment))
+    worn   = round((Combat_ArmorBonus + second item's armour bonus (probably the shield)
+                    + Combat_EnhancementBonus)
+                   × (1 + Effect_Item_Armor_Bonus_Adjustment))
+    armour = max(worn, innate)      (innate alone when check fn_b6a10 fails, probably 'no armour')
+
+so innate armour and worn armour don't stack. (Summarised here rather than quoted, since the
+pseudo-code is derived from the client.)
+
+Formulas found this way include total AC (10 + 14 terms, times `Effect_Armor_Class_Adjustment`),
+blocking damage reduction (shield BAB/2 + 2, two weapons BAB/3 + 2, otherwise BAB/5 + 1),
+maximum hit points and spell points (base + feats + ability + fate points from level 20 + reaper
+bonus, then scalars), critical range, and attack bonus by weapon kind.
+
+`python tools/wlib_dump.py 56000000.bin --props 34000000.bin --out wlib.txt` writes the whole
+library (`--asm` for the instruction listing, `--grep` / `--function` to filter). The output is
+derived from the client: keep it local.
+
+`call_method` dispatches through the receiver's class method table. Section 16 holds those
+tables (a count byte, then that many u32 bytecode offsets, -1 for abstract slots; found by
+scanning, 1,219 tables). Overrides of one slot share a signature in most classes, so the
+pseudo-code takes the most common one that fits the stack. Natives are named in groups from
+how the bytecode uses them (`str.concat`, `prop.set`, `cmd.register` ...; `?` = less sure).
+Switch targets count from the end of the case table.
+
+`ddo_offline/rules.py` reimplements the formulas found so far (AC parts and total, blocking DR,
+max HP / SP, attack bonus by weapon kind, critical threat range, save abilities) and reads weapon
+numbers from each weapon's template; `world_combat` uses it. Saves, attack and damage bonuses
+themselves are server-set properties: the client only shows them.
+
+Not known yet: most native names, class names (section 16 has only offsets), and what a few
+checks mean (e.g. the reduced-blocking condition).
 
 ## Node graphs (0x07, 0x0c)
 

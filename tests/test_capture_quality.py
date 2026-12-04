@@ -119,3 +119,19 @@ class LineCounterTests(unittest.TestCase):
                 fh.write("c\n")
             self.assertEqual(c(f), 3)
             self.assertEqual(c(None), 3)
+
+
+def test_zones_named_from_chat_joins():
+    from ddo_offline.capture_quality import identify_zones
+
+    join = ("00" * 6 + "8141" + "00" * 4 + "(Eveningstar)+General".encode("utf-16-le").hex())
+    recs = [
+        {"t": 10.0, "dir": "S->C", "port": 2900, "ch": "chat", "hex": join},
+        {"t": 9.9, "dir": "S->C", "port": 9022, "ch": "zone", "hex": "", "strings": []},
+        {"t": 50.0, "dir": "S->C", "port": 9022, "ch": "zone", "hex": "", "strings": []},
+        {"t": 60.0, "dir": "S->C", "port": 9072, "ch": "zone", "hex": "", "strings": []},
+    ]
+    recs.sort(key=lambda r: r["t"])
+    zones = identify_zones(recs)
+    assert [(z["key"], z["port"], z["t1"]) for z in zones] == [
+        ("eveningstar", 9022, 50.0), ("instance_9072", 9072, 60.0)]
