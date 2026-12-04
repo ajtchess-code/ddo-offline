@@ -165,8 +165,11 @@ def record_offline(cfg: OfflineConfig, start_zone: str, notes: NoteTaker) -> Opt
     print("(e.g. 'about to jump', 'fell through floor', 'Cellimas dialogue wrong'). Type 'q' to stop early.\n")
     t = threading.Thread(target=notes.run, args=("note> ",), daemon=True)
     t.start()
-    while proc.poll() is None and not notes.stop.is_set():
-        time.sleep(0.5)
+    try:
+        while proc.poll() is None and not notes.stop.is_set():
+            time.sleep(0.5)
+    except KeyboardInterrupt:  # Ctrl+C stops the recording; the session is still decoded
+        print("\nStopping the recording.")
     if proc.poll() is None:
         proc.terminate()
     notes.stop.set()
@@ -216,13 +219,16 @@ def record_live(out_dir: Path, notes: NoteTaker, launch_official: Optional[Path]
         t = threading.Thread(target=notes.run, args=("note> ",), daemon=True)
         t.start()
         seen_game = False
-        while not notes.stop.is_set():
-            time.sleep(2.0)
-            running = _game_running()
-            seen_game = seen_game or running
-            if seen_game and not running:
-                print("Game closed; stopping the recording.")
-                break
+        try:
+            while not notes.stop.is_set():
+                time.sleep(2.0)
+                running = _game_running()
+                seen_game = seen_game or running
+                if seen_game and not running:
+                    print("Game closed; stopping the recording.")
+                    break
+        except KeyboardInterrupt:  # Ctrl+C stops the recording; the session is still decoded
+            print("\nStopping the recording.")
     finally:
         notes.stop.set()
         notes.stop_helpers()
@@ -234,15 +240,20 @@ def record_live(out_dir: Path, notes: NoteTaker, launch_official: Optional[Path]
             if not pcapng.exists():
                 conv = _pktmon("pcapng", str(etl), "-o", str(pcapng), check=False)
             if not pcapng.exists():
+                # Keep the .etl so nothing is lost; it can be converted by hand with pktmon.
                 print("Could not convert the pktmon recording:", (conv.stdout or conv.stderr).strip())
-                return None
-            try:
-                etl.unlink()
-            except OSError:
-                pass
+                print(f"The raw recording is kept in {etl}")
+            else:
+                try:
+                    etl.unlink()
+                except OSError:
+                    pass
         elif proc is not None:
             proc.terminate()
-            proc.wait(timeout=10)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     notes.describe_marks()
     return pcapng if pcapng.exists() else None
 
@@ -294,8 +305,13 @@ def summarize(
     ]
     lines += [f"- `{m['t']:8.1f}s` {m['marker']}" for m in sorted(stats.markers, key=lambda m: m["t"])] or ["- (none)"]
     lines += ["", "## Server ports (zones) in this session", "", "| Port | Zone | Packets | Dungeon rooms seen |", "|---|---|---|---|"]
+    # Live servers hand out zone ports per session, so name each port from what was seen on it.
+    port_names: dict[Any, list[str]] = {}
+    for z in zones or []:
+        port_names.setdefault(z.get("port"), []).append(z["name"])
     for port, n in sorted(stats.zones.items(), key=lambda kv: -kv[1]):
-        lines.append(f"| {port} | {ZONE_PORT_NAMES.get(port, '')} | {n:,} | {', '.join(str(x) for x in sorted(rooms.get(str(port), [])))} |")
+        pname = ", ".join(port_names.get(port, [])) or (ZONE_PORT_NAMES.get(port, "") if port in (2900, 9001) or source.suffix == ".jsonl" else "")
+        lines.append(f"| {port} | {pname} | {n:,} | {', '.join(str(x) for x in sorted(rooms.get(str(port), [])))} |")
     if log_lines:
         lines += ["", "## Game client log: errors (full log in `client_log.txt`)", ""] + [f"- `{x}`" for x in log_lines]
     lines += ["", "## Readable text seen (first 40)", ""] + [f"- {t}" for t in texts[:40]]
@@ -308,7 +324,8 @@ def summarize(
         "- `t` seconds from start, `dir` `C->S` (client to server) or `S->C`, `port` server port, `ch` world/zone/chat",
         "- `framing` how it was sent (`huffman` = compressed, decoded here), `act`/`seq`/`ack` Turbine header fields",
         "- `hex` the whole decompressed packet; `pieces` the body split into `[header_hex, data_hex]` sub-objects",
-        "- `physics` decoded server position replies (`room` = dungeon room; `vel_flags` bits 2/4 = vx/vy, others unknown)",
+        "- `physics` decoded server position replies (`room` = dungeon room; `vel_flags` bits 2/4 = vx/vy, 0x40 = vz;"
+        " `airborne`/`vz` while jumping or falling; `pos_extra` = raw bytes between the position flags and x)",
         "- `move` decoded client movement frames (`move`/`yaw` per-tick ring buffer; `act`/`extra` not yet understood)",
         "- `texts` readable strings; `raw` for packets that could not be decoded (session setup, chat)",
         "",
@@ -390,7 +407,8 @@ class GitHubUploader:
 
     def upload_session(self, owner: str, repo: str, session_dir: Path, progress: Callable[[str], None] = print) -> str:
         base = f"sessions/{session_dir.name}"
-        files = sorted(p for p in session_dir.iterdir() if p.is_file())
+        # README last: if a big packets file fails, the repo never shows a session without its data.
+        files = sorted((p for p in session_dir.iterdir() if p.is_file()), key=lambda p: (p.name == "README.md", p.name))
         for f in files:
             progress(f"  uploading {f.name} ({f.stat().st_size / 1e6:.1f} MB) ...")
             self.put_file(owner, repo, f"{base}/{f.name}", f.read_bytes(), f"Add capture {session_dir.name}: {f.name}")
@@ -591,9 +609,13 @@ def main(args: Any, cfg: OfflineConfig) -> int:
         if not token or not folder.is_dir():
             return 1
         up = GitHubUploader(token)
-        owner = up.whoami()
-        up.ensure_private_repo(owner, args.repo)
-        print(up.upload_session(owner, args.repo, folder))
+        try:
+            owner = up.whoami()
+            up.ensure_private_repo(owner, args.repo)
+            print(up.upload_session(owner, args.repo, folder))
+        except Exception as exc:
+            print(f"Upload failed: {exc}")
+            return 1
         return 0
 
     if mode == "live" and os.name == "nt" and not _is_windows_admin():
@@ -618,7 +640,10 @@ def main(args: Any, cfg: OfflineConfig) -> int:
     if not source or not Path(source).exists():
         print("No capture was recorded.")
         return 1
-    process_and_upload(Path(source), cfg, label, description, notes, upload=not args.no_upload, repo_name=args.repo)
+    process_and_upload(
+        Path(source), cfg, label, description, notes if mode != "decode" else None,
+        upload=not args.no_upload, repo_name=args.repo,
+    )
     if args.pause:  # the elevated (admin) window would otherwise close before the link can be read
         print("\nPress Enter to close this window.")
         try:

@@ -38,6 +38,9 @@ from urllib.parse import urlsplit
 from .config import DEFAULT_CONFIG_PATH, OfflineConfig, default_db_path
 
 ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{2,19}$")
+# Every install stores its own characters under the subscription `DDO_OFFLINE_SUB` (and the default
+# account is `offline_hero`). A guest with either name would replace the host's own save.
+RESERVED_ACCOUNT_NAMES = frozenset({"ddo_offline_sub", "offline_hero"})
 COOP_HTTP_PORT = 9010
 PRESENCE_INTERVAL_SEC = 60
 BUNDLE_VERSION = 1
@@ -48,7 +51,7 @@ class CoopError(Exception):
 
 
 def valid_account_name(name: str) -> bool:
-    return bool(ACCOUNT_NAME_RE.fullmatch(name or ""))
+    return bool(ACCOUNT_NAME_RE.fullmatch(name or "")) and (name or "").lower() not in RESERVED_ACCOUNT_NAMES
 
 
 # --- Community service (the Discord bot) ---------------------------------------------------------
@@ -335,6 +338,15 @@ def restore_home_bundle(bundle: dict[str, Any], mapping: dict[str, str], subscri
             row["roster_34_blob"] = base64.b64encode(_set_blob_iid(blob, bytes.fromhex(orig))).decode()
             row["char_iid_hex"] = orig
         restored.append(row)
+    # A copy of the save from before the session, in case the host sent back less than it got.
+    path = Path(db_path) if db_path else default_db_path()
+    if path.exists():
+        import shutil
+
+        try:
+            shutil.copy2(path, path.with_name(path.stem + ".before-coop" + path.suffix))
+        except OSError:
+            pass
     # Settings stay the guest's own: the host only applied them.
     import_bundle({"version": BUNDLE_VERSION, "characters": restored}, subscription, db_path)
     return len(restored)
@@ -353,13 +365,14 @@ class CoopHost:
         self.bind = bind
         self.verify = verify or (lambda ticket: str(call_service("/coop", {"action": "verify", "ticket": ticket}).get("account", "")))
         self.guests: dict[str, dict[str, Any]] = {}  # secret -> {account, ip, mapping}
-        self.allowed_ips: dict[str, str] = {}         # guest ip -> account (checked on UDP login)
+        # guest ip -> accounts joined from it (checked on UDP login; friends behind one router share an ip)
+        self.allowed_ips: dict[str, set[str]] = {}
         self._lock = threading.Lock()
         self._httpd: Optional[ThreadingHTTPServer] = None
 
     def is_allowed(self, ip: str, account: str) -> bool:
         with self._lock:
-            return self.allowed_ips.get(ip, "").lower() == (account or "").lower() != ""
+            return bool(account) and account.lower() in self.allowed_ips.get(ip, set())
 
     def join(self, ip: str, ticket: str, bundle: dict[str, Any]) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", ticket or ""):
@@ -369,13 +382,16 @@ class CoopHost:
             raise CoopError("The join ticket was not accepted.")
         if account.lower() == (self.cfg.account_name or "").lower():
             raise CoopError("You can't join your own session.")
+        if account.lower() == (self.cfg.subscription_name or "").lower():
+            # The host's own characters are saved under this name: never overwrite them.
+            raise CoopError("That account name can't join a Co-Op session.")
         mapping = import_bundle(bundle, account, self.db_path)
         secret = secrets.token_urlsafe(32)
         with self._lock:
             for k in [k for k, g in self.guests.items() if g["account"].lower() == account.lower()]:
-                del self.guests[k]
+                self._forget_ip(self.guests.pop(k))
             self.guests[secret] = {"account": account, "ip": ip, "mapping": mapping}
-            self.allowed_ips[ip] = account
+            self.allowed_ips.setdefault(ip, set()).add(account.lower())
         return {
             "ok": True,
             "account": account,
@@ -384,13 +400,18 @@ class CoopHost:
             "chat_port": self.cfg.chat_udp_port,
         }
 
+    def _forget_ip(self, guest: dict[str, Any]) -> None:
+        accounts = self.allowed_ips.get(guest["ip"], set())
+        accounts.discard(guest["account"].lower())
+        if not accounts:
+            self.allowed_ips.pop(guest["ip"], None)
+
     def leave(self, secret: str) -> dict[str, Any]:
         with self._lock:
             guest = self.guests.pop(secret or "", None)
             if guest is None:
                 raise CoopError("Unknown Co-Op session.")
-            if self.allowed_ips.get(guest["ip"]) == guest["account"]:
-                del self.allowed_ips[guest["ip"]]
+            self._forget_ip(guest)
         bundle = export_bundle(guest["account"], self.db_path)
         bundle["mapping"] = guest["mapping"]
         return bundle

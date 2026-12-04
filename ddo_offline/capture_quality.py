@@ -374,9 +374,15 @@ def copy_client_log(install: Optional[Path], since: float, dest_dir: Path, scrub
             raw = src.read_bytes()
         except OSError:
             continue
-        if len(raw) > CLIENT_LOG_MAX_BYTES:
-            raw = raw[-CLIENT_LOG_MAX_BYTES:]
-        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", errors="replace")
+        # Decide the encoding before trimming: the BOM is only at the start of the file, and a
+        # UTF-16 log must be cut on a 2-byte boundary.
+        enc = {b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be"}.get(raw[:2], "utf-8")
+        body = raw[2:] if enc != "utf-8" else raw
+        if len(body) > CLIENT_LOG_MAX_BYTES:
+            body = body[-CLIENT_LOG_MAX_BYTES:]
+            if enc != "utf-8" and len(body) % 2:
+                body = body[1:]
+        text = body.decode(enc, errors="replace")
         out = dest_dir / "client_log.txt"
         out.write_text(scrub(text), encoding="utf-8")
         return out

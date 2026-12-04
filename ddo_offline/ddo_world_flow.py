@@ -833,6 +833,15 @@ ENTITY_53_VZ = 0x40
 ENTITY_53_U01 = 0x01
 
 
+def position_extra_len(landblock: int) -> int:
+    """Bytes between the position byte and x in a position block (`<u32 landblock> <u8> <extra> <xyz>`).
+
+    Set by bits 6-7 of the landblock's low byte, measured on every reply in the zone recordings and
+    the 2026-12 live captures: `..df` (outdoors) 0, `..9f` 1, `..5f` (dungeons/interiors: the u16
+    room) 2, `..1f` 3."""
+    return 3 - ((landblock >> 6) & 0x03)
+
+
 def parse_entity_53(data: bytes) -> Optional[dict[str, object]]:
     """Decode the body of a `03 00 02 <seq> <iid> 53` entity movement/transform update."""
     try:
@@ -855,13 +864,16 @@ def parse_entity_53(data: bytes) -> Optional[dict[str, object]]:
         if f & ENTITY_53_U01:
             out["u01"] = struct.unpack_from("<I", data, p)[0]
             p += 4
-        out["landblock"] = struct.unpack_from("<I", data, p)[0]
+        landblock = struct.unpack_from("<I", data, p)[0]
+        out["landblock"] = landblock
         pos_flags = data[p + 4]
         out["pos_flags"] = pos_flags
         p += 5
-        if pos_flags & 0x08:
+        extra = position_extra_len(landblock)
+        out["pos_extra"] = data[p : p + extra].hex()
+        if extra == 2:
             out["room"] = struct.unpack_from("<H", data, p)[0]
-            p += 2
+        p += extra
         out["x"], out["y"], out["z"] = struct.unpack_from("<fff", data, p)
         p += 12
         if data[10] & 0x10:
@@ -917,34 +929,46 @@ def build_entity_move_53(
     return hdr + data
 
 
+_TRAILER_ANCHOR = b"\x10\x01"
+
+
 def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     """Decode the body of a server `03 40 05 <seq> 75` physics reply.
 
-    Layout (verified against ddo_korthos.pcapng in outdoor zones and dungeons):
-      `<u8 0><u8 vel_flags> <u32 tick> <u32 landblock> <u8 pos_flags> [<u16 room> if pos_flags & 0x08]`
-      `<f32 x> <f32 y> <f32 z> <u8 yaw> <u8 contact> [<f32 vx> if vel_flags & 2] [<f32 vy> if vel_flags & 4] <trailer>`
-    Outdoors `pos_flags` is 0; in dungeons/interiors it is 0x08 and the u16 is the room (EnvCell)
-    the player is standing in, which changes as they move from room to room.
+    Layout (verified against ddo_korthos.pcapng and the 2026-12 live captures):
+      `<u8 0><u8 vel_flags> <u32 tick> <u32 landblock> <u8 pos_flags> <pos_extra>`
+      `<f32 x> <f32 y> <f32 z> <u8 yaw> <u8 contact> <f32 per velocity flag bit 0x02..0x40> <trailer>`
+    In most dungeons `pos_flags` is 0x08 and `pos_extra` is the u16 room (EnvCell) the player is
+    standing in; outdoors it is usually 0 with no extra bytes. Some areas use other values (0x1f,
+    0x3c, 0xb0, and 0 with a 2-byte extra in the Hall of Heroes) whose extra length isn't implied by
+    the flag, so the length is found from the trailer, which always starts `10 01`.
+    Velocity bits: 0x02 vx, 0x04 vy, 0x40 vertical speed while airborne; 0x08/0x10/0x20 are rarer
+    extras (one f32 each).
     """
     if len(data) < 26:
         return None
     vel_flags = data[1]
     tick, landblock = struct.unpack_from("<II", data, 2)
     pos_flags = data[10]
+    nvel = sum(1 for bit in (0x02, 0x04, 0x08, 0x10, 0x20, 0x40) if vel_flags & bit)
+    default_extra = position_extra_len(landblock)
+    extra = default_extra
+    for cand in [default_extra] + [k for k in range(0, 5) if k != default_extra]:
+        t = 11 + cand + 14 + 4 * nvel
+        if data[t : t + 2] == _TRAILER_ANCHOR and len(data) - t in (20, 21, 22, 24, 25):
+            extra = cand
+            break
     p = 11
-    room: Optional[int] = None
-    if pos_flags & 0x08:
-        if len(data) < p + 2 + 14:
-            return None
-        room = struct.unpack_from("<H", data, p)[0]
-        p += 2
+    if len(data) < p + extra + 14:
+        return None
+    pos_extra = bytes(data[p : p + extra])
+    room: Optional[int] = struct.unpack_from("<H", pos_extra)[0] if extra == 2 else None
+    p += extra
     x, y, z = struct.unpack_from("<fff", data, p)
     p += 12
     yaw = data[p]
     contact = data[p + 1]
     p += 2
-    # Each velocity flag bit 0x02..0x40 adds one f32 (0x02 vx, 0x04 vy, 0x40 vertical speed while
-    # airborne; 0x08/0x10/0x20 are rarer extras). Measured from every reply in the zone recordings.
     vz: Optional[float] = None
     for bit in (0x02, 0x04, 0x08, 0x10, 0x20, 0x40):
         if vel_flags & bit:
@@ -958,6 +982,7 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
         "tick": tick,
         "landblock": landblock,
         "pos_flags": pos_flags,
+        "pos_extra": pos_extra,
         "room": room,
         "x": float(x),
         "y": float(y),
@@ -987,6 +1012,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
     x, y, z = 48.0, 121.0, 208.5
     yaw = 0xEA
     pos_flags = 0
+    pos_extra: Optional[bytes] = None
     room: Optional[int] = None
     contact: Optional[int] = None
     ground_trailer: Optional[bytes] = None
@@ -1029,6 +1055,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                             x, y, z = float(ph["x"]), float(ph["y"]), float(ph["z"])  # type: ignore[arg-type]
                             yaw = int(ph["yaw"])  # type: ignore[arg-type]
                             pos_flags = int(ph["pos_flags"])  # type: ignore[arg-type]
+                            pos_extra = ph["pos_extra"]  # type: ignore[assignment]
                             room = ph["room"]  # type: ignore[assignment]
                             contact = int(ph["contact"])  # type: ignore[arg-type]
                         tr = ph["trailer"]
@@ -1063,6 +1090,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
         "z": float(z),
         "yaw": int(yaw),
         "pos_flags": pos_flags,
+        "pos_extra": pos_extra,
         "room": room,
         "contact": contact,
         "ground_trailer": ground_trailer,

@@ -16,6 +16,9 @@ import { isIP } from 'node:net';
  */
 
 export const accountPattern = /^[A-Za-z][A-Za-z0-9_-]{2,19}$/;
+/** Names every install uses locally (the default save subscription and account): a player with one of
+ * these names would be mistaken for the host's own save on the host's PC. */
+export const reservedAccounts = new Set(['ddo_offline_sub', 'offline_hero']);
 const devicePattern = /^[A-Za-z0-9_-]{43}$/;
 const ticketPattern = /^[A-Za-z0-9_-]{43}$/;
 export const ONLINE_SECONDS = 180;
@@ -44,7 +47,8 @@ export type AccountsDeps = {
 
 export function clientIp(req: IncomingMessage, trustProxy = false): string {
   let ip = '';
-  if (trustProxy) ip = String(req.headers['x-forwarded-for'] ?? '').split(',')[0]?.trim() ?? '';
+  // The proxy appends the address it saw; earlier entries come from the client and can be forged.
+  if (trustProxy) ip = String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim() ?? '';
   if (!isIP(ip)) ip = req.socket.remoteAddress ?? '';
   return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
@@ -56,7 +60,7 @@ export function joinAddress(guestIp: string, host: { host_ip: string | null; lan
 }
 
 export function isPrivateLan(ip: string) {
-  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+  return isIP(ip) === 4 && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 }
 
 /** Small fixed-window limiter so the public endpoints can't be hammered. */
@@ -154,6 +158,7 @@ export class LauncherAccounts {
     if (action === 'claim') {
       const name = String(body.account ?? '').trim();
       if (!accountPattern.test(name)) throw new LauncherError('Account names are 3-20 letters, numbers, _ or -, starting with a letter.');
+      if (reservedAccounts.has(name.toLowerCase())) throw new LauncherError(`The account name ${name} is reserved. Choose another.`, 409);
       const taken = await db.query<{ device_hash: string }>('SELECT device_hash FROM launcher_accounts WHERE lower(account)=lower($1)', [name]);
       if (taken.rows[0] && taken.rows[0].device_hash !== self) throw new LauncherError(`The account name ${name} is taken. Choose another.`, 409);
       try {
