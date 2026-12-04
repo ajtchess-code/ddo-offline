@@ -62,3 +62,15 @@ def test_wlib_container_and_strings():
 
 def test_script_graph_text():
     assert script_graph_text(b"\x01\x15pulse the health ring\x00\x02ab") == ["pulse the health ring"]
+
+
+def test_dialogue_flow():
+    from ddo_offline.gamelogic_records import dialogue_flow
+
+    npc = b"\x01\x34\xba\x04\x00\x00\xff\xff\xff\xff\x00" + struct.pack("<II", 7, 0x25007E5A) + b"\x00\x01\x00"
+    opt = b"\x1a\x00" + struct.pack("<II", 8, 0x25007E5A) + b"\x00\x01\x00"
+    label = b"\x01\x30\x05hello"
+    goto = b"\x01\x31\x05hello" + b"\0" * 12
+    lookup = {(0x25007E5A, 7): "Welcome!", (0x25007E5A, 8): "Goodbye."}
+    assert dialogue_flow(label + npc + opt + goto, lookup) == [
+        ("label", "hello"), ("npc", "Welcome!"), ("option", "Goodbye."), ("goto", "hello")]

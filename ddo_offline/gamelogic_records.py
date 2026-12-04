@@ -163,3 +163,54 @@ def script_graph_text(data: bytes, min_len: int = 6) -> list[str]:
         else:
             i += 1
     return out
+
+
+def dialogue_flow(data: bytes, text_lookup: dict) -> list[tuple[str, str]]:
+    """Readable flow of a node-graph script, in order: ("label"|"goto"|"call", name) and
+    ("npc"|"option"|"text", English text). Node layouts aren't fully decoded; this follows the
+    recognisable pieces: text references `<u32 token><u32 table 0x25......> 00 01 00`, and
+    `01 <type> <len> <name>` for Label (0x30), Goto (0x31) and named calls (0x1b).
+    `text_lookup` maps (table, token) -> text."""
+    out: list[tuple[str, str]] = []
+    i, n = 0, len(data)
+    while i < n - 12:
+        if data[i + 7] == 0x25 and data[i + 8 : i + 11] == b"\x00\x01\x00":
+            tok, tab = struct.unpack_from("<II", data, i)
+            text = text_lookup.get((tab, tok))
+            if text:
+                if data[i - 2 : i] == b"\x1a\x00":
+                    kind = "option"
+                elif data[i - 5 : i - 1] == b"\xff\xff\xff\xff":
+                    kind = "npc"
+                else:
+                    kind = "text"
+                out.append((kind, text))
+                i += 11
+                continue
+        if data[i] == 1 and data[i + 1] in (0x30, 0x31, 0x1B) and 3 <= data[i + 2] <= 60:
+            ln = data[i + 2]
+            name = data[i + 3 : i + 3 + ln]
+            if len(name) == ln and all(32 <= c < 127 for c in name):
+                out.append(({0x30: "label", 0x31: "goto", 0x1B: "call"}[data[i + 1]], name.decode()))
+                i += 3 + ln
+                continue
+        i += 1
+    return out
+
+
+# Node types of the node-graph scripts (enum 0x230000d7 in client_general.dat).
+SCRIPT_NODE_TYPES = {
+    1: "Particle", 2: "Sound", 3: "Random", 4: "Timer", 5: "Collection", 6: "Appearance", 7: "Run",
+    8: "StreakInfo", 9: "Streak", 10: "Color", 11: "Decal", 12: "Light", 13: "MeshFX", 14: "CameraShake",
+    15: "Switch", 16: "ScalarBlend", 17: "WaveformBlend", 18: "Animation", 19: "PhysicsImpulse",
+    20: "GameCallback", 21: "CinematicCamera", 22: "StoryHook", 23: "PlayerPhysics", 24: "SetProperty",
+    25: "Sequence", 26: "Scriptlet", 27: "ScriptletParameter", 28: "Listener", 29: "ListenerEvent",
+    30: "Detect", 31: "MoveTo", 32: "OnStop", 34: "When", 35: "DistanceCheck", 37: "FireMissile",
+    38: "MonitorObjects", 39: "HeadingCheck", 40: "Execute", 41: "OverlayAfterEffect",
+    42: "MotionBlurAfterEffect", 43: "BloomAfterEffect", 44: "While", 45: "WhenRunning",
+    46: "RemoveObjects", 47: "AddObjects", 48: "Label", 49: "Goto", 51: "EntityVFX", 52: "Conversation",
+    53: "Beam", 56: "SoundEnvironment", 57: "Raycast", 58: "ModifyCompositorColor",
+    59: "ModifyCompositorLayer", 60: "TextureCompositor", 61: "EditMaterial", 62: "DepthFogAfterEffect",
+    63: "SetResult", 64: "RemoveProperty", 65: "WhileResident", 66: "Math", 67: "MeshDeformer",
+    69: "CustomLightingAfterEffect", 72: "TestCrash",
+}
