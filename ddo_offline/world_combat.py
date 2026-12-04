@@ -27,6 +27,7 @@ from .action_script import ActionPlayer, COMBAT_STYLE_UNARMED
 from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
+from . import rules
 from .wire_properties import (
     CLASS_DID_INFO,
     encode_packed_uint,
@@ -851,7 +852,9 @@ class LiveZoneCombatState:
         """Advance one level: class hit die (average) + CON modifier HP, +35 SP for casters, full heal."""
         self.level += 1
         hd = _HIT_DIE.get(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 8)
-        self.max_hp += max(1, hd // 2 + 1 + (self.abilities["CON"] - 10) // 2)
+        gain = max(1, hd // 2 + 1 + (self.abilities["CON"] - 10) // 2)
+        # The client's max-HP rule never lets the total fall below the character level.
+        self.max_hp = rules.max_hit_points(self.max_hp + gain, level=self.level)
         self.hp = self.max_hp
         if self.max_sp > 0:
             self.max_sp += 35
@@ -926,7 +929,8 @@ class LiveZoneCombatState:
             attack_bonus=prof["atk"],
             weapon_damage_max=prof["dmg"],
             weapon_name="Starter Quarterstaff" if prof["sp"] >= 140 else "Starter Longsword",
-            player_ac=13 + max(0, (prof["dex"] - 10) // 2),
+            # Starter outfit: 3 armour, Dex uncapped (rules.armour_class is the client's AC sum).
+            player_ac=rules.armour_class(armour=3, dex=max(0, (prof["dex"] - 10) // 2)),
             sub_seq_0440=int(zinfo["next_0440"]),
             sub_seq_0240=int(zinfo["next_0240"]),
             sub_seq_0340_05=int(zinfo["next_0340_05"]),
@@ -1550,8 +1554,29 @@ class LiveZoneCombatState:
 
     # ------------------------------------------------------------------ player attacks
 
+    def _weapon_stats(self) -> Optional["rules.WeaponStats"]:
+        """The equipped weapon's own numbers from its template, when the client data is available."""
+        if not self.weapon_did:
+            return None
+        cache = self.__dict__.setdefault("_weapon_stats_cache", {})
+        if self.weapon_did not in cache:
+            try:
+                from .templates import template_properties
+                props = template_properties(self.weapon_did)
+            except Exception:
+                props = None
+            cache[self.weapon_did] = rules.weapon_stats(props) if props else None
+        return cache[self.weapon_did]
+
     def _weapon_profile(self) -> tuple[int, int, bool, bool]:
-        """(crit_threat_min, crit_mult, is_ranged, two_handed) for the equipped weapon."""
+        """(crit_threat_min, crit_mult, is_ranged, two_handed) for the equipped weapon.
+
+        From the weapon's template (Combat_CriticalHitRange / Combat_CriticalHitMod /
+        Combat_WeaponType) when the client data is there, else the built-in table.
+        """
+        ws = self._weapon_stats()
+        if ws is not None:
+            return ws.threat_min, ws.crit_multiplier, ws.ranged, self.weapon_did in _TWO_HANDED_DIDS
         crit_min, crit_mult, ranged = _WEAPON_CRIT_BY_DID.get(self.weapon_did, (20, 2, False))
         return crit_min, crit_mult, ranged, self.weapon_did in _TWO_HANDED_DIDS
 
@@ -1570,8 +1595,12 @@ class LiveZoneCombatState:
 
     def _roll_weapon_damage(self, r: random.Random, ranged: bool, two_handed: bool) -> int:
         str_mod = (self.abilities["STR"] - 10) // 2
-        dmg = r.randint(1, max(1, self.weapon_damage_max))
-        if not ranged:
+        ws = self._weapon_stats()
+        if ws is not None and rules.dice_max(ws.dice) > 0:
+            dmg = rules.roll_dice(ws.dice, r)
+        else:
+            dmg = r.randint(1, max(1, self.weapon_damage_max))
+        if not ranged or (ws is not None and ws.thrown):
             dmg += int(str_mod * 1.5) if (two_handed and str_mod > 0) else str_mod
         return max(1, dmg)
 

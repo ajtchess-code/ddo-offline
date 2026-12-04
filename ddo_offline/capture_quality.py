@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import threading
 import time
 from collections import Counter
@@ -148,8 +149,93 @@ def loss_advice(loss: dict[str, Any], live: bool) -> str:
 # --------------------------------------------------------------------------- zones
 
 
+_CHAT_JOIN = re.compile(rb"(?:[\x20-\x7e]\x00){6,}")
+
+
+def _zone_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower().replace("'", "")).strip("_")
+
+
+def chat_zone_joins(records: list[dict]) -> list[tuple[float, str]]:
+    """(time, zone name) for every `(Zone Name)+General` chat channel join (message 0x8141).
+
+    The chat server joins the player to the zone's General channel within a fraction of a
+    second of the new zone connection, so this names public zones exactly. Instances (quests)
+    have no General channel.
+    """
+    out = []
+    for r in records:
+        if r.get("port") != 2900 or r.get("dir") != "S->C":
+            continue
+        try:
+            raw = bytes.fromhex(r.get("hex") or r.get("raw") or "")
+        except ValueError:
+            continue
+        if b"\x81\x41" not in raw:
+            continue
+        for m in _CHAT_JOIN.finditer(raw):
+            s = m.group().decode("utf-16-le", errors="ignore")
+            if s.startswith("(") and "+General" in s:
+                name = s.split(")")[0][1:].strip()
+                if name:
+                    out.append((float(r["t"]), name))
+    return out
+
+
+def zone_connections(records: list[dict], gap: float = 20.0) -> list[tuple[float, float, Any]]:
+    """(start, end, port) of each zone connection: a port's traffic, split at silences over `gap` s."""
+    spans: list[list] = []
+    current: dict[Any, list] = {}
+    for r in records:
+        if r.get("ch") != "zone":
+            continue
+        port, t = r.get("port"), float(r["t"])
+        span = current.get(port)
+        if span is None or t - span[1] > gap:
+            span = [t, t, port]
+            current[port] = span
+            spans.append(span)
+        span[1] = t
+    return [tuple(s) for s in spans]
+
+
 def identify_zones(records: list[dict]) -> list[dict[str, Any]]:
-    """Zones/quests in the recording, in order, with start/end times (needs `strings` in records)."""
+    """Zones/quests in the recording, in order, with start/end times.
+
+    Public zones are named from the chat server's zone-channel joins; connections without one
+    (quests, or captures without chat) fall back to the game's area/quest text (`strings`).
+    """
+    joins = chat_zone_joins(records)
+    if joins:
+        zones: dict[str, dict[str, Any]] = {}
+        unnamed: list[tuple[float, float, Any]] = []
+        last_on_port: dict[Any, str] = {}
+        for t0, t1, port in zone_connections(records):
+            near = [name for t, name in joins if abs(t - t0) <= 2.0]
+            if not near and port in last_on_port:
+                near = [last_on_port[port]]  # same connection after a quiet spell
+            if not near:
+                unnamed.append((t0, t1, port))
+                continue
+            last_on_port[port] = near[0]
+            key = _zone_key(near[0])
+            z = zones.setdefault(key, {"key": key, "name": near[0], "port": port, "t0": t0, "t1": t1})
+            z["t1"] = max(z["t1"], t1)
+        for t0, t1, port in unnamed:
+            span = [r for r in records if r.get("port") == port and t0 <= float(r["t"]) <= t1]
+            named = _identify_from_text(span)
+            for z in named:
+                zones.setdefault(z["key"], z)
+            if not named:
+                key = f"instance_{port}"
+                zones.setdefault(key, {"key": key, "name": f"Unnamed instance (port {port})",
+                                       "port": port, "t0": t0, "t1": t1})
+        return sorted(zones.values(), key=lambda z: z["t0"])
+    return _identify_from_text(records)
+
+
+def _identify_from_text(records: list[dict]) -> list[dict[str, Any]]:
+    """Zones named from area/quest text in decoded `strings` (the older method)."""
     found: list[dict[str, Any]] = []
     by_port: dict[Any, dict[str, Any]] = {}
     for r in records:

@@ -581,11 +581,15 @@ def import_zones_from_pcap(
                 continue
             start_i = sess["start_idx"]
             next_i = all_sessions[i + 1]["start_idx"] if (i + 1 < len(all_sessions)) else 10**9
+            # The chat join can arrive a few packets before the zone's SYN, so take the closest
+            # join from a little before the session start up to the next session.
             matched_name = ""
+            best = None
             for c_idx, zname in chat_zone_events:
-                if start_i <= c_idx < next_i:
-                    matched_name = zname
-                    break
+                if start_i - 40 <= c_idx < next_i:
+                    dist = abs(c_idx - start_i)
+                    if best is None or dist < best:
+                        best, matched_name = dist, zname
             if not matched_name:
                 matched_name = _infer_zone_name_from_stream(
                     sess["entries"], sess["spawns"], strings, sess["port"]
