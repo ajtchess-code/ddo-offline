@@ -15,8 +15,9 @@ game folder, `client_cell_1.dat` … `client_cell_4.dat`. Work so far, from the 
 | Terrain record | `<u32 did> <u32 0> <u32 0> <u32 1089>` then a 33 × 33 grid of u16 (index = east × 33 + north, 5 m spacing), then sections `00 <u32 1089> + 1089 bytes`, `ff <u32 289> + …` (17 × 17), `00 <u32 256> + …` (16 × 16). |
 | Continuity | The east edge of one landblock equals the west edge of its east neighbour exactly, and the same north/south, so the u16 grid is a continuous height-like field. |
 
-Other record types in a region file: `0x80 2N ….` (2,070, large, zlib — likely object placements or
-cells), `0x80 4N XXYY` (18 bytes: two u32 = 2292 and a float), `0x80 5N XXYY` (1,063; 202 of them
+Other record types in a region file: `0x80 2N XXYY` (dungeon and interior rooms, see
+[ROOMS.md](ROOMS.md)), `0x80 4N XXYY` (18 bytes, one per dungeon block: `00 01`, two u32 = 2292, and
+a `0x41xxxxxx` texture id, probably the dungeon's map image), `0x80 5N XXYY` (1,063; 202 of them
 ~50-100 KB, header `0x2649` = 99 × 99, stepping 3 landblocks — a compressed 3 × 3-landblock tile,
 **not zlib**), `0x27 0N ….` (per-region lists of floats).
 

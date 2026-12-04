@@ -645,6 +645,7 @@ class LiveZoneCombatState:
     jump_start_z: float = 0.0
     jump_sig_prev: bool = False
     terrain: Optional[object] = None  # terrain.ZoneTerrain when the zone's real ground is available
+    dungeon: Optional[object] = None  # cellmesh.ZoneDungeon when the dungeon's room floors are available
     ground_samples: list = field(default_factory=list)  # (landblock, x, y, z) the real server reported
 
     def next_sub_seq(self) -> int:
@@ -766,7 +767,19 @@ class LiveZoneCombatState:
         return False
 
     def _terrain_ground(self, x: float, y: float, z_ref: float) -> Optional[float]:
-        """Real ground from the game's terrain, or a recorded floor above it (dock, bridge, stairs)."""
+        """Real ground from the game's terrain, or a recorded floor above it (dock, bridge, stairs);
+        inside a dungeon, the floor of the rooms it's built from."""
+        if self.dungeon is not None and (self.cell_id & 0xFF) == 0x5F:
+            h = self.dungeon.height(x, y, z_ref)  # type: ignore[attr-defined]
+            # A recorded floor above the rooms' own (a deck, crate or bridge placed as an object).
+            best, best_d2 = None, 4.0 ** 2
+            for _rm, sx, sy, sz in self.path_samples:
+                if (h is not None and sz < h + 0.4) or abs(sz - z_ref) > 2.5:
+                    continue
+                d2 = (sx - x) ** 2 + (sy - y) ** 2
+                if d2 < best_d2:
+                    best_d2, best = d2, sz
+            return best if best is not None else h
         if self.terrain is None or (self.cell_id & 0xFF) != 0xDF:
             return None
         t = self.terrain.height(self.cell_id, x, y)  # type: ignore[attr-defined]
@@ -828,7 +841,7 @@ class LiveZoneCombatState:
             return
         if best_d2 <= 12.0 ** 2 and best[0] is not None and (self.pos_flags & 0x08):
             self.room = best[0]
-        if best_d2 <= 3.0 ** 2 and not self.airborne and self.terrain is None:
+        if best_d2 <= 3.0 ** 2 and not self.airborne and self.terrain is None and self.dungeon is None:
             # Real floor height where the real server had the player standing.
             self.pos_z += max(-0.5, min(0.5, best[1] - self.pos_z))
 
@@ -937,6 +950,9 @@ class LiveZoneCombatState:
         from .terrain import zone_terrain
 
         st.terrain = zone_terrain(zone_slug, st.ground_samples)
+        from .cellmesh import zone_dungeon
+
+        st.dungeon = zone_dungeon(zone_slug, st.cell_id, [(x, y, z) for _r, x, y, z in st.path_samples])
         return st
 
     def handle_movement_packet(
@@ -1055,6 +1071,14 @@ class LiveZoneCombatState:
                 nvx, nvy = tvx, tvy
             dx = 0.5 * (self.vel_x + nvx) * tick_sec
             dy = 0.5 * (self.vel_y + nvy) * tick_sec
+            if self.dungeon is not None and (self.cell_id & 0xFF) == 0x5F and (dx or dy):
+                # Dungeon walls (the rooms' collision shells): stop or slide along them.
+                cdx, cdy = self.dungeon.clip_move(self.pos_x, self.pos_y, self.pos_z, dx, dy)  # type: ignore[attr-defined]
+                if cdx != dx:
+                    nvx = 0.0
+                if cdy != dy:
+                    nvy = 0.0
+                dx, dy = cdx, cdy
             self.vel_x, self.vel_y = nvx, nvy
             if abs(dx) > 1e-6 or abs(dy) > 1e-6:
                 self.pos_x += dx
@@ -1432,6 +1456,28 @@ class LiveZoneCombatState:
         # Do not attack friendly NPCs / doors / shrines!
         if any(w in low for w in _NON_HOSTILE_WORDS) and not any(w in low for w in _HOSTILE_WORDS):
             return None
+        from .templates import monster_for
+
+        real = monster_for(did, clean_name)
+        if real is not None:
+            # The object's own template (client_gamelogic.dat): real name, hostility, HP and challenge.
+            if not real.hostile:
+                return None
+            mob = LiveMonster(
+                iid=target_iid,
+                entity_did=did,
+                name=real.name or clean_name,
+                max_hp=real.max_hp,
+                hp=real.max_hp,
+                ac=real.ac,
+                attack_bonus=real.attack_bonus,
+                damage_max=real.damage_max,
+                xp_reward=real.xp,
+                gold_reward=max(1, int(real.challenge * 8) or 2),
+                home=self.spawn_pos.get(target_iid),
+            )
+            self.monsters[target_iid] = mob
+            return mob
         # Assign authentic low-level DDO stats based on creature type
         if "boss" in low or "priestess" in low or "devourer" in low or "jacoby" in low:
             mhp, mac, matk, mdmg, mxp, mgold = 45, 14, 4, 6, 350, 25

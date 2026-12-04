@@ -60,6 +60,10 @@ class OfflineConfig:
     coop_http_port: int = 9010
     # Host a Co-Op session whenever this player presses PLAY (toggled in the launcher's CO-OP list).
     coop_host_enabled: bool = False
+    # Extra options added to the game client's command line, for research, e.g.
+    # "--wfilelog 0xFFFFFFFFFFFFFFFF" (the client logs every weenie event type to a file) or
+    # "--debug 0xFFFFFFFF" (all of its debug output). See docs/CLIENT_ANALYSIS.md.
+    client_extra_args: str = ""
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "OfflineConfig":
