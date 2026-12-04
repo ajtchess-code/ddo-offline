@@ -39,6 +39,7 @@ def build_client_command(
         config.language,
         "--gametype",
         "DDO",
+        *config.client_extra_args.split(),
     ]
 
 

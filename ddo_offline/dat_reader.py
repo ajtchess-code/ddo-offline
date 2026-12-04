@@ -202,8 +202,25 @@ class TurbineDatArchive:
             lines.append(f"{start + off:08X}  {hex_part:<47}  |{ascii_part}|")
         return "\n".join(lines)
 
-    def read_contiguous_record(self, offset: int, payload_size: int) -> bytes:
-        """Read a Turbine v2 record starting at `offset` (skipping the 8-byte block header)."""
+    # In the "table" layout (client_gamelogic.dat) the extra pieces have no header of their own:
+    # checked with `tools/dat_probe.py --fragments` on a real install (7 of 7 split templates read
+    # completely this way, 0 of 7 with headers).
+    FRAGMENT_HEADERS = False
+
+    def read_contiguous_record(self, offset: int, payload_size: int, allocated: int = 0) -> bytes:
+        """Read a record stored at `offset` (the directory entry's piece).
+
+        Every piece starts with an 8-byte header (u32 a, u32 b). Records stored in one piece have
+        b = 0 and the payload follows. Larger records use one of two layouts:
+
+        * chain (client_local_*.dat): the directory points at the LAST piece; each header is
+          (allocation of the previous piece, offset of the previous piece), back to a first piece
+          whose header is (0, 0). Later pieces are full (allocation - 8 bytes, the last piece's
+          allocation being the directory's); the first piece holds the rest.
+        * table (client_gamelogic.dat): the directory points at the first piece, whose header is
+          (N, 0); its last N x (u32 size, u32 offset) pairs list the extra pieces in order, each
+          plain data (no header).
+        """
         fp, sb = self._require_open()
         hdr_size = 16 if sb.is_64bit else 8
         if offset + hdr_size > sb.actual_file_size:
@@ -213,30 +230,58 @@ class TurbineDatArchive:
         fp.seek(offset)
         hdr = fp.read(hdr_size)
         if sb.is_64bit:
-            next_sz, next_off = struct.unpack("<QQ", hdr)
+            first_word, second_word = struct.unpack("<QQ", hdr)
         else:
-            next_sz, next_off = struct.unpack("<II", hdr)
+            first_word, second_word = struct.unpack("<II", hdr)
 
-        # Standard contiguous block (next_off == 0)
-        if next_off == 0:
+        if sb.is_64bit or not allocated or payload_size <= allocated - hdr_size:
             return fp.read(payload_size)
 
-        # Fragmented chain fallback
+        if second_word != 0:
+            return self._read_chain(offset, payload_size, allocated, hdr_size)
+        if 0 < first_word <= 4096:
+            return self._read_table(offset, payload_size, allocated, hdr_size, first_word)
+        return fp.read(payload_size)
+
+    def _read_chain(self, offset: int, payload_size: int, allocated: int, hdr_size: int) -> bytes:
+        fp, sb = self._require_open()
+        chain: list[tuple[int, int]] = []  # (piece offset, allocation of the piece before it)
+        seen: set[int] = set()
+        off = offset
+        while off and off not in seen and off + hdr_size <= sb.actual_file_size:
+            seen.add(off)
+            fp.seek(off)
+            prev_alloc, prev_off = struct.unpack("<II", fp.read(hdr_size))
+            chain.append((off, prev_alloc))
+            off = prev_off
+        chain.reverse()  # first piece first
+        allocs = [chain[k + 1][1] for k in range(len(chain) - 1)] + [allocated]
+        first_len = payload_size - sum(max(0, a - hdr_size) for a in allocs[1:])
+        if first_len < 0:
+            fp.seek(offset + hdr_size)
+            return fp.read(payload_size)
         out = bytearray()
-        cur_off = offset
-        visited: set[int] = set()
-        chunk_cap = max(sb.block_size - hdr_size, 1)
-        while len(out) < payload_size and cur_off != 0:
-            if cur_off in visited or cur_off + hdr_size > sb.actual_file_size:
+        for k, (piece, _a) in enumerate(chain):
+            fp.seek(piece + hdr_size)
+            out.extend(fp.read(first_len if k == 0 else allocs[k] - hdr_size))
+        return bytes(out[:payload_size])
+
+    def _read_table(self, offset: int, payload_size: int, allocated: int, hdr_size: int, n_frag: int) -> bytes:
+        fp, sb = self._require_open()
+        fp.seek(offset + hdr_size)
+        first = fp.read(allocated - hdr_size)
+        table_len = 8 * n_frag
+        if table_len > len(first):
+            return first[:payload_size]
+        pieces = [struct.unpack_from("<II", first, len(first) - table_len + 8 * i) for i in range(n_frag)]
+        out = bytearray(first[: len(first) - table_len])
+        skip = hdr_size if self.FRAGMENT_HEADERS else 0
+        for size, off in pieces:
+            if len(out) >= payload_size or off == 0 or off + size > sb.actual_file_size:
                 break
-            visited.add(cur_off)
-            fp.seek(cur_off)
-            raw_hdr = fp.read(hdr_size)
-            n_sz, n_off = struct.unpack("<QQ" if sb.is_64bit else "<II", raw_hdr)
-            take = min(payload_size - len(out), n_sz if 0 < n_sz <= payload_size else chunk_cap)
-            out.extend(fp.read(take))
-            cur_off = n_off
-        return bytes(out)
+            fp.seek(off + skip)
+            out.extend(fp.read(size - skip))
+        return bytes(out[:payload_size])
 
     def _parse_directory_node(
         self, node_offset: int, node_size: int = BTREE_DIR_NODE_SIZE_32
@@ -306,12 +351,12 @@ class TurbineDatArchive:
 
         subdirs = []
         first_sz, first_off = struct.unpack_from("<II", raw, 8)
-        if first_off != 0 and first_off < sb.actual_file_size and first_sz <= BTREE_DIR_NODE_SIZE_32 * 4:
+        if first_off != 0 and first_off < sb.actual_file_size and first_sz <= max(BTREE_DIR_NODE_SIZE_32 * 4, sb.block_size):
             cursor = 8
             for _ in range(min(entry_count + 1, BTREE_MAX_SUBDIRS)):
                 s_sz, s_off = struct.unpack_from("<II", raw, cursor)
                 cursor += 8
-                if s_off == 0 or s_off >= sb.actual_file_size or s_sz > BTREE_DIR_NODE_SIZE_32 * 4:
+                if s_off == 0 or s_off >= sb.actual_file_size or s_sz > max(BTREE_DIR_NODE_SIZE_32 * 4, sb.block_size):
                     break
                 subdirs.append((s_sz, s_off))
 
@@ -406,7 +451,7 @@ class TurbineDatArchive:
 
     def read_entry_data(self, entry: DatFileEntry, decompress: bool = True) -> bytes:
         """Read an entry's payload bytes, transparently decompressing zlib if present."""
-        raw = self.read_contiguous_record(entry.offset, entry.size)
+        raw = self.read_contiguous_record(entry.offset, entry.size, entry.allocated_size)
         if not decompress:
             return raw
 
