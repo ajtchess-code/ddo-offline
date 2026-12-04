@@ -380,6 +380,15 @@ def add_parser(subparsers: Any) -> None:
     content = actions.add_parser("content-version", help="Fingerprint quest and world data independently of the app")
     content.add_argument("data", type=Path, help="Path to the application's data folder")
     content.add_argument("--output", type=Path)
+    tree = actions.add_parser("tree", help="Packet -> sub-object -> decoded field tree (aclogview style)")
+    tree.add_argument("session", type=Path)
+    tree.add_argument("--start", type=float, help="Start in capture seconds")
+    tree.add_argument("--end", type=float, help="End in capture seconds")
+    tree.add_argument("--port", type=int, help="Only this server port")
+    tree.add_argument("--dir", choices=("C->S", "S->C"), help="Only one direction")
+    tree.add_argument("--grep", help="Only packets whose names, flags, strings or bytes contain this text")
+    tree.add_argument("--limit", type=int, default=2000, help="Most packets to include (default 2000)")
+    tree.add_argument("--output", type=Path, help="Save JSON for the Research page")
     actions.add_parser("sources", help="List DDO research tools")
 
 
@@ -427,6 +436,13 @@ def main(args: argparse.Namespace) -> int:
             result = save_checkpoint(args.database, args.snapshot)
         elif action == "plan-tests":
             result = pairwise_plan(load_document(args.conditions))
+        elif action == "tree":
+            from .message_tree import build_tree
+
+            if args.limit <= 0:
+                raise ValueError("The packet limit must be positive.")
+            result = build_tree(read_records(args.session), start=args.start, end=args.end, port=args.port,
+                                direction=args.dir, grep=args.grep, limit=args.limit)
         elif action == "content-version":
             result = content_version(args.data)
         elif action == "coverage":

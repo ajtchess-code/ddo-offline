@@ -1051,15 +1051,22 @@ class TurbineHandshakeHandler:
                 session.last_seen = time.time()
                 session.packets_rx += 1
 
-                # Parse embedded ConfirmSequence (0x40 in action[2]) and TimeSync (0x03 in action[0])
-                cursor = 0
+                # Optional headers (AC2 NetPacket order): PAK = confirmed sequence, then SERVER_SWITCH,
+                # NAK, TIME_SYNC (f64), ECHO_REQUEST, ECHO_RESPONSE, FLOW. The sub-objects start after
+                # all of them; reading only PAK + a fixed 12 bytes misplaced them whenever FLOW,
+                # ECHO_RESPONSE or only one of TIME_SYNC / ECHO_REQUEST was present (FLOW alone is on
+                # about a quarter of the live client's packets).
+                from .ddo_world_flow import optional_header_length
+
                 if (shdr.action[2] & 0x40) and len(spayload) >= 4:
                     session.last_confirmed_server_seq = struct.unpack_from(">I", spayload, 0)[0]
-                    cursor += 4
+                if shdr.action[0] & 0x01:
+                    ts_at = (4 if shdr.action[2] & 0x40 else 0) + (4 if shdr.action[2] & 0x01 else 0) + (8 if shdr.action[2] & 0x10 else 0)
+                    if len(spayload) >= ts_at + 8:
+                        session.client_uptime_sec = struct.unpack_from(">d", spayload, ts_at)[0]
+                cursor = min(len(spayload), optional_header_length(shdr.action))
+                # The client asks for the server's time with TIME_SYNC / ECHO_REQUEST.
                 has_timesync = bool(shdr.action[0] & 0x03)
-                if has_timesync and len(spayload) >= cursor + 12:
-                    session.client_uptime_sec = struct.unpack_from(">d", spayload, cursor)[0]
-                    cursor += 12
                 if (shdr.action[3] & 0x04) and len(spayload) > cursor:
                     frags = parse_data_objects(spayload[cursor:])
                     if frags and self.verbose:
