@@ -30,3 +30,15 @@ class ClientRpcTests(unittest.TestCase):
     def test_rejects_non_rpc_bodies(self) -> None:
         self.assertIsNone(parse_rpc(b"\x01\x02"))
         self.assertIsNone(parse_rpc(bytes.fromhex("0001007300")))  # interface without the high bit
+
+
+class UsedObjectTests(unittest.TestCase):
+    def test_rest_shrine_use_names_the_shrine(self) -> None:
+        from ddo_offline.client_rpc import used_object
+
+        # live capture: TimedUse.use_timed_object(DID 0x7000257b, shrine, 0, player)
+        body = bytes.fromhex("0009009e871c0000007b25007001000001384e1a0400000000000000002817080000002a02")
+        call = parse_rpc(body)
+        assert call is not None
+        self.assertEqual(used_object(call), bytes.fromhex("01000001384e1a04"))
+        self.assertIsNone(used_object(parse_rpc(bytes.fromhex("000400aa860400000065b50070"))))  # type: ignore[arg-type]

@@ -81,6 +81,14 @@ def parse_rpc(body: bytes) -> Optional[RpcCall]:
     return RpcCall(iface, method, payload)
 
 
+def used_object(call: RpcCall) -> Optional[bytes]:
+    """The object a "use" call acts on, for calls that use an object (8-byte instance id)."""
+    if (call.interface, call.method) == (0x879E, 0x09) and len(call.payload) >= 12:
+        return call.payload[4:12]  # u32 object DID, u64 object, ...
+    # UseItem.use (u32 count, u64 item) is already read from the message by the use handler.
+    return None
+
+
 def find_rpc(sub_body: bytes) -> Optional[RpcCall]:
     """Find and parse the first `80 bd` call in a message (header bytes, then the body)."""
     i = sub_body.find(b"\x80\xbd")
