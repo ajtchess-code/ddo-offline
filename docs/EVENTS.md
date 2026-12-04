@@ -247,3 +247,24 @@ for every op, including ones the captures never explained.
 | 0x30000016 | — | struct@1402bb750 |  |  |
 | 0x30000019 | — | u8 |  |  |
 | 0x30000020 | — | StringInfo |  |  |
+
+## The client's movement frame (`27`) and action request (`9e`)
+
+From the client's serializer for message 0x27 (the Huffman-compressed `03 40 02 … 27` frames):
+
+- Header: u64, u64, u8, u32 tick.
+- Four tick slots (the 4-tick ring buffer). Five fields follow, each as 4 bytes, one per slot:
+  movement, **flags** (the decoder's `act`), yaw, a second yaw, pitch.
+- Per slot, the flags byte says what follows:
+  - bit `0x01`: a list of action bundles, each an action reference plus the same script bundle
+    as server message `4d` (this is where `5a 75 <action DID>` comes from);
+  - bit `0x10`: a property collection;
+  - bit `0x80`: an interaction block: u64 object, u8, three u32s and a typed value
+    (the `64 8d <object>` used to detect "use").
+- Trailer: u32.
+
+So the "act/extra" fields in decoded captures are this flags byte and the blocks it switches on.
+Jumping is one of the action bundles; reading which action DID it carries needs a capture with jump notes.
+
+Message `9e` (client → server, about 70 per session) is a u64 object plus one script bundle: the
+client asking to start an action on an object.

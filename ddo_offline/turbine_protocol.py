@@ -1923,7 +1923,11 @@ class TurbineHandshakeHandler:
                                     )
                                 )
                             elif b"\x80\xbd" in sub_body and not self.quiet and b"\x00\x01\x00\x53\x86" not in sub_body:
-                                print(f"  [ZONE:ACTION] C->S 0x80BD game event ({len(sub_body)}B): {sub_body[:32].hex()}")
+                                from .client_rpc import find_rpc
+
+                                call = find_rpc(sub_body)
+                                label = f"{call.name} ({len(call.payload)}B payload)" if call else f"{len(sub_body)}B"
+                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:32].hex()}")
 
                     elif rec.channel == "chat":
                         idx_ping = spayload.find(b"\x00\x06\x81\x3e\x09\x00")

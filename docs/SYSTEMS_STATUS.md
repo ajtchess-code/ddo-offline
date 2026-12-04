@@ -4,6 +4,11 @@ The offline server reproduces what the live server sends. A system works when we
 recording of the live server doing it, or the client's own rules decoded well enough to compute it.
 "Needs a capture" means a recording of the live game doing exactly that thing, with notes.
 
+The client side of every system is now known: `docs/RPC.md` lists all 520 requests the client can
+send (interface, method and argument layout). A capture is still needed to tell which interface is
+the bank, trade or enhancement window, and what the server answers; the server logs every unhandled
+request by name (`[ZONE:RPC] Interface.method`), so an offline session shows exactly what each window asks for.
+
 | System | State | What's missing | Source needed |
 |---|---|---|---|
 | Races, classes, archetypes, iconics | Creation works for all of them; every unlock is on | Iconic starting gear and level, past-life feats beyond the panel | Live capture of creating one iconic |
