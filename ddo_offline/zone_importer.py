@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from .dat_reader import TurbineDatArchive
-from .ddo_world_flow import split_world_packet
+from .ddo_world_flow import parse_entity_53, split_world_packet
 from .huffman import DDO_WORLD_C2S_GUID, DDO_WORLD_S2C_GUID, TurbineHuffmanDecoder
 from .pcap_analyzer import iter_pcap_udp
 from .turbine_protocol import (
@@ -131,6 +131,18 @@ def seed_zone_catalog_if_empty(
         spawns = payload.get("zone_spawns") or []
         if not force:
             existing = {r[0] for r in conn.execute("SELECT slug FROM imported_zones")}
+            # Objects a newer catalog has a position for, still at (0, 0, 0) here (never overwrites
+            # a real position).
+            conn.executemany(
+                "UPDATE zone_spawns SET cell_id = ?, x = ?, y = ?, z = ? "
+                "WHERE zone_slug = ? AND entity_iid = ? AND x = 0 AND y = 0 AND z = 0",
+                [
+                    (int(s["cell_id"]), float(s["x"]), float(s["y"]), float(s["z"]), s["zone_slug"], s["entity_iid"])
+                    for s in spawns
+                    if (float(s["x"]), float(s["y"]), float(s["z"])) != (0.0, 0.0, 0.0)
+                ],
+            )
+            conn.commit()
             if existing:
                 # Already seeded: only add what a newer catalog brings (new zones, their spawns, new
                 # portals). Never overwrites rows that are already there.
@@ -506,10 +518,16 @@ def import_zones_from_pcap(
             if idx == -1:
                 break
             pos_cursor = idx + 3
-            if idx + 42 <= len(body) and body[idx + 13] == 0x53 and body[idx + 14 : idx + 16] == b"\x1e\x00":
+            # Any `03 00 02 <seq> <iid> 53 <len>` move update. Only the plain 30-byte outdoor form was
+            # read before, so objects in dungeons/interiors (which add the room) never got a position.
+            if idx + 16 <= len(body) and body[idx + 13] == 0x53 and body[idx + 15] < 0x80:
+                ln = body[idx + 14]
+                mv = parse_entity_53(body[idx + 16 : idx + 16 + ln])
+                if mv is None or "x" not in mv or not all(abs(float(mv[k])) < 1e5 for k in ("x", "y", "z")):  # type: ignore[arg-type]
+                    continue
                 ent_iid = body[idx + 5 : idx + 13].hex()
-                cell_id = struct.unpack_from("<I", body, idx + 27)[0]
-                x, y, z = struct.unpack_from("<fff", body, idx + 32)
+                cell_id = int(mv["landblock"])  # type: ignore[arg-type]
+                x, y, z = float(mv["x"]), float(mv["y"]), float(mv["z"])  # type: ignore[arg-type]
                 sess["positions"][ent_iid] = (cell_id, x, y, z)
                 if sess["player_spawn"] == (0.0, 0.0, 0.0):
                     sess["player_spawn"] = (x, y, z)
