@@ -106,6 +106,16 @@ themselves are server-set properties: the client only shows them.
 Not known yet: most native names, class names (section 16 has only offsets), and what a few
 checks mean (e.g. the reduced-blocking condition).
 
+## Named ids (0x28, client_general.dat)
+
+The game's own names for about 2,600 records (`did_mapper.py`). 0x28000000 lists the categories,
+each pointing at its own 0x28 record: EMAPPER names 263 enum tables (`AbilityType` 0x23000009,
+`WeenieType`, `LogType` ...), UNIQUEDB 409 singletons (`WorldEntityDefaultProperties`,
+`PlacesTable`, `MapNotes`), WEENIECONTENT 1,111 templates, FEAT 363 feats, plus string tables,
+UI layouts, fonts, key maps, regions, music, and COMPRESSIONDICTIONARY (the network Huffman tables
+0x0e010000-2). Format: repeated groups of `(u8, packed count, (u32 key, u32 did)...)` then
+`(u8, packed count, (u32 key, packed length, name)...)`.
+
 ## Node graphs (0x07, 0x0c)
 
 Visual scripts: nodes with ports, length-prefixed designer comments and node names, and embedded

@@ -106,3 +106,21 @@ def test_walls_block_and_slide():
     assert zd.clip_move(0.0, 0.0, 0.0, 0.5, 0.5) == (0.5, 0.5)
     # the floor still works with a wall in the mesh
     assert abs(floor.floor_below(0.5, 0.5, 1.0) - 0.0) < 1e-6
+
+
+def test_physics_mesh_and_scaled_shape():
+    import struct as _s
+
+    from ddo_offline.cellmesh import DungeonFloor, parse_physics_mesh, physics_mesh_did
+
+    verts = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    data = bytes([4]) + b"".join(_s.pack("<3f", *v) for v in verts) + bytes([2]) + _s.pack("<6H", 0, 1, 2, 0, 2, 3) + b"tail"
+    mesh = parse_physics_mesh(data)
+    assert mesh is not None and len(mesh.triangles) == 2
+    floor = DungeonFloor()
+    floor.add_shape(mesh, (1.0, 0.0, 0.0, 0.0), (10.0, 10.0, 2.0), (3.0, 3.0, 1.0))
+    assert floor.heights(12.5, 7.6) == [2.0]       # inside the 6 x 6 m scaled deck
+    assert floor.heights(13.5, 10.0) == []          # outside it
+    tail = bytes(16) + b"\x00" + _s.pack("<I", 0x6600091C)
+    assert physics_mesh_did(tail) == 0x6600091C
+    assert physics_mesh_did(bytes(21)) is None

@@ -84,6 +84,34 @@ def parse_cellmesh(data: bytes) -> Optional[CellMesh]:
     return CellMesh(did, verts, tris)
 
 
+def parse_physics_mesh(data: bytes) -> Optional[CellMesh]:
+    """A 0x66 physics mesh (client_general.dat): the collision shape of an object.
+
+    Same encoding as a room shell without the header: packed vertex count, vertices (3 x f32),
+    packed triangle count, triangles (3 x u16), then a short tail (not decoded). All 8,255 records
+    in the 2026-12 client parse this way; an object reaches its mesh through entity desc (0x47) ->
+    visual desc (0x1f) -> setup (0x04, `physics_mesh_did`).
+    """
+    try:
+        nv, pos = _packed(data, 0)
+        verts = [struct.unpack_from("<3f", data, pos + 12 * i) for i in range(nv)]
+        pos += 12 * nv
+        nt, pos = _packed(data, pos)
+        tris = [struct.unpack_from("<3H", data, pos + 6 * i) for i in range(nt)]
+    except (struct.error, IndexError):
+        return None
+    if not nv or not nt or any(max(t) >= nv for t in tris):
+        return None
+    return CellMesh(0, verts, tris)
+
+
+def physics_mesh_did(setup_tail: bytes) -> Optional[int]:
+    """The 0x66 physics mesh a setup (0x04) names, if any (8,086 of 14,734 setups have one)."""
+    if len(setup_tail) >= 21 and setup_tail[16] == 0 and setup_tail[20] == 0x66:
+        return struct.unpack_from("<I", setup_tail, 17)[0]
+    return None
+
+
 def _rotate(q: tuple[float, float, float, float], v: tuple[float, float, float]) -> tuple[float, float, float]:
     w, x, y, z = q
     vx, vy, vz = v
@@ -147,10 +175,16 @@ class DungeonFloor:
 
     def add_room(self, room: EnvCell, mesh: CellMesh) -> None:
         self.rooms += 1
+        self.add_shape(mesh, room.rotation, (room.x, room.y, room.z))
+
+    def add_shape(self, mesh: CellMesh, rotation: tuple[float, float, float, float],
+                  origin: tuple[float, float, float], scale: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> None:
+        """Add a collision mesh placed at `origin` with `rotation` (w, x, y, z) and `scale`."""
+        sx, sy, sz = scale
         world = []
-        for v in mesh.vertices:
-            rx, ry, rz = _rotate(room.rotation, v)
-            world.append((rx + room.x, ry + room.y, rz + room.z))
+        for vx, vy, vz in mesh.vertices:
+            rx, ry, rz = _rotate(rotation, (vx * sx, vy * sy, vz * sz))
+            world.append((rx + origin[0], ry + origin[1], rz + origin[2]))
         for i, j, k in mesh.triangles:
             a, b, c = world[i], world[j], world[k]
             ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
@@ -273,6 +307,71 @@ class DungeonReader:
             self._meshes[did] = mesh
         return self._meshes[did]
 
+    def placed(self, region: int, cell_id: int, prop_defs: Optional[dict] = None) -> list:
+        """Objects placed in the block (see placed_objects.py)."""
+        from .placed_objects import parse_placed_objects
+
+        arch = self._archive(f"client_cell_{region}.dat")
+        if arch is None:
+            return []
+        did = dungeon_block_did(region, cell_id)
+        entry = arch.find_entry(did)  # type: ignore[attr-defined]
+        if entry is None:
+            return []
+        return parse_placed_objects(arch.read_entry_data(entry), did, prop_defs)  # type: ignore[attr-defined]
+
+    def _record(self, file: str, did: int) -> Optional[bytes]:
+        arch = self._archive(file)
+        if arch is None:
+            return None
+        entry = arch.find_entry(did)  # type: ignore[attr-defined]
+        return arch.read_entry_data(entry) if entry is not None else None  # type: ignore[attr-defined]
+
+    def object_shape(self, entity_desc: int) -> Optional[CellMesh]:
+        """Collision mesh of a placed object's entity desc (0x47 -> 0x1f -> 0x04 -> 0x66)."""
+        cache = self.__dict__.setdefault("_shapes", {})
+        if entity_desc in cache:
+            return cache[entity_desc]
+        shape = None
+        try:
+            from .gamelogic_records import parse_entity_desc
+            from .graphics_records import parse_setup, visual_desc_setups
+
+            raw = self._record("client_gamelogic.dat", entity_desc)
+            desc = parse_entity_desc(raw, {}) if raw else None
+            vraw = self._record("client_general.dat", desc.visual_desc) if desc and desc.visual_desc else None
+            for setup_did in visual_desc_setups(vraw) if vraw else []:
+                sraw = self._record("client_general.dat", setup_did)
+                mdid = physics_mesh_did(parse_setup(sraw).tail) if sraw else None
+                mraw = self._record("client_general.dat", mdid) if mdid else None
+                shape = parse_physics_mesh(mraw) if mraw else None
+                if shape is not None:
+                    break
+        except Exception:
+            shape = None
+        cache[entity_desc] = shape
+        return shape
+
+    def add_placed_shapes(self, floor: "DungeonFloor", region: int, cell_id: int, prop_defs: dict) -> int:
+        """Add the collision of every placed object (decks, crates, invisible walls) to `floor`.
+        Walls only meant for monsters (`monsterwall`) are left out."""
+        added = 0
+        for obj in self.placed(region, cell_id, prop_defs):
+            if "monster" in obj.name.lower():
+                continue
+            shape = self.object_shape(obj.entity_desc)
+            if shape is None:
+                continue
+            scale = obj.properties.get("Physics_AdjustableScale") or (1.0, 1.0, 1.0)
+            try:
+                scale = tuple(float(v) for v in scale)[:3]
+            except (TypeError, ValueError):
+                scale = (1.0, 1.0, 1.0)
+            floor.add_shape(shape, obj.rotation, obj.position, scale)  # type: ignore[arg-type]
+            added += 1
+        floor.objects = getattr(floor, "objects", 0) + added
+        return added
+
     def floor(self, region: int, cell_id: int) -> Optional[DungeonFloor]:
         rooms = self.rooms(region, cell_id)
         if not rooms:
@@ -299,6 +398,8 @@ class ZoneDungeon:
 
     def __init__(self, floor: DungeonFloor, region: int, on_floor: float, samples: int) -> None:
         self.floor, self.region, self.on_floor, self.samples = floor, region, on_floor, samples
+        # Patrol routes placed by the designers: lists of (x, y, z) waypoints (see placed_objects).
+        self.patrols: list[list[tuple[float, float, float]]] = []
 
     def height(self, x: float, y: float, z_ref: float) -> Optional[float]:
         h = self.floor.floor_below(x, y, z_ref)
@@ -323,13 +424,27 @@ def calibrate_dungeon(reader: DungeonReader, cell_id: int,
     if len(samples) < MIN_SAMPLES:
         return None
     best: Optional[ZoneDungeon] = None
+
+    def fit(floor: DungeonFloor) -> float:
+        on = sum(1 for x, y, z in samples
+                 if (h := floor.floor_below(x, y, z + 0.3)) is not None and abs(z - h - FLOOR_OFFSET_M) < 0.25)
+        return on / len(samples)
+
+    defs = None
     for region in (1, 2, 3, 4):
         floor = reader.floor(region, cell_id)
         if floor is None:
             continue
-        on = sum(1 for x, y, z in samples
-                 if (h := floor.floor_below(x, y, z + 0.3)) is not None and abs(z - h - FLOOR_OFFSET_M) < 0.25)
-        frac = on / len(samples)
+        frac = fit(floor)
+        if frac < MIN_ON_FLOOR:
+            # Halls built from placed objects (the Hall of Heroes: 0% on its room boxes, 73% once
+            # its 755 placed collision shapes are added) only fit with those shapes.
+            if defs is None:
+                from .templates import property_definitions
+
+                defs = property_definitions()
+            if defs and reader.add_placed_shapes(floor, region, cell_id, defs):
+                frac = fit(floor)
         if frac >= MIN_ON_FLOOR and (best is None or frac > best.on_floor):
             best = ZoneDungeon(floor, region, frac, len(samples))
     return best
@@ -348,13 +463,40 @@ def configure(ddo_install_dir: Optional[Path]) -> None:
     _ZONE_CACHE.clear()
 
 
+def load_patrols(reader: DungeonReader, region: int, cell_id: int) -> list[list[tuple[float, float, float]]]:
+    """Patrol routes (at least two nodes) placed in a dungeon block."""
+    from .placed_objects import patrol_routes
+    from .templates import property_definitions
+
+    defs = property_definitions()
+    if not defs:
+        return []
+    objs = reader.placed(region, cell_id, defs)
+    return [[o.position for o in route] for route in patrol_routes(objs) if len(route) >= 2]
+
+
 def zone_dungeon(zone_slug: str, cell_id: int, samples: list[tuple[float, float, float]]) -> Optional[ZoneDungeon]:
     """Cached calibrated floors for a dungeon zone (None outdoors, without a DDO folder or a fit)."""
     if _READER is None or (cell_id & 0xFF) != 0x5F:
         return None
     if zone_slug not in _ZONE_CACHE:
         try:
-            _ZONE_CACHE[zone_slug] = calibrate_dungeon(_READER, cell_id, samples)
+            zd = calibrate_dungeon(_READER, cell_id, samples)
+            if zd is not None:
+                zd.patrols = load_patrols(_READER, zd.region, cell_id)
+                from .templates import property_definitions
+
+                defs = property_definitions()
+                if defs and not getattr(zd.floor, "objects", 0):
+                    # Placed objects (decks, crates) can add floors; keep them only if the recorded
+                    # positions fit at least as well with them.
+                    trial = _READER.floor(zd.region, cell_id)
+                    if trial is not None and _READER.add_placed_shapes(trial, zd.region, cell_id, defs):
+                        on = sum(1 for x, y, z in samples if (h := trial.floor_below(x, y, z + 0.3)) is not None
+                                 and abs(z - h - FLOOR_OFFSET_M) < 0.25) / max(1, len(samples))
+                        if on >= zd.on_floor:
+                            zd.floor, zd.on_floor = trial, on
+            _ZONE_CACHE[zone_slug] = zd
         except Exception:
             _ZONE_CACHE[zone_slug] = None
     return _ZONE_CACHE[zone_slug]

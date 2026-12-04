@@ -313,9 +313,13 @@ def method_signatures(tables, by_offset: dict[int, Function]) -> dict[int, list[
 def pseudocode(fn: Function, by_offset: Optional[dict[int, Function]] = None,
                prop_names: Optional[dict[int, str]] = None, strings: Optional[list[str]] = None,
                func_names: Optional[dict[int, str]] = None,
-               methods: Optional[dict[int, list[tuple[int, int]]]] = None) -> list[str]:
+               methods: Optional[dict[int, list[tuple[int, int]]]] = None,
+               natives: Optional[dict[int, int]] = None) -> list[str]:
+    """`natives` maps a native id to the stack cells it returns (0 = nothing), from a Ghidra
+    export (tools/ghidra_natives.py); without it every native is assumed to return one value."""
     by_offset = by_offset or {}
     methods = methods or {}
+    natives = natives or {}
     prop_names = prop_names or {}
     func_names = func_names or {}
     targets = {i.offset + 4 + i.imm for i in fn.instructions if i.opcode in BRANCHES}
@@ -458,7 +462,12 @@ def pseudocode(fn: Function, by_offset: Optional[dict[int, Function]] = None,
                 lines.append(f"  {call}")
         elif op == 0x15:
             args = pop_cells(ins.imm // 8)
-            stack.append((f"{native_name(ins.operands[0])}({', '.join(args)})", 1))
+            call = f"{native_name(ins.operands[0])}({', '.join(args)})"
+            cells = natives.get(ins.operands[0], 1)
+            if cells:
+                stack.append((call, cells))
+            else:
+                lines.append(f"  {call}")
         elif op == 0x14:
             slot = ins.operands[0]
             if slot in methods:

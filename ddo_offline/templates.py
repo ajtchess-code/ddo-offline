@@ -156,6 +156,14 @@ class TemplateReader:
             self._cache[did] = props
         return self._cache[did]
 
+    def definitions(self) -> dict:
+        """Property definitions (0x34000000), empty without the client files."""
+        try:
+            self._open()
+        except Exception:
+            pass
+        return self._defs or {}
+
     def close(self) -> None:
         if self._archive is not None:
             try:
@@ -185,3 +193,8 @@ def template_properties(entity_did: int) -> Optional[dict[str, Any]]:
 def monster_for(entity_did: int, fallback_name: str = "") -> Optional[MonsterStats]:
     props = template_properties(entity_did)
     return monster_stats(props, fallback_name) if props else None
+
+
+def property_definitions() -> dict:
+    """The client's property definitions, when configured with a DDO folder."""
+    return _READER.definitions() if _READER is not None else {}

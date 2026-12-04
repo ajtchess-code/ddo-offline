@@ -734,3 +734,31 @@ class TestSavedProgress(unittest.TestCase):
             update_roster_progress(iid, 1, 0, 77, db_path=db)
             prog = load_roster_progress(iid, db_path=db)
             self.assertEqual((prog["level"], prog["xp"]), (3, xp))
+
+
+class TestPatrols(unittest.TestCase):
+    def test_monster_walks_assigned_route_and_turns_back(self) -> None:
+        from ddo_offline.turbine_protocol import TurbineSession
+        from ddo_offline.world_combat import LiveMonster, LiveZoneCombatState
+
+        st = LiveZoneCombatState(zone_slug="the_grotto", player_name="X")
+        st.pos_x, st.pos_y = 10.0, 10.0  # patrols only run while the player is within 120 m
+        mob = LiveMonster(iid=bytes(8), entity_did=0x70001234, name="Kobold", max_hp=10, hp=10, ac=10,
+                          attack_bonus=1, damage_max=4, xp_reward=1, gold_reward=0, home=(1.0, 0.0, 0.0))
+        far = LiveMonster(iid=bytes([1] * 8), entity_did=0x70001234, name="Kobold", max_hp=10, hp=10, ac=10,
+                          attack_bonus=1, damage_max=4, xp_reward=1, gold_reward=0, home=(50.0, 50.0, 0.0))
+        st.monsters = {mob.iid: mob, far.iid: far}
+        route = [(0.0, 0.0, 0.0), (3.0, 0.0, 0.0)]
+        self.assertEqual(st.assign_patrols([route]), 1)
+        self.assertEqual(mob.patrol, route)
+        self.assertIsNone(far.patrol)
+        sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
+        t = 1000.0
+        xs = []
+        for _ in range(12):
+            st.tick(sess, now=t)
+            xs.append(round(mob.pos[0], 2))
+            t += 0.4
+        self.assertGreater(max(xs), 2.5)          # reached the far node
+        self.assertLess(xs[-1], max(xs))          # and is walking back
+        self.assertFalse(mob.engaged)

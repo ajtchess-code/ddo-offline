@@ -121,6 +121,8 @@ TRAILER_AIRBORNE_INDEX = 9
 # and they stop ~2-3 units from you to swing.
 MONSTER_RUN_SPEED = 9.27
 MONSTER_MOVE_UPDATE_SEC = 0.34
+MONSTER_WALK_SPEED = 2.8       # patrol pace, m/s
+PATROL_ASSIGN_DIST = 12.0      # a monster this close to a route's first node walks it
 MONSTER_MELEE_RANGE = 2.5
 # Physics 0x75 trailer byte 10 mirrors the player's Death_LifeState (04 alive, 02 dying, 03 dead);
 # this matched 100% of 7,190 live replies.
@@ -565,6 +567,10 @@ class LiveMonster:
     pos: Optional[list[float]] = None
     moving: bool = False
     last_move_ts: float = 0.0
+    # Designer patrol route (dungeon placed objects): waypoints walked while not fighting.
+    patrol: Optional[list[tuple[float, float, float]]] = None
+    patrol_idx: int = 0
+    patrol_step: int = 1
 
 
 @dataclass
@@ -625,6 +631,8 @@ class LiveZoneCombatState:
     last_tick_now: float = 0.0
     spawn_names: dict[bytes, tuple[int, str]] = field(default_factory=dict)
     spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
+    # Objects and NPCs a quest step uses or talks to (levers, doors, Cellimas...): never monsters.
+    quest_friendly: set[bytes] = field(default_factory=set)
     weapon_did: int = 0
     deaths: int = 0
     actions: ActionPlayer = field(default_factory=ActionPlayer)
@@ -957,7 +965,25 @@ class LiveZoneCombatState:
         from .cellmesh import zone_dungeon
 
         st.dungeon = zone_dungeon(zone_slug, st.cell_id, [(x, y, z) for _r, x, y, z in st.path_samples])
+        st.assign_patrols(getattr(st.dungeon, "patrols", None) or [])
         return st
+
+    def assign_patrols(self, routes: list[list[tuple[float, float, float]]]) -> int:
+        """Give each route to the nearest free monster posted near its first node."""
+        taken = 0
+        for route in routes:
+            best, best_d = None, PATROL_ASSIGN_DIST
+            for mob in self.monsters.values():
+                if mob.home is None or mob.patrol is not None or not mob.alive:
+                    continue
+                d = math.hypot(mob.home[0] - route[0][0], mob.home[1] - route[0][1])
+                if d < best_d:
+                    best, best_d = mob, d
+            if best is not None:
+                best.patrol = list(route)
+                best.patrol_idx = 0
+                taken += 1
+        return taken
 
     def handle_movement_packet(
         self,
@@ -1421,6 +1447,10 @@ class LiveZoneCombatState:
             from .quest_script import load_quest_script
 
             script = load_quest_script(catalog_zone_slug(self.zone_slug))
+            for beat in (script or {}).get("beats", []):
+                for key in ("iid", "npc"):
+                    if beat.get(key) and beat.get("kind") in ("use", "conversation"):
+                        self.quest_friendly.add(bytes.fromhex(beat[key]))
             for sp in (script or {}).get("spawns", []):
                 iid_b = bytes.fromhex(sp["iid"])
                 self.spawn_names.setdefault(iid_b, (int(sp.get("did", 0)), str(sp.get("name") or "")))
@@ -1454,6 +1484,8 @@ class LiveZoneCombatState:
     def _get_or_create_monster(self, target_iid: bytes) -> Optional[LiveMonster]:
         if target_iid in self.monsters:
             return self.monsters[target_iid]
+        if target_iid in self.quest_friendly:
+            return None
         did, raw_name = self.spawn_names.get(target_iid, (0, ""))
         clean_name = raw_name.split("[")[0].strip() if raw_name else f"Foe ({target_iid[:2].hex().upper()})"
         low = clean_name.lower()
@@ -1782,7 +1814,13 @@ class LiveZoneCombatState:
                 ),
             ]
             return [pack_combat_sub_objects(session, subs)]
+        was_fighting = any(m.alive and m.engaged for m in self.monsters.values())
         for mob in list(self.monsters.values()):
+            if mob.alive and not mob.engaged and mob.patrol:
+                near = mob.pos is None or math.hypot(self.pos_x - mob.pos[0], self.pos_y - mob.pos[1]) < 120.0
+                if near:
+                    self._patrol_step(mob, now, subs)
+                continue
             if not (mob.alive and mob.engaged):
                 continue
             far = False
@@ -1797,7 +1835,7 @@ class LiveZoneCombatState:
             if in_reach and now >= mob.next_swing_ts:
                 mob.next_swing_ts = now + MONSTER_SWING_SEC
                 subs.extend(self._monster_counter_attack(mob, r))
-        if subs and not any(m.alive and m.engaged for m in self.monsters.values()):
+        if was_fighting and not any(m.alive and m.engaged for m in self.monsters.values()):
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"))
         if not subs:
             return []
@@ -1822,6 +1860,43 @@ class LiveZoneCombatState:
             vx=vx,
             vy=vy,
         )
+
+    def _patrol_step(self, mob: LiveMonster, now: float, subs: list[bytes]) -> None:
+        """Walk a patrol route node to node, then back along it (ping-pong)."""
+        route = mob.patrol or []
+        if len(route) < 2:
+            return
+        if mob.pos is None:
+            mob.pos = list(route[0])
+            mob.last_move_ts = now
+            mob.moving = False
+        if mob.moving and now - mob.last_move_ts < MONSTER_MOVE_UPDATE_SEC:
+            return
+        dt = max(0.0, min(1.0, now - mob.last_move_ts)) if mob.moving else 0.0
+        tx, ty, tz = route[mob.patrol_idx]
+        dx, dy = tx - mob.pos[0], ty - mob.pos[1]
+        dist = math.hypot(dx, dy)
+        step = MONSTER_WALK_SPEED * dt
+        if dist <= max(step, 0.25):
+            mob.pos = [tx, ty, tz]
+            nxt = mob.patrol_idx + mob.patrol_step
+            if not 0 <= nxt < len(route):
+                mob.patrol_step = -mob.patrol_step
+                nxt = mob.patrol_idx + mob.patrol_step
+            mob.patrol_idx = nxt
+            tx, ty, tz = route[nxt]
+            dx, dy = tx - mob.pos[0], ty - mob.pos[1]
+            dist = math.hypot(dx, dy) or 1.0
+        else:
+            mob.pos[0] += dx / dist * step
+            mob.pos[1] += dy / dist * step
+            mob.pos[2] = tz
+            dx, dy = tx - mob.pos[0], ty - mob.pos[1]
+            dist = math.hypot(dx, dy) or 1.0
+        mob.home = (mob.pos[0], mob.pos[1], mob.pos[2])  # leash and reset from where it was walking
+        mob.moving = True
+        mob.last_move_ts = now
+        subs.append(self._mob_move_sub(mob, dx / dist * MONSTER_WALK_SPEED, dy / dist * MONSTER_WALK_SPEED))
 
     def _chase_step(self, mob: LiveMonster, now: float, subs: list[bytes]) -> bool:
         """Run `mob` toward the player. Returns True once it is close enough to swing."""
