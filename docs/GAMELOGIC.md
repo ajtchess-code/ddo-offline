@@ -32,6 +32,10 @@ December 2026, from the player's own install. Decoders in `ddo_offline/` unless 
 | 64 | 12 B | version numbers |
 | 512, 1024 | 13 KB each | debug tables keyed by name hashes |
 
+In `dndclient64.exe` (build 8200.0054.6064.4007) the loader is at `0x140c4fa40`: it checks
+version 38 and the section marker, and hands each section to `0x140c4f410`. The opcode dispatch
+hasn't been found yet (no bounds-checked switch over ~0xAF cases; probably a handler table).
+
 It is the same interpreter family as Asheron's Call 2 (AC2RE's `ByteStream`), but DDO's version 38
 has no function or class names (only hashes) and its own instruction numbering (opcodes up to 0xAE,
 AC2 stops at 0x62). Decompiling it means reverse-engineering the interpreter in `dndclient64.exe`.
@@ -46,6 +50,16 @@ property lists. 0x07 drives effects, sound and music (e.g. "Place a mesh fx on e
 `GCParam_*` skill checks, response text and end-conversation flags; "Check the 1st quest in the
 Saga..."). Inside graphs some values are packed more tightly than in templates (a 64-bit field can
 take one byte), so the embedded property lists don't decode with the template decoder yet.
+
+### Dialogue
+
+The node type is the byte after `01` at the start of each node, from the enum `0x230000d7`
+(`gamelogic_records.SCRIPT_NODE_TYPES`: Conversation 52, Label 48, Goto 49, Switch 15,
+SetProperty 24, GameCallback 20 ...). `gamelogic_records.dialogue_flow` lists a graph's labels,
+NPC lines, player options and jumps in order. 813 graphs hold dialogue (about 4,700 lines and 480
+options: tutorials, service menus, hub and some quest conversations). Most NPC conversation trees
+aren't in the client: their text is in the string tables, but the order comes from the live
+server, so captures are the source for those.
 
 ## 99×99 tiles (0x805N XXYY)
 
@@ -64,3 +78,27 @@ terrain for far views. Not needed by the server.
   `TurbineDatArchive.read_contiguous_record`): a backward chain in client_local_*.dat (786 string
   tables, 13,319 strings recovered: 425,694 English strings in all) and a piece table in
   client_gamelogic.dat (the 0.1% of templates that didn't decode).
+
+## Graphics, animation and world data (client_general.dat, client_anim.dat, client_mesh.dat)
+
+Checked on exports of the player's own files (all of client_general.dat except render materials,
+and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.py`.
+
+| Range | What (AC2 name) | Count | Status |
+|---|---|---|---|
+| 0x04 | setups: Havok `hkaSkeleton` (bone names, reference pose) + DDO tail (attachment points, bounds) | 14,734 | Skeleton 100%; tail not decoded |
+| 0x05 | animations: `f32 duration, u32 tracks, u8, u32 size`, Havok `hkaSplineCompressedAnimation` / `hkaInterleavedUncompressedAnimation`, per-bone tail | 11,093 | Header and Havok fields for 95% of a 1,848 sample; no event markers |
+| 0x2a | sound info (AC2 layout + max distance), pointing at 0x0a Ogg Vorbis files | 28,519 | 100% |
+| 0x31 | material instances | 6,509 | 100% |
+| 0x40 | render textures (mip levels of 0x41 surfaces) | 25,666 | 99% |
+| 0x1f | visual descriptions | 14,700 | Links to setups only; layout differs from AC2 |
+| 0x0e000006 | world places: area, object template and position of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece ... | 10,636 | 99.4% of entries (`parse_places_table`); tail (map-note text, icon) not decoded |
+| 0x35000000 | game time: day length 7,347 s, 360-day year | 1 | Partly |
+| 0x0e, 0x0f, 0x11, 0x12, 0x14–0x19 | name/places/taboo tables, regions, scene, terrain, encounter, sky, water, fog, property, block-map descriptions | a few each | Identified only |
+| 0x01, 0x02, 0x06 | room meshes (collision decoded, render part not), scenes, meshes | 556 / 484 / 1,971 | |
+| 0x1a, 0x1d, 0x20, 0x21, 0x28, 0x30, 0x32, 0x39, 0x42, 0x51 | day descriptions, keymaps, appearance tables, UI scenes, input mappers, material modifiers, motion interpolation, particle systems, fonts, action maps | | Identified only |
+| 0x2b, 0x2d | render materials and shaders (compiled HLSL) | 375 / 4 | Identified only |
+| 0x66 | unknown, 8,255 records of floats with no id header | | |
+
+The places table gives positions for content we haven't captured: 3,987 random-encounter points,
+555 points of interest, 258 waypoints and hundreds of named objects across 540 areas.
