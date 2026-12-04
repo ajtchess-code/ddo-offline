@@ -167,10 +167,10 @@ Found something broken (a jump, a dialogue, falling through the floor)? Record i
    - type a note in the capture window and press **Enter** (e.g. `lever did nothing`).
 
    The capture window's title shows the recording time, packet count and markers so far.
-4. When the game closes, the tool decodes every packet with your own game files, removes your account
-   name and login tickets, and uploads the result to a **private** `ddo-captures` repo on your GitHub
-   (it creates the repo the first time and asks once for a token). Share the printed link with whoever
-   is helping, person or AI.
+4. When the game closes, the tool decodes the recording with your local game data, scrubs known
+   account and login identifiers, and saves the session with a manifest. Review the files listed in
+   the export preview. If you approve the upload, the tool publishes the entire session in one commit
+   to your **private** `ddo-captures` repository.
 
 After decoding, the tool also:
 - **checks the recording's quality** by counting the zone packets that never made it into the
@@ -183,6 +183,10 @@ After decoding, the tool also:
   the session README. These explain why the client rejected something the offline server sent.
 
 From a terminal: `python -m ddo_offline capture --offline|--live|--decode FILE|--upload FOLDER|--checklist`.
+
+Use the [Research Workbench guide](docs/research-workbench.md) to compare zone coverage and quest events,
+review quest drafts, and verify changes with headless scenarios. Open **Research** in the local dashboard
+to view or annotate the generated reports.
 
 ## For developers
 
