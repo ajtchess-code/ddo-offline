@@ -1745,6 +1745,20 @@ class TurbineHandshakeHandler:
                             if session.quest_runner is not None:
                                 replies.extend(self._quest_emit(session, session.quest_runner.on_request(sub_body, now_ts)))
 
+                            # 2c-rpc) Objects used through an RPC call rather than the movement frame: the rest
+                            # shrine is TimedUse.use_timed_object (u32 DID, u64 object, ...). Resting heals.
+                            if b"\x80\xbd" in sub_body:
+                                from .client_rpc import find_rpc, used_object
+
+                                rpc = find_rpc(sub_body)
+                                obj = used_object(rpc) if rpc is not None else None
+                                if obj is not None:
+                                    session.last_talk_iid = obj
+                                    if session.quest_runner is not None:
+                                        replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts)))
+                                    if rpc.interface == 0x879E and combat_st is not None:
+                                        replies.extend(combat_st.build_rest_packets(session))
+
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
                             if (
                                 session.quest_runner is not None
@@ -1923,7 +1937,11 @@ class TurbineHandshakeHandler:
                                     )
                                 )
                             elif b"\x80\xbd" in sub_body and not self.quiet and b"\x00\x01\x00\x53\x86" not in sub_body:
-                                print(f"  [ZONE:ACTION] C->S 0x80BD game event ({len(sub_body)}B): {sub_body[:32].hex()}")
+                                from .client_rpc import find_rpc
+
+                                call = find_rpc(sub_body)
+                                label = f"{call.name} ({len(call.payload)}B payload)" if call else f"{len(sub_body)}B"
+                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:32].hex()}")
 
                     elif rec.channel == "chat":
                         idx_ping = spayload.find(b"\x00\x06\x81\x3e\x09\x00")

@@ -49,7 +49,7 @@ player's private properties use `02 40`.
 | `4d` | start an action/effect script `00 <3-byte script> <instance> ...` | docs/LIVE_SESSION_DECODED.md | 12,600 |
 | `7a` | **script progress** `00 <3-byte script> <instance> <f32 0..1>` | Same script/instance layout as `4d`/`4e`; float spread 0–1 | 1,213 |
 | `4e` | end a script `00 <script> <instance> <f64 time>` | | 2,400 |
-| `80 ab` | **unidentified**: `00 <u32 count> <ids> ... <f64 server time>` | The ids are not property ids | 778 |
+| `80 ab` | **listener bitfields** (client class 0xab): `00 <u32 count>` then per entry `<u32 system> <u32 sub> <packed bit count> <bits> <f64 server time>`; the client routes each entry to a listener registered for (system, sub). Every capture uses system 0x1b, sub 1 | docs/EVENTS.md | 778 |
 | `5e` (on `02 40`) | **set private property** | Conversation_TalkingToNPC, Ki_RegenRate, Combat_AttackBonus, Character_ClientIsLoading... all 1,390 parse exactly | 1,390 |
 | `60` (on `02 40`) | **clear private property** `00 <u32 prop id>` | Combat_AttackBonus, Dungeon@Player_ActiveQuest, stat effects, saves | 145 |
 
@@ -94,7 +94,6 @@ nothing). The rest are listed in `CLIENT_REQUEST_TYPES`.
 | UI `0c` (class `aa 86`), `8b` (class `ab 83`) | ~400 each | Periodic every 1.5–2 s; `8b` carries an action DID | Long idle capture, then using abilities |
 | UI `8d`, `4a`, `63`, `90`, `73`, `89`, `5d`, `49`, `07`, `3f`, `28`, `33`, `22`, `38`, `43`, `32`, `31` | <500 each | Class known, no text | Captures of specific actions (trading, grouping, vendors) |
 | Client `07`, `0e`, `28`, `7b`, `2b`, `0d`, `25`, `84`/`85`, `5f`, `08`, `2d`, `12`, `06`, `23` | <100 each | `7b` always pairs with `1d` examine (same DID); `0e` is 1.2 KB | Notes in a capture at the moment of each action |
-| Op `80 ab` | 778 | Count + ids + server time | |
 | Movement frame `act`/`extra`, action `0x1E699410` | 1,080 | Not jump (jump is `0x1EB88F10`) | |
 | Physics reply speed bits `0x10`/`0x20`, trailer stance bytes | | Small position corrections | |
 | Chat-server messages `81 3e`, `81 52`, `81 41`, `81 1c`, `81 09` | ~320 | `81 41`/`81 52` carry channel names ("Korthos Village)+General/Trade/Advice") and members | A capture joining/leaving chat channels |
