@@ -222,3 +222,25 @@ class NewZoneStreamTests(unittest.TestCase):
                 info = inspect_zone_stream_state(slug)
                 self.assertTrue(info["entity_next"])
                 self.assertNotEqual((info["x"], info["y"]), (0.0, 0.0))  # a real arrival position
+
+
+@unittest.skipUnless((DATA / "quests" / "the_grotto.json.gz").exists(), "quest data not built")
+class GrottoPlaythroughFixTests(unittest.TestCase):
+    def test_quest_npcs_and_objects_are_never_monsters(self) -> None:
+        st = LiveZoneCombatState.create_for_zone(GROTTO_DUNGEON_SLUG, "Fatecraft", class_did=0x7000000B)
+        for iid in ("e91a1ab004002a03", "934891b104002a03", "0e000001384e1a04", "374b91b104002a03"):
+            self.assertIsNone(st._get_or_create_monster(bytes.fromhex(iid)), iid)
+        self.assertIsNotNone(st._get_or_create_monster(bytes.fromhex("544991b104002a03")))  # Sahuagin
+
+    def test_secret_door_also_opens_from_the_doorway(self) -> None:
+        # Its creation was lost from the live capture, so the client never sees an object to click.
+        runner = make_runner("the_grotto", char_name="Fatecraft")
+        assert runner is not None
+        beat = next(b for b in runner.beats if b["id"] == "secret_door")
+        for b in runner.beats:
+            if b["id"] == "secret_door":
+                break
+            runner.done.add(b["id"])
+            runner.fired.add(b["id"])
+        ev = runner.on_position(*beat["pos"], now=1.0)
+        self.assertIn("secret_door", ev.completed)

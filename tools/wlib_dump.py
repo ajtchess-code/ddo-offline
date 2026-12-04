@@ -29,6 +29,7 @@ def main() -> int:
     ap.add_argument("--grep", help="only functions whose output contains this text")
     ap.add_argument("--function", type=lambda s: int(s, 16), action="append",
                     help="only this function offset (hex); repeatable")
+    ap.add_argument("--natives", type=Path, help="native_signatures.json from tools/ghidra_natives.py")
     ap.add_argument("--depth", type=int, default=0,
                     help="with --function: also show the functions it calls, this many levels deep")
     args = ap.parse_args()
@@ -49,6 +50,11 @@ def main() -> int:
         c_off, c_size = lib.sections["functions"]
         methods = w.method_signatures(w.vtables(data[c_off + 4: c_off + c_size], funcs), by_off)
 
+    natives = {}
+    if args.natives:
+        import json
+
+        natives = {int(k, 16): v["cells"] for k, v in json.loads(args.natives.read_text()).items()}
     wanted = set(args.function or [])
     frontier = set(wanted)
     for _ in range(args.depth):
@@ -75,7 +81,7 @@ def main() -> int:
         if args.asm:
             body = [w.format_instruction(i, lib.strings, prop_names) for i in fn.instructions]
         else:
-            body = w.pseudocode(fn, by_off, prop_names, lib.strings, names, methods)
+            body = w.pseudocode(fn, by_off, prop_names, lib.strings, names, methods, natives)
         text = "\n".join([head, *body])
         if args.grep and args.grep not in text:
             continue

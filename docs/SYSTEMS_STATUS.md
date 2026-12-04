@@ -1,0 +1,27 @@
+# Game systems: what works offline and what each one still needs (December 2026)
+
+The offline server reproduces what the live server sends. A system works when we have either a
+recording of the live server doing it, or the client's own rules decoded well enough to compute it.
+"Needs a capture" means a recording of the live game doing exactly that thing, with notes.
+
+| System | State | What's missing | Source needed |
+|---|---|---|---|
+| Races, classes, archetypes, iconics | Creation works for all of them; every unlock is on | Iconic starting gear and level, past-life feats beyond the panel | Live capture of creating one iconic |
+| Experience and levels | Heroic XP table, kill and quest XP, level-ups, panel XP rate | Epic/legendary levels, the level-up trainer (class choice, feats, skills, spells) | Capture of levelling up at a trainer |
+| Action points / enhancements | Not handled: the client's enhancement window requests go unanswered | Spending, resetting, tree unlocks, AP from levels | Capture of spending and resetting AP |
+| Reaper points and reaper trees | Client formulas known (HP bonus); not sent | Reaper difficulty, reaper XP, tree spending | Capture of a reaper quest and spending a reaper point |
+| Melee combat | d20 attacks, crits, damage, AC, monster AI, deaths; swing animation for every melee weapon (the client animates the weapon in hand) | Exact damage per weapon from templates for every weapon type; two-weapon off-hand; special attacks | Capture swinging each weapon style (one capture per style is enough) |
+| Ranged / thrown | Thrown action recorded | Bows, crossbows and ammo use | Capture shooting a bow and a crossbow |
+| Spells | One cast path (damage to target) | Spell list per class, SP costs, effects, buffs, healing, memorisation | Capture casting several spells, a buff and a heal |
+| Skills | Not handled beyond creation | Search, Disable Device, Open Lock, etc. (the Grotto's trap and secret door replay the recording instead) | Capture using each skill on an object |
+| Inventory and equipment | Item creation, store delivery, chest loot, starter weapons | Moving items, equipping visuals, stacking, persistence across relogs | Capture moving, equipping and dropping items |
+| Bank | Request is logged, nothing happens | Everything | Capture opening the bank and moving items |
+| Trading / vendors | Not handled | Everything | Capture buying, selling and repairing at a vendor, and a player trade |
+| Effects and buffs | Physics trailer bits and a few effect scripts | Buff icons, durations, stacking | Capture with buffs applied |
+
+## The Grotto (fixed in this pass)
+
+- **Quest NPCs and objects could be attacked.** Cellimas (the offline copy), the levers, the exit door, the rest shrine and the secret door had no name, so the attack code treated them as monsters with 20 HP. Anything a quest step uses or talks to is now never a monster.
+- **The quest could stall at the secret door.** The door's creation was lost from the live capture, so the client never shows an object to click and the required step never fired. Walking into the doorway now fires it, as the key already did.
+- The levers, exit door, rest shrine and chest are objects the client places itself; the server only moves them, so they are clickable.
+- The Grotto's rooms are in `client_cell_1.dat`. The server reads them on your PC for floors; that file wasn't available to check here.

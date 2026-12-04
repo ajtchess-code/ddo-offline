@@ -83,7 +83,8 @@ BEATS: list[dict] = [
      "window": (644.62, 644.80)},
     {"id": "passage", "kind": "area", "at": 671.84, "window": (671.60, 671.90)},
     {"id": "search", "kind": "area", "at": 685.39, "window": (685.30, 687.85), "radius": 5.0},
-    {"id": "secret_door", "kind": "use", "iid": "374b91b104002a03", "window": (688.80, 690.40)},
+    # The secret door's creation was lost from the capture too: walking into the doorway counts.
+    {"id": "secret_door", "kind": "use", "iid": "374b91b104002a03", "window": (688.80, 690.40), "near_at": 689.0},
     {"id": "cellimas_end", "kind": "conversation", "npc": "e44791b104002a03",
      "groups": [(702.40, 702.45), (703.15, 703.25)], "window": (704.30, 708.30), "xp": 545},
 ]

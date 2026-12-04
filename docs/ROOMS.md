@@ -46,11 +46,36 @@ region 2 and holds every room the recording walked through.
 
 ## Placed objects
 
-After the last room, a block lists the objects placed in it (314 in one large region-3 block). Each
-has an index, a header word, a position (x, y, z), a rotation and often a workbench name such as
-`keep_dungeon_b` or `av_hum_low_res_scale_ref`. This matches AC2's `EntityGroupDesc` only loosely
-and isn't decoded yet. These are the client's own decorations; the monsters, chests, doors and NPCs
-the server creates come from captures, not from these lists.
+After the rooms, each block (dungeon or outdoor) lists the entities designers placed in it, decoded
+by `placed_objects.parse_placed_objects`: `u32 flags, u32 group, u32 id, u32 block word
+(0x01000000 | region << 20 | XXYY << 4), u32 entity desc (0x47...), position, rotation`, a
+property collection (same encoding as templates), then the entry's name. The name comes *last*.
+
+Groups seen: 1 scenery and markers, 6 lights, 20 AI patrol nodes, 23 decals. Patrol nodes
+(`BossPatrol_start`, `PatrolPoint_002` ...) carry `Patrol_Node_*` properties (move radius, run,
+stop, script on arrival) and an instance script whose target names the next node
+(`Link_to_BossPatrol_003`); `patrol_routes` chains them (a 17-node boss patrol in the Hall of
+Heroes block). The server loads them with a dungeon's floors and gives each route to the
+monster posted nearest its first node, which walks it back and forth (2.8 m/s) until it's pulled
+into a fight; `tools/placed_dump.py` lists a block's objects and routes. Doorways, quest props (`qst_*`), teleport markers (`kf1_rescue_boss_teleport`),
+fog and fire effects are here too. In 99% of entries the properties decode completely and end
+where the next entry begins.
+
+Players and LOTRO researchers link interiors to exteriors the same way: both ends of a transition
+carry related names (`*_entrance` / `*_exit` / `*_arrival`) on placed, positioned markers.
+
+### Collision of placed objects
+
+A placed object's shape comes from its entity desc (0x47, client_gamelogic) -> visual desc (0x1f)
+-> setup (0x04: bytes 17-20 of the setup's tail name a 0x66 record) -> **0x66 physics mesh**
+(client_general.dat, 8,255 records, all of which decode): packed vertex count, vertices, packed
+triangle count, u16 triangles, then a short tail. It is scaled by the object's
+`Physics_AdjustableScale`, rotated and placed. The server adds these to dungeon floors and walls
+(`DungeonReader.add_placed_shapes`), leaving out walls only meant for monsters. Hall of Heroes:
+0% of recorded positions on its room boxes, 73% once its 755 placed shapes are added; the rest
+stand about 1.9 m up on objects whose setup names no physics mesh yet. Across regions 2-4 there
+are 594,000 placed objects in 2,165 blocks, including 6,471 invisible collision walls and 1,575
+patrol routes.
 
 ## Room meshes and floors
 
@@ -85,5 +110,4 @@ crosses a wall (so doorways are open), while about half of 25 m moves out of a r
 
 ## Next
 
-1. Placed objects (decks, crates, the Hall of Heroes): decode the block's object list and their
-   models' collision.
+1. Objects whose setup names no 0x66 mesh (6,267 setups): find where their collision comes from.

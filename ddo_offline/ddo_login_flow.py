@@ -421,6 +421,8 @@ def build_multi_fragment_chunks(
 
 
 def _auth_token_2b(tok4: bytes) -> tuple[bytes, int]:
+    # Event 0x2B DisplayStringInfo (see docs/EVENTS.md): version 00, u64 type 8,
+    # StringInfo kind 0 = table string (token tok4, table 0x2500002C), no args.
     d = b"\x00\x08" + (b"\x00" * 8) + tok4 + b"\x2C\x00\x00\x25\x01\x00\x00\x00\x00"
     return build_data_object(b"\x2B", d, channel_byte=0x02, len_bytes=1)
 
