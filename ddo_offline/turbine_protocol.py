@@ -823,6 +823,15 @@ class TurbineHandshakeHandler:
         self.sessions_by_id[(channel, sid)] = session
         return session
 
+    def _session_for(self, channel: str, session_id: int, addr: tuple[str, int]) -> Optional["TurbineSession"]:
+        """The session a packet belongs to. Session ids are small counters, so an id only counts when
+        the packet also comes from that session's own address: while hosting, anyone on the internet
+        can reach these ports and must not be able to act as another player by guessing an id."""
+        session = self.sessions_by_id.get((channel, session_id))
+        if session is not None and session.endpoint == addr:
+            return session
+        return self.sessions_by_endpoint.get((channel, addr))
+
     def _quest_emit(self, session: "TurbineSession", events: Any) -> list[bytes]:
         """Turn quest-script events (captured responses + XP) into packets for `session`."""
         if not events or session.zone_transfer is None or session.combat_state is None:
@@ -1015,9 +1024,7 @@ class TurbineHandshakeHandler:
                         rec.decoded_hex = dec[: 20 + shdr.data_length].hex()
                     except Exception:  # pragma: no cover - logging only
                         pass
-                session = self.sessions_by_id.get((rec.channel, shdr.session_id)) or self.sessions_by_endpoint.get(
-                    (rec.channel, addr)
-                )
+                session = self._session_for(rec.channel, shdr.session_id, addr)
                 uses_isaac = bool(shdr.action[3] & 0x02)
                 xor_val = session.next_client_xor(shdr.sequence_number) if (session and uses_isaac) else 0
                 expected_chk = turbine_header_checksum(
@@ -2034,9 +2041,7 @@ class TurbineHandshakeHandler:
 
         # 2. ACK (00 08 00 00) -> Confirm session with raw20 ConfirmSeq + send seq=2..N login/zone packets!
         if hdr.action == ACTION_ACK:
-            session = self.sessions_by_id.get((rec.channel, hdr.session_id)) or self.sessions_by_endpoint.get(
-                (rec.channel, addr)
-            )
+            session = self._session_for(rec.channel, hdr.session_id, addr)
             parsed = parse_ack_payload(payload)
             if session is not None and parsed is not None:
                 key_back, client_guid, unk_b = parsed

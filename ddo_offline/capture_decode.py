@@ -338,6 +338,7 @@ def annotate(
             if ph is not None:
                 ph = dict(ph)
                 ph["trailer"] = bytes(ph["trailer"]).hex()  # type: ignore[arg-type]
+                ph["pos_extra"] = bytes(ph["pos_extra"]).hex()  # type: ignore[arg-type]
                 notes.setdefault("physics", []).append(ph)
         if direction == "C->S" and h[:2] == b"\x02\x40" and h[6:8] == b"\x80\xbd" and len(d) >= 5:
             rtype = struct.unpack_from("<H", d, 1)[0]

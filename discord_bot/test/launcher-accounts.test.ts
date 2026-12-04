@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { test } from 'node:test';
-import { LauncherAccounts, RateLimiter, accountPattern, joinAddress } from '../src/launcher-accounts.ts';
+import { LauncherAccounts, RateLimiter, accountPattern, clientIp, isPrivateLan, joinAddress, reservedAccounts } from '../src/launcher-accounts.ts';
 
 test('account names follow the launcher rules', () => {
   for (const ok of ['Thorgrim', 'ab_c', 'Z9-x', 'a'.repeat(20)]) assert.match(ok, accountPattern);
@@ -15,6 +15,23 @@ test('guests behind the same router are sent to the host LAN address', () => {
   assert.equal(joinAddress('198.51.100.7', host), '192.168.1.20');
   assert.equal(joinAddress('203.0.113.5', host), '198.51.100.7');
   assert.equal(joinAddress('198.51.100.7', { host_ip: '198.51.100.7', lan_ip: null }), '198.51.100.7');
+});
+
+test('the names every install uses for its own save are reserved', () => {
+  assert.ok(reservedAccounts.has('ddo_offline_sub'));
+  assert.ok(reservedAccounts.has('offline_hero'));
+});
+
+test('behind a proxy the client address is the one the proxy added', () => {
+  const req = { headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }, socket: { remoteAddress: '10.0.0.2' } };
+  assert.equal(clientIp(req as never, true), '203.0.113.9');
+  assert.equal(clientIp(req as never, false), '10.0.0.2');
+});
+
+test('only real private IPv4 addresses are kept as LAN addresses', () => {
+  assert.equal(isPrivateLan('192.168.1.20'), true);
+  assert.equal(isPrivateLan('10.evil.example'), false);
+  assert.equal(isPrivateLan('8.8.8.8'), false);
 });
 
 test('the rate limiter resets every window', () => {

@@ -456,6 +456,7 @@ def build_physics_ack_75_sub_object(
     move_trailer: Optional[bytes] = None,
     vz: Optional[float] = None,
     fall_from_z: Optional[float] = None,
+    pos_extra: Optional[bytes] = None,
 ) -> bytes:
     """Build a live-verified `03 40 05 <seq> 75` Server Physics Reconciliation ACK!
 
@@ -475,7 +476,11 @@ def build_physics_ack_75_sub_object(
     has_vx = abs(float(vx)) >= 1e-3
     has_vy = abs(float(vy)) >= 1e-3
     pos_ref = struct.pack("<II", client_tick & 0xFFFFFFFF, cell_id & 0xFFFFFFFF) + bytes([pos_flags & 0xFF])
-    if pos_flags & 0x08:
+    if pos_extra is not None and len(pos_extra) != 2:
+        # Areas whose position block isn't the plain room u16 (see `parse_physics_75`): echo the
+        # zone's own bytes so the coordinates stay where the client expects them.
+        pos_ref += pos_extra
+    elif pos_flags & 0x08 or pos_extra is not None:
         pos_ref += struct.pack("<H", (room or 0) & 0xFFFF)
     if contact is not None or ground_trailer is not None or move_trailer is not None or vz is not None:
         c = bytes([(contact if contact is not None else 1) & 0xFF])
@@ -626,6 +631,7 @@ class LiveZoneCombatState:
     last_client_action: dict = field(default_factory=dict)  # action DID -> wall time (drops the client's resends)
     # Zone physics-reply template + the real server's recorded (room, x, y, z) path for this zone
     pos_flags: int = 0
+    pos_extra: Optional[bytes] = None
     room: Optional[int] = None
     ack_contact: Optional[int] = None
     ack_ground_trailer: Optional[bytes] = None
@@ -710,6 +716,7 @@ class LiveZoneCombatState:
             vy=vy,
             pos_flags=self.pos_flags,
             room=self.room,
+            pos_extra=self.pos_extra,
             contact=self.ack_contact,
             ground_trailer=self._life_trailer(self.ack_ground_trailer, _PHYSICS_75_GROUND_TRAILER[1:]),
             move_trailer=self._life_trailer(self.ack_move_trailer, _PHYSICS_75_MOVING_TRAILER),
@@ -882,6 +889,7 @@ class LiveZoneCombatState:
             pos_z=float(zinfo["z"]),
             yaw_byte=int(zinfo["yaw"]),
             pos_flags=int(zinfo.get("pos_flags") or 0),
+            pos_extra=zinfo.get("pos_extra"),
             room=zinfo.get("room"),
             ack_contact=zinfo.get("contact"),
             ack_ground_trailer=zinfo.get("ground_trailer"),
@@ -1366,7 +1374,9 @@ class LiveZoneCombatState:
                     continue
                 if len(iid_b) == 8:
                     self.spawn_names[iid_b] = (int(did), str(nm or ""))
-                    if sx is not None and sy is not None:
+                    # (0, 0, 0) means the import never saw where it stands: keep the quest script's
+                    # position, or none (a monster sent "home" to the zone origin vanishes).
+                    if sx is not None and sy is not None and (sx, sy, sz or 0.0) != (0.0, 0.0, 0.0):
                         self.spawn_pos[iid_b] = (float(sx), float(sy), float(sz or 0.0))
         except sqlite3.Error:
             pass
