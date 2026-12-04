@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
-from .ddo_world_flow import _read_varint16_be, parse_entity_53, parse_physics_75, split_world_packet
+from .ddo_world_flow import _read_varint16_be, packet_flag_names, parse_entity_53, parse_physics_75, split_world_packet
 from .huffman import DDO_WORLD_C2S_GUID, DDO_WORLD_S2C_GUID, TurbineHuffmanDecoder
 from .pcap_analyzer import iter_pcap_udp
 from .turbine_protocol import TurbineHeader
@@ -506,7 +506,8 @@ def decode_capture(
         hdr = TurbineHeader.unpack_raw20(framed[:20])
         body = framed[20:]
         assert hdr is not None
-        rec.update({"act": hdr.action.hex(), "seq": hdr.sequence_number, "ack": hdr.ack_nr, "hex": framed.hex()})
+        rec.update({"act": hdr.action.hex(), "flags": packet_flag_names(hdr.action), "seq": hdr.sequence_number,
+                    "ack": hdr.ack_nr, "hex": framed.hex()})
         try:
             pieces, _chk = split_world_packet(hdr.action, body)
         except Exception as exc:

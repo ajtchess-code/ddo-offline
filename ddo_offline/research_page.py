@@ -51,6 +51,7 @@ th{background:var(--surface);position:sticky;top:0}li{padding:4px 0}pre{white-sp
 <details><summary>Research commands</summary><pre>python -m ddo_offline research coverage SESSION --zone the_harbor --output harbor.json
 python -m ddo_offline research compare REFERENCE CANDIDATE --marker "start test" --output compare.json
 python -m ddo_offline research draft SESSION --output quest.json
+python -m ddo_offline research tree SESSION --start 60 --end 90 --output tree.json
 python -m ddo_offline research sources</pre></details>
 <details><summary>Reference tools</summary><ul>""" + _sources + """</ul></details>
 </main>
@@ -89,6 +90,48 @@ function drawRules() {
     remove.type = 'button';
     remove.addEventListener('click', () => { report.reviewed_rules.splice(index, 1); drawRules(); });
   });
+}
+function drawTree() {
+  text(result, 'h2', 'Message tree');
+  text(result, 'p', report.packets.length + ' packets' + (report.truncated ? ' (limit reached; narrow with --start/--end/--port/--grep)' : '') +
+    '. Expand a packet for its sub-objects, and a sub-object for its decoded fields and bytes.');
+  const filter = document.createElement('input');
+  filter.placeholder = 'Filter: name, flag, string or hex';
+  filter.setAttribute('aria-label', 'Filter packets');
+  result.append(filter);
+  const list = document.createElement('div');
+  result.append(list);
+  const render = () => {
+    list.replaceChildren();
+    const q = filter.value.trim().toLowerCase();
+    let shown = 0;
+    for (const p of report.packets) {
+      const names = p.children.map(c => c.name);
+      const hay = [p.flags.join(' '), names.join(' '), (p.strings || []).join(' '), (p.texts || []).join(' '),
+        p.children.map(c => c.data).join(' ')].join(' ').toLowerCase();
+      if (q && !hay.includes(q)) continue;
+      if (++shown > 500) { text(list, 'p', 'Showing the first 500 matches; refine the filter.'); break; }
+      const pkt = document.createElement('details');
+      const counts = {};
+      names.forEach(n => { counts[n] = (counts[n] || 0) + 1; });
+      text(pkt, 'summary', p.t.toFixed(3) + 's ' + p.dir + ' :' + p.port + ' seq ' + (p.seq ?? '-') + ' [' + p.flags.join(' ') + '] ' +
+        Object.entries(counts).map(([n, c]) => c > 1 ? n + ' ×' + c : n).join(', '));
+      if (p.strings) text(pkt, 'p', p.strings.join(' / '));
+      if (p.split_error) text(pkt, 'p', 'Not split: ' + p.split_error);
+      for (const c of p.children) {
+        const sub = document.createElement('details');
+        sub.style.marginLeft = '18px';
+        text(sub, 'summary', c.name + ' · ' + c.size + ' bytes');
+        if (c.fields) text(sub, 'pre', Object.entries(c.fields).map(([k, v]) => k + ': ' + (typeof v === 'object' ? JSON.stringify(v) : v)).join('\n'));
+        text(sub, 'pre', 'header ' + c.header + '\ndata   ' + c.data);
+        pkt.append(sub);
+      }
+      list.append(pkt);
+    }
+    if (!shown) text(list, 'p', 'No packets match.');
+  };
+  filter.addEventListener('input', render);
+  render();
 }
 function show() {
   if (report.schema_version !== 1) throw Error('Unsupported research report version.');
@@ -137,8 +180,10 @@ function show() {
     text(result, 'h2', report.passed ? 'Quest scenario passed' : 'Quest scenario failed at step ' + report.first_failed_step);
     table(['Time (s)', 'Action', 'Completed', 'XP', 'Differences'], report.steps.map(step =>
       [step.time, step.action, step.completed.join(', '), step.xp, Object.keys(step.differences).length ? JSON.stringify(step.differences) : '']));
+  } else if (report.kind === 'message_tree') {
+    drawTree();
   } else {
-    throw Error('Choose a coverage, comparison, quest draft, or quest scenario report.');
+    throw Error('Choose a coverage, comparison, quest draft, quest scenario or message tree report.');
   }
 }
 file.addEventListener('change', async () => {

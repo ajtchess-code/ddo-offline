@@ -644,6 +644,8 @@ class LiveZoneCombatState:
     last_jump_tick: int = -1
     jump_start_z: float = 0.0
     jump_sig_prev: bool = False
+    terrain: Optional[object] = None  # terrain.ZoneTerrain when the zone's real ground is available
+    ground_samples: list = field(default_factory=list)  # (landblock, x, y, z) the real server reported
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -748,16 +750,50 @@ class LiveZoneCombatState:
         self.vel_z = new_vz
         self.jump_apex_z = max(self.jump_apex_z, self.pos_z)
         if self.vel_z < 0.0:
-            ground = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
-            floor = self._floor_from_path(max_z=self.jump_start_z + 0.3)
-            if floor is not None:
-                ground = floor
+            real = self._terrain_ground(self.pos_x, self.pos_y, self.jump_start_z)
+            if real is not None:
+                ground = real
+            else:
+                ground = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
+                floor = self._floor_from_path(max_z=self.jump_start_z + 0.3)
+                if floor is not None:
+                    ground = floor
             if self.pos_z <= ground:
                 self.pos_z = ground
                 self.airborne = False
                 self.vel_z = 0.0
                 return True
         return False
+
+    def _terrain_ground(self, x: float, y: float, z_ref: float) -> Optional[float]:
+        """Real ground from the game's terrain, or a recorded floor above it (dock, bridge, stairs)."""
+        if self.terrain is None or (self.cell_id & 0xFF) != 0xDF:
+            return None
+        t = self.terrain.height(self.cell_id, x, y)  # type: ignore[attr-defined]
+        if t is None:
+            return None
+        # Somewhere the real player stood well above the terrain near here at about this height: a
+        # structure the terrain doesn't include.
+        lbx, lby = (self.cell_id >> 8) & 0xFF, (self.cell_id >> 16) & 0xFF
+        bx, by = int(x // 160.0), int(y // 160.0)
+        lx, ly = x - bx * 160.0, y - by * 160.0
+        best = None
+        best_d2 = 4.0 ** 2
+        for lb, sx, sy, sz in self.ground_samples:
+            if ((lb >> 8) & 0xFF, (lb >> 16) & 0xFF) != ((lbx + bx) & 0xFF, (lby + by) & 0xFF):
+                continue
+            if sz < t + 0.4 or abs(sz - z_ref) > 2.5:
+                continue
+            d2 = (sx - lx) ** 2 + (sy - ly) ** 2
+            if d2 < best_d2:
+                best_d2, best = d2, sz
+        return best if best is not None else t
+
+    def _ground_at(self, x: float, y: float, z_ref: float) -> float:
+        real = self._terrain_ground(x, y, z_ref)
+        if real is not None:
+            return z_ref + max(-1.5, min(1.5, real - z_ref))
+        return sample_zone_ground_z(self.zone_slug, x, y, z_ref)
 
     def _floor_from_path(self, max_z: Optional[float] = None) -> Optional[float]:
         """Nearest real-server floor height within 3 m horizontally (from the recorded path).
@@ -792,7 +828,7 @@ class LiveZoneCombatState:
             return
         if best_d2 <= 12.0 ** 2 and best[0] is not None and (self.pos_flags & 0x08):
             self.room = best[0]
-        if best_d2 <= 3.0 ** 2 and not self.airborne:
+        if best_d2 <= 3.0 ** 2 and not self.airborne and self.terrain is None:
             # Real floor height where the real server had the player standing.
             self.pos_z += max(-0.5, min(0.5, best[1] - self.pos_z))
 
@@ -895,8 +931,12 @@ class LiveZoneCombatState:
             ack_ground_trailer=zinfo.get("ground_trailer"),
             ack_move_trailer=zinfo.get("move_trailer"),
             path_samples=list(zinfo.get("path_samples") or []),
+            ground_samples=list(zinfo.get("ground_samples") or []),
         )
         st.load_zone_spawns(db_path=db_path)
+        from .terrain import zone_terrain
+
+        st.terrain = zone_terrain(zone_slug, st.ground_samples)
         return st
 
     def handle_movement_packet(
@@ -997,7 +1037,7 @@ class LiveZoneCombatState:
             if tvx != 0.0 or tvy != 0.0:
                 probe_x = self.pos_x + tvx * tick_sec
                 probe_y = self.pos_y + tvy * tick_sec
-                probe_z = sample_zone_ground_z(self.zone_slug, probe_x, probe_y, self.pos_z)
+                probe_z = self._ground_at(probe_x, probe_y, self.pos_z)
                 dz_up = probe_z - self.pos_z
                 if dz_up > 0.01:
                     horiz = max(0.2, math.hypot(tvx, tvy) * tick_sec)
@@ -1020,7 +1060,7 @@ class LiveZoneCombatState:
                 self.pos_x += dx
                 self.pos_y += dy
                 if not self.airborne:
-                    self.pos_z = sample_zone_ground_z(self.zone_slug, self.pos_x, self.pos_y, self.pos_z)
+                    self.pos_z = self._ground_at(self.pos_x, self.pos_y, self.pos_z)
                 moved = True
             if self.airborne:
                 landed = self._step_vertical(tick_sec) or landed

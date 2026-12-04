@@ -326,7 +326,8 @@ def summarize(
         "`packets.partNN.jsonl.gz`: one JSON object per UDP datagram, sorted by time:",
         "",
         "- `t` seconds from start, `dir` `C->S` (client to server) or `S->C`, `port` server port, `ch` world/zone/chat",
-        "- `framing` how it was sent (`huffman` = compressed, decoded here), `act`/`seq`/`ack` Turbine header fields",
+        "- `framing` how it was sent (`huffman` = compressed, decoded here), `act`/`seq`/`ack` Turbine header fields;"
+        " `flags` names the `act` bits (Asheron's Call 2 packet flags, e.g. PAK, FRAGMENTS, TIME_SYNC)",
         "- `hex` the whole decompressed packet; `pieces` the body split into `[header_hex, data_hex]` sub-objects",
         "- `physics` decoded server position replies (`room` = dungeon room; `vel_flags` bits 2/4 = vx/vy, 0x40 = vz;"
         " `airborne`/`vz` while jumping or falling; `pos_extra` = raw bytes between the position flags and x)",

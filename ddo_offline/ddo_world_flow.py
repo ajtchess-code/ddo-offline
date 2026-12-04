@@ -81,6 +81,55 @@ def _read_len_after_op(
     return l0, pos + 1
 
 
+# Packet header flags, named after Asheron's Call 2's NetPacket::Flag (AC2RE, MIT licence), which DDO's
+# 4-byte action field matches bit for bit (shown here as the big-endian action bytes DDO puts on the wire).
+PACKET_FLAG_NAMES: dict[int, str] = {
+    0x00000001: "RETRANSMITTING",
+    0x00000002: "ENCRYPTED_CHECKSUM",
+    0x00000004: "FRAGMENTS",
+    0x00000100: "SERVER_SWITCH",
+    0x00000200: "LOGON_ROUTE",
+    0x00000400: "UNK_0400",
+    0x00000800: "REFERRAL",
+    0x00001000: "NAK",
+    0x00002000: "EMPTY_ACK",
+    0x00004000: "PAK",
+    0x00008000: "LOGOFF",
+    0x00010000: "LOGON",
+    0x00020000: "WORLD_LOGON",
+    0x00040000: "CONNECT",
+    0x00080000: "CONNECT_ACK",
+    0x00100000: "CONNECTION_ERROR",
+    0x00200000: "DISCONNECT",
+    0x00400000: "ICMD_COMMAND",
+    0x01000000: "TIME_SYNC",
+    0x02000000: "ECHO_REQUEST",
+    0x04000000: "ECHO_RESPONSE",
+    0x08000000: "FLOW",
+}
+
+
+def packet_flag_names(action: bytes) -> list[str]:
+    """Names of the flags set in a 4-byte action field (e.g. `00 00 40 04` -> PAK, FRAGMENTS)."""
+    v = int.from_bytes(action[:4], "big")
+    return [name for bit, name in PACKET_FLAG_NAMES.items() if v & bit] + (
+        [f"0x{v & ~sum(PACKET_FLAG_NAMES):08x}"] if v & ~sum(PACKET_FLAG_NAMES) else []
+    )
+
+
+def optional_header_length(action: bytes) -> int:
+    """Bytes of optional headers before the sub-objects, in the order `split_world_packet` reads them."""
+    n = 0
+    n += 4 if action[2] & 0x40 else 0   # PAK: confirmed sequence
+    n += 4 if action[2] & 0x01 else 0   # SERVER_SWITCH
+    n += 8 if action[2] & 0x10 else 0   # NAK (one resend request)
+    n += 8 if action[0] & 0x01 else 0   # TIME_SYNC: f64 server/client time
+    n += 4 if action[0] & 0x02 else 0   # ECHO_REQUEST
+    n += 8 if action[0] & 0x04 else 0   # ECHO_RESPONSE
+    n += 6 if action[0] & 0x08 else 0   # FLOW
+    return n
+
+
 def split_world_packet(action: bytes, body: bytes) -> tuple[list[tuple[bytes, bytes]], int]:
     """Split any Turbine v2 world packet body into `(header_chunk, data_chunk)` pieces and
     compute its exact split data checksum (verified 100% against live DDO 2026!).
@@ -1018,6 +1067,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
     ground_trailer: Optional[bytes] = None
     move_trailer: Optional[bytes] = None
     path_samples: list[tuple[Optional[int], float, float, float]] = []
+    ground_samples: list[tuple[int, float, float, float]] = []  # (landblock, x, y, z) where the player stood
     ground_counts: dict[bytes, int] = {}
     have_pose = False
     for entry in stream:
@@ -1040,6 +1090,11 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                 eseq = struct.unpack_from("<H", h, 3)[0]
                 if eseq > entity_0300_max.get(eiid, -1):
                     entity_0300_max[eiid] = eseq
+                if len(h) >= 14 and h[13] == 0x53:
+                    # NPCs and monsters mostly stand on the ground: extra samples for terrain calibration.
+                    mv = parse_entity_53(d)
+                    if mv is not None and "x" in mv and all(abs(float(mv[k])) < 1e5 for k in ("x", "y", "z")):  # type: ignore[arg-type]
+                        ground_samples.append((int(mv["landblock"]), float(mv["x"]), float(mv["y"]), float(mv["z"])))  # type: ignore[arg-type]
             elif len(h) >= 6 and h[:3] == b"\x03\x40\x05":
                 max_0340_05 = max(max_0340_05, struct.unpack_from("<H", h, 3)[0])
                 if h[5] == 0x75:
@@ -1049,6 +1104,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
                         # ~1.25 m in the air and would lift the player off the ground.
                         if not ph["airborne"]:
                             path_samples.append((ph["room"], ph["x"], ph["y"], ph["z"]))  # type: ignore[arg-type]
+                            ground_samples.append((int(ph["landblock"]), float(ph["x"]), float(ph["y"]), float(ph["z"])))  # type: ignore[arg-type]
                         if not have_pose:
                             have_pose = True
                             cell_id = int(ph["landblock"])  # type: ignore[arg-type]
@@ -1096,6 +1152,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
         "ground_trailer": ground_trailer,
         "move_trailer": move_trailer,
         "path_samples": path_samples,
+        "ground_samples": ground_samples,
     }
 
 

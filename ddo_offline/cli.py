@@ -82,6 +82,9 @@ def _cmd_serve(args: argparse.Namespace, cfg: OfflineConfig) -> int:
     from .wire_properties import PropertySchemaCache
 
     PropertySchemaCache.configure(cfg.find_ddo_install())
+    from . import terrain as _terrain
+
+    _terrain.configure(cfg.find_ddo_install())
     udp = LocalUDPServer(cfg, quiet=args.quiet, verbose=getattr(args, "verbose", False))
     trailer = _resolve_synack_trailer(args.synack_trailer)
     huffman = None
@@ -515,6 +518,9 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         from .wire_properties import PropertySchemaCache
 
         PropertySchemaCache.configure(install_dir)
+        from . import terrain as _terrain
+
+        _terrain.configure(install_dir)
         n_props = len(PropertySchemaCache.get(cfg.resolve_path(cfg.database_path)))
         print(f"[Server] Property schema ready ({n_props:,} properties)")
         _refresh_strings_if_incomplete(cfg, install_dir)
