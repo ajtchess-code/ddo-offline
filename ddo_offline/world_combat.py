@@ -671,6 +671,7 @@ class LiveZoneCombatState:
     # Enhancement ranks trained this session (template DIDs) and action points spent on them.
     enh_owned: set[int] = field(default_factory=set)
     ap_spent: int = 0
+    class_did: int = 0
     weapon_did: int = 0
     deaths: int = 0
     actions: ActionPlayer = field(default_factory=ActionPlayer)
@@ -996,6 +997,7 @@ class LiveZoneCombatState:
             path_samples=list(zinfo.get("path_samples") or []),
             ground_samples=list(zinfo.get("ground_samples") or []),
         )
+        st.class_did = class_did
         st.load_zone_spawns(db_path=db_path)
         from .terrain import zone_terrain
 
@@ -2041,7 +2043,10 @@ class LiveZoneCombatState:
     ) -> list[bytes]:
         """Resolve a live 3D spell/feat activation (`0x8AE1`), deducting SP and applying heal or spell damage!"""
         r = rng or random
-        sp_cost = 10 if self.max_sp > 0 else 0
+        from .spells import spell_info
+
+        spell = spell_info(ability_did, self.class_did)
+        sp_cost = (spell.sp_cost if spell is not None else 10) if self.max_sp > 0 else 0
         if sp_cost > 0 and self.sp < sp_cost:
             return [
                 build_server_chat_packet(
@@ -2063,8 +2068,14 @@ class LiveZoneCombatState:
 
         # If targeting a valid hostile monster, cast an offensive arcane/divine blast!
         mob = self._get_or_create_monster(target_iid) if (target_iid and len(target_iid) == 8 and target_iid != player_iid) else None
+        if spell is not None and not spell.harmful:
+            mob = None  # healing/buff spells don't hurt monsters
+        label = spell.name if spell is not None else f"ability 0x{ability_did:08X}"
         if mob is not None and mob.alive:
-            dmg = r.randint(6, 14) + max(0, (max(self.abilities["INT"], self.abilities["CHA"], self.abilities["WIS"]) - 10) // 2)
+            if spell is not None and spell.dice:
+                dmg = spell.roll(self.level, r)
+            else:
+                dmg = r.randint(6, 14) + max(0, (max(self.abilities["INT"], self.abilities["CHA"], self.abilities["WIS"]) - 10) // 2)
             mob.hp = max(0, mob.hp - dmg)
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"))
             subs.append(build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]))
@@ -2077,7 +2088,7 @@ class LiveZoneCombatState:
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Spell] Cast ability 0x{ability_did:08X} on {mob.name} for {dmg} Force damage! "
+                    f"[Spell] {label} hits {mob.name} for {dmg} damage! "
                     f"(SP {self.sp}/{self.max_sp}, Foe HP {mob.hp}/{mob.max_hp})",
                 )
             )
@@ -2088,14 +2099,14 @@ class LiveZoneCombatState:
             return [pack_combat_sub_objects(session, subs)]
 
         # Otherwise treat as self-heal / buff!
-        heal = r.randint(8, 16)
+        heal = spell.roll(self.level, r) if (spell is not None and spell.dice) else r.randint(8, 16)
         self.hp = min(self.max_hp, self.hp + heal)
         subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)))
         subs.append(
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Spell] Activated ability 0x{ability_did:08X}! Restored {heal} HP "
+                f"[Spell] {label}: restored {heal} HP "
                 f"(HP {self.hp}/{self.max_hp}, SP {self.sp}/{self.max_sp}).",
             )
         )
