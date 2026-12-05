@@ -17,13 +17,29 @@
   only the player kept, every position moved to the area's hub room, the area id swapped. In game:
   `!tp Reincarnation Grove`. Outdoor areas aren't handled yet.
 
-## NPCs, monsters, chests: not in the client
+## NPCs: the world places table has everyone with a map note
 
-Server-created objects link to a "static" id `<index> 00 00 <instance> <block u32>`, where the block
-word is `0x04000000 | region << 20 | XXYY << 4 | kind`. Those indices (0x19-0x5c in the Hall of
-Heroes) are not among the block's placed objects (which start at 390): spawn points are server data.
-The client does have who an NPC is (weenie templates: name, look, stats) and, per quest, its giver
-(`Quest_QuestBestower`) and areas (`Quest_AreaList`), but not where anyone stands.
+client_general.dat's world places table (0x0E000006) is the data behind minimap notes. Each entry
+gives the area, object template, landblock, room, position, rotation and the note's label. Entries
+whose template is an agent (template header script package 1177) are real NPCs: 3,351 placements
+of 1,804 NPCs in 330 areas, among them every quest giver, trainer, vendor, banker and auctioneer
+with a map note. Jeets Shimis's entry on Shipwreck Shore, (48.0, 125.9, 208.0) facing 200.8
+degrees, is exactly where the live server spawned him in the recording.
+
+`npc_places.py` builds the catalog from the player's files (cached as `npc_places.json`) and makes
+the two spawn messages the live server sends: a position message (`53`) and a create message
+(`80 83`) with the template and a static id `<u24 index> <instance> <block>`, block =
+`0x04000000 | region << 20 | X << 12 | Y << 4 | kind` (kind 0 outdoors, 8 inside). For Jeets the
+result is byte-identical to the recording apart from the object id and the server's ground snap.
+Areas entered with `!tp` now get their map-note NPCs.
+
+NPC templates also carry what the NPC does: `Shop_Array` and `Creation_Array` (a vendor's stock,
+with quantities), `Inventory_MaxShopSlots` (bankers), `Quest_BestowList` / `Quest_AdvanceList`,
+`Title`, `Usage@Usable.m_didAction` (0x7000351C, the talk action).
+
+Still server data: monsters, chests, and NPCs without a map note (ambient townsfolk, quest NPCs
+inside dungeons); conversation trees for most NPCs (their lines are in the string tables, the order
+isn't); the vendor buy/sell protocol (needs a recording of a purchase).
 
 ## Traps, skills, puzzles
 

@@ -125,6 +125,11 @@ property lists. 0x07 drives effects, sound and music (e.g. "Place a mesh fx on e
 Saga..."). Inside graphs some values are packed more tightly than in templates (a 64-bit field can
 take one byte), so the embedded property lists don't decode with the template decoder yet.
 
+The client's reflection for `ConversationScriptNode` (registered at 0x14044f1c0) names a
+conversation node's fields: `DefaultValue`, `DialogText` and `EndText` (StringInfo), `EmoteScript`
+(DID) and `Speaker`. In the data a Conversation node reads `01 34 <u32 0x4ba> ff ff ff ff 00
+<DialogText> 00 <EndText>`, each StringInfo as `<token> <table> 00 01 00`.
+
 ### Dialogue
 
 The node type is the byte after `01` at the start of each node, from the enum `0x230000d7`
@@ -166,7 +171,7 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x31 | material instances | 6,509 | 100% |
 | 0x40 | render textures (mip levels of 0x41 surfaces) | 25,666 | 99% |
 | 0x1f | visual descriptions | 14,700 | Links to setups only; layout differs from AC2 |
-| 0x0e000006 | world places: area, object template and position of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece ... | 10,636 | 99.4% of entries (`parse_places_table`); tail (map-note text, icon) not decoded |
+| 0x0e000006 | world places: area, object template and position of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece, NPC ... | 10,636 | 99.4% of entries (`parse_places_table`); label StringInfo in the tail decoded; NPC placements used by `npc_places.py` (see AREAS.md) |
 | 0x35000000 | game time: day length 7,347 s, 360-day year | 1 | Partly |
 | 0x0e, 0x0f, 0x11, 0x12, 0x14–0x19 | name/places/taboo tables, regions, scene, terrain, encounter, sky, water, fog, property, block-map descriptions | a few each | Identified only |
 | 0x01, 0x02, 0x06 | room meshes (collision decoded, render part not), scenes, meshes | 556 / 484 / 1,971 | |

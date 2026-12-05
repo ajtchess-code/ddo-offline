@@ -222,6 +222,16 @@ def build_area_stream(
     return out
 
 
+def area_npc_entries(area: Area) -> list[dict]:
+    """Spawn entries for the NPCs the world places table puts in `area` (vendors, trainers, quest
+    givers, bankers: everyone with a map note), preferring those in the area's own block."""
+    from . import npc_places
+
+    people = npc_places.npcs_in_area(npc_places.catalog(), area.did)
+    own = [p for p in people if (p.block_x, p.block_y) == (area.block_x, area.block_y)]
+    return npc_places.npc_spawn_entries(own or people)
+
+
 def template_area_ids(template: list[dict]) -> set[int]:
     """Area DIDs the recorded zone named in its `86aa` (area) calls: the last u32 of the payload."""
     from .client_rpc import parse_rpc
@@ -277,7 +287,7 @@ def prepare_area_zone(query: str) -> Optional[tuple[str, Area]]:
     area = find_area(catalog(), query)
     if area is None or _USER_DIR is None or cellmesh._READER is None:
         return None
-    path = _USER_DIR / "area_zones" / f"{area.slug}.json.gz"
+    path = _USER_DIR / "area_zones" / f"{area.slug}.v2.json.gz"  # v2: with map-note NPCs
     if not path.is_file():
         spot = spawn_point(cellmesh._READER, area)
         if spot is None:
@@ -296,6 +306,7 @@ def prepare_area_zone(query: str) -> Optional[tuple[str, Area]]:
             room,
             (x, y, z + 0.5),
         )
+        stream.extend(area_npc_entries(area))
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with gzip.open(path, "wt", encoding="utf-8") as fh:
