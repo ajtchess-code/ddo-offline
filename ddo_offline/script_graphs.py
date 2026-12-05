@@ -73,6 +73,35 @@ class _R:
     def f32(self) -> float:
         return struct.unpack("<f", struct.pack("<I", self.u32()))[0]
 
+    WAVE_TYPES = {1: "None", 2: "Speed", 3: "Noise", 4: "Sine", 5: "Square", 6: "Bounce", 7: "Perlin",
+                  8: "Fractal", 9: "FrameLoop", 10: "Keyframe"}
+
+    def waveform(self) -> dict:
+        """u32 wave type; type 1 (None) is just the base value, the others carry base, amplitude,
+        phase, frequency and roughness, each followed by its velocity (10 floats)."""
+        t = self.u32()
+        if t <= 1:
+            return {"type": self.WAVE_TYPES.get(t, t), "base": self.f32()}
+        if t not in self.WAVE_TYPES:
+            raise Bad("waveform type")
+        names = ("base", "base_velocity", "amplitude", "amplitude_velocity", "phase", "phase_velocity",
+                 "frequency", "frequency_velocity", "roughness", "roughness_velocity")
+        w = {"type": self.WAVE_TYPES[t], **{n: self.f32() for n in names}}
+        if t == 10:  # keyframed: time length, (time, value) pairs, looping flag
+            w["time_length"] = self.u32()
+            n = self.u32()
+            if n > 256:
+                raise Bad("keyframes")
+            w["keyframes"] = [(self.f32(), self.f32()) for _ in range(n)]
+            w["looping"] = self.u8()
+        return w
+
+    def f64(self) -> float:
+        if self.p + 8 > len(self.b):
+            raise Bad("eof")
+        self.p += 8
+        return struct.unpack_from("<d", self.b, self.p - 8)[0]
+
     def string(self) -> str:
         n, self.p = _read_varint(self.b, self.p)
         if self.p + n > len(self.b):
@@ -90,6 +119,10 @@ class _R:
         d = self.defs.get(pid)
         if d is None:
             raise Bad(f"property 0x{pid:x}")
+        if d.data_type == 10:
+            return self.waveform()
+        if d.data_type == 13:  # time (cooldown timers, *_Time): an f64 in script graphs
+            return self.f64()
         if d.data_type == 22:
             n = self.u8()
             self.p += n
@@ -145,10 +178,22 @@ def _field(r: _R, name: str, rtype: Optional[int], pid: Optional[int]) -> Any:
     if rtype in (None, 0):
         if name in ("DefaultValue", "Value", "PropertyValue"):
             return r.typed()
+        if name in ("Values", "ValueFrom", "ValueTo"):  # u8 count, typed values (While, Switch)
+            return [r.typed() for _ in range(r.u8())]
+        if name == "Names":  # u8 count, strings
+            return [r.string() for _ in range(r.u8())]
+        if name == "Scripts":  # u8 count, script DIDs (WhenRunning)
+            return [r.u32() for _ in range(r.u8())]
+        if name == "UNIQUEID":  # a 16-byte GUID (PlayerPhysics controllers)
+            r.p += 16
+            if r.p > len(r.b):
+                raise Bad("eof")
+            return r.b[r.p - 16 : r.p].hex()
         return r.collection(parameters=name == "Parameters")
     raise Bad(f"reflection type {rtype}")
 
 
+BYTE_AFTER_ID = {"ParticleScriptNode"}
 BEAM = 24  # distinct end offsets kept per step
 
 
@@ -241,6 +286,8 @@ class GraphReader:
                 memo[("N", p)] = []
                 return []
             done, frontier = [], [(e, [])]
+            if (BYTE_AFTER_ID is None or cls in BYTE_AFTER_ID) and e < len(b) and b[e] in (0, 1):
+                frontier.append((e + 1, []))  # Particle nodes carry one more byte (0 or 1) after the id
             for li in range(5):
                 nxt = []
                 for q, ports in frontier:
@@ -295,12 +342,16 @@ class GraphReader:
                         if pc == "SwitchScriptValuePort":
                             v = {"Values": [r.typed() for _ in range(r.u8())]}
                             save = r.p
-                            # two layouts seen: RampOut, Delay; or Names (u8), u32, Operator, RampOut, Delay
-                            for long_form in (False, True):
+                            # three layouts: RampOut, Delay; Names (u8), Value (u32), Operator, ...;
+                            # Names (u8), Value (u8 count + typed values), Operator, ...
+                            for long_form in (0, 1, 2):
                                 r.p = save
                                 if long_form:
                                     v["Names"] = r.u8()
-                                    v["Value"] = r.u32()
+                                    if long_form == 1:
+                                        v["Value"] = r.u32()
+                                    else:
+                                        v["Value"] = [r.typed() for _ in range(r.u8())]
                                     v["Operator"] = r.u32()
                                 v["RampOut"], v["Delay"] = r.f32(), r.f32()
                                 if r.p + 4 <= len(b) and struct.unpack_from("<I", b, r.p)[0] == k:
@@ -393,7 +444,7 @@ def _parse_v4_table(b: bytes) -> Optional[dict]:
 
 def parse_script_table(reader: GraphReader, b: bytes) -> Optional[dict]:
     """0x07 script table: u32 version (1 or 2), u8 include count, included table DIDs, packed entry
-    count, entries (packed key, u32 event property, node list), trailing tables, then the
+    count, a packed key, entries (u32 event property, node list), trailing tables, then the
     dependency list (u32 count + DIDs) at the end. Returns None when it doesn't read cleanly."""
     if len(b) >= 4 and struct.unpack_from("<I", b, 0)[0] == 4:
         return _parse_v4_table(b)
@@ -409,21 +460,20 @@ def parse_script_table(reader: GraphReader, b: bytes) -> Optional[dict]:
     includes = list(struct.unpack_from(f"<{ni}I", b, p))
     p += 4 * ni
     n, p = _read_varint(b, p)
+    # The key is one varint read before the first entry; later entries are event + node list.
+    key, p = _read_varint(b, p) if p < len(b) else (0, p)
     states: list[tuple[int, list]] = [(p, [])]
     for _ in range(n):
         nxt = []
         for q, acc in states:
-            if q >= len(b):
+            if q + 4 > len(b):
                 continue
-            key, q2 = _read_varint(b, q)
-            if q2 + 4 > len(b):
-                continue
-            event = struct.unpack_from("<I", b, q2)[0]
-            q2 += 4
+            event = struct.unpack_from("<I", b, q)[0]
+            q2 = q + 4
             found = nodes(q2) if q2 < len(b) else [(q2, [])]
-            for e, roots in found[:4]:
+            for e, roots in found:
                 nxt.append((e, acc + [{"key": key, "event": event, "roots": roots}]))
-        states = nxt[:8]
+        states = _uniq(nxt)
         if not states:
             return None
     for q, entries in states:

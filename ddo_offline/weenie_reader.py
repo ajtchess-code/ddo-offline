@@ -199,11 +199,14 @@ def decode_property_value(
         val = struct.unpack_from("<Q", buf, pos)[0]
         return f"0x{val:016X}", pos + 8
 
-    if dt == 10:  # Waveform (type + float? usually 8 bytes)
+    if dt == 10:  # Waveform: u32 type; type 1 (None) = base value, others = 10 floats
         if pos + 8 > end:
             return None, end
         wtype, wval = struct.unpack_from("<If", buf, pos)
-        return {"waveform_type": wtype, "value": round(wval, 6)}, pos + 8
+        if wtype <= 1 or wtype > 9 or pos + 44 > end:
+            return {"waveform_type": wtype, "value": round(wval, 6)}, pos + 8
+        vals = struct.unpack_from("<10f", buf, pos + 4)
+        return {"waveform_type": wtype, "value": round(wval, 6), "params": [round(v, 6) for v in vals]}, pos + 44
 
     return None, end
 
