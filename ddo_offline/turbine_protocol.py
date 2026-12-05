@@ -400,6 +400,8 @@ class TurbineSession:
     last_confirm_ts: float = 0.0
     confirm_pending: bool = False
     jeets_weapon_choice: int = -1
+    npc_conversation: Optional[object] = None  # npc_conversations.Conversation in progress
+    npc_talk_time: float = 0.0
     last_talk_iid: bytes = b""
     isaac_server: IsaacGenerator = field(init=False)
     isaac_client: IsaacGenerator = field(init=False)
@@ -832,6 +834,29 @@ class TurbineHandshakeHandler:
         if session is not None and session.endpoint == addr:
             return session
         return self.sessions_by_endpoint.get((channel, addr))
+
+    def _start_npc_conversation(self, session, cs, iid: bytes) -> list[bytes]:
+        """Open the client-graph conversation of the NPC `iid`, if its template has one."""
+        from . import npc_conversations, templates
+        from .world_combat import _stream_created_dids
+
+        did = _stream_created_dids(cs.zone_slug).get(bytes(iid))
+        if not did or did not in npc_conversations.NPC_GRAPHS:
+            return []
+        props = templates.template_properties(did) or {}
+        name = props.get("Name")
+        name_si = (int(name["token_id"], 16), int(name["table_did"], 16)) if isinstance(name, dict) else None
+        conv = npc_conversations.conversation_for(did, bytes(iid), name_si)
+        body = conv.start() if conv else None
+        if body is None:
+            return []
+        session.npc_conversation = conv
+        session.last_talk_iid = bytes(iid)
+        if not self.quiet:
+            print(f"  [ZONE:NPC] 0x{did:08X} talks (graph 0x{npc_conversations.NPC_GRAPHS[did]:08X})")
+        from .ddo_world_flow import build_npc_dialogue_packets
+
+        return build_npc_dialogue_packets(session, session.zone_transfer, bytes(iid), body, cs)
 
     def _vendor_command(self, session, cs, text: str) -> list[bytes]:
         """`!shop` lists the targeted vendor's stock (from its template); `!buy <n|name>` buys one."""
@@ -1763,6 +1788,22 @@ class TurbineHandshakeHandler:
                                         )
                                     replies.extend(j_pkts)
 
+                            # 2c-talk) Other NPCs with a conversation graph (npc_conversations.NPC_GRAPHS)
+                            if (
+                                not jeets_triggered
+                                and not portal_triggered
+                                and not dlg_click_present
+                                and combat_st is not None
+                                and session.zone_transfer is not None
+                                and (now_ts - session.npc_talk_time) >= 1.5
+                            ):
+                                k_use = sub_body.find(b"\x64\x8d")
+                                if k_use != -1 and k_use + 10 <= len(sub_body):
+                                    talk_pkts = self._start_npc_conversation(session, combat_st, sub_body[k_use + 2 : k_use + 10])
+                                    if talk_pkts:
+                                        session.npc_talk_time = now_ts
+                                        replies.extend(talk_pkts)
+
                             # 2c-equip) Live Weapon / Ammo Equip & Unequip (`5a 75 <action_did> 5f c1 <item_iid>`)
                             equip_triggered = False
                             if (
@@ -1871,6 +1912,28 @@ class TurbineHandshakeHandler:
                                 and b"\x00\x01\x00\x73\x85\x08\x00\x00\x00" in sub_body
                             ):
                                 replies.extend(self._quest_emit(session, session.quest_runner.on_dialogue_click(now_ts)))
+                                sub_body = sub_body.replace(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00", b"")
+
+                            # 2d-npc) Clicks in a graph-driven conversation
+                            conv_click = sub_body.find(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00")
+                            conv = session.npc_conversation
+                            if (
+                                conv_click != -1
+                                and conv_click + 17 <= len(sub_body)
+                                and conv is not None
+                                and session.last_talk_iid == conv.npc_iid
+                                and session.zone_transfer is not None
+                            ):
+                                value, _dialog = struct.unpack_from("<iI", sub_body, conv_click + 9)
+                                body = conv.choose(value)
+                                if not self.quiet:
+                                    print(f"  [ZONE:DIALOG] Conversation click {value} -> {'next line' if body else 'end'}")
+                                if body:
+                                    from .ddo_world_flow import build_npc_dialogue_packets
+
+                                    replies.extend(build_npc_dialogue_packets(session, session.zone_transfer, conv.npc_iid, body, combat_st))
+                                else:
+                                    session.npc_conversation = None
                                 sub_body = sub_body.replace(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00", b"")
 
                             # 2d) NPC Dialogue Option Click (`00 01 00 73 85`) -> Advance Jeets Quest Dialogue!

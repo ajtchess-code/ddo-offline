@@ -168,7 +168,10 @@ Delay).
 lines: the guild account, the Silver Flame healer (cure, restoration, remove blindness /
 disease / curse with prices), and the tutorial and services menus. `tools/conversation_dump.py`
 prints them as NPC lines and player answers. No client record names which NPC uses which
-graph: the server attaches them. Animation nodes still misread a few fields, and 0x07 records
+graph: the server attaches them. `npc_conversations.py` plays a graph live for NPCs mapped to one
+by hand (Brother Augustus of the Silver Flame, in the Harbor, uses the healer graph 0x0C00215E):
+the client's own lines and answers, through gotos, labels and `Goto_Root`; side effects (gold,
+healing) aren't run yet. Animation nodes still misread a few fields, and 0x07 records
 wrap graphs in script tables: `u32 version` (1 or 2), `u8 include count` + included table DIDs,
 packed entry count, entries (packed key, u32 event property, node list), trailing tables, then the
 dependency list. `parse_script_table` reads 10,204 of the 36,044 (28%); the trailing tables and

@@ -31,7 +31,8 @@ the two spawn messages the live server sends: a position message (`53`) and a cr
 (`80 83`) with the template and a static id `<u24 index> <instance> <block>`, block =
 `0x04000000 | region << 20 | X << 12 | Y << 4 | kind` (kind 0 outdoors, 8 inside). For Jeets the
 result is byte-identical to the recording apart from the object id and the server's ground snap.
-Areas entered with `!tp` now get their map-note NPCs.
+Areas entered with `!tp` get their map-note NPCs, and recorded zones get the ones the recording
+lacks (the recorded Harbor creates 12 objects; its area has 120 map-note NPCs).
 
 NPC templates also carry what the NPC does: `Shop_Array` and `Creation_Array` (a vendor's stock,
 with quantities), `Inventory_MaxShopSlots` (bankers), `Quest_BestowList` / `Quest_AdvanceList`,

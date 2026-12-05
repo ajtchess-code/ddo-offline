@@ -518,6 +518,41 @@ def _is_player_iid(iid: bytes) -> bool:
     return len(iid) == 8 and iid[4:8] == b"\x00\x00\x2a\x02" and struct.unpack_from("<I", iid, 0)[0] >= 0x0100
 
 
+_NPC_AUGMENTED: dict[str, list[dict]] = {}
+
+
+def with_map_note_npcs(zone_slug: str, stream: list[dict], data_dir: Path = DEFAULT_DATA_DIR) -> list[dict]:
+    """`stream` plus spawns for the map-note NPCs (npc_places) of the zone's area that the recording
+    doesn't create (the recorded Harbor stream has 12 objects; its area has 120 map-note NPCs)."""
+    if not stream or zone_slug in SYNTHETIC_STREAMS:
+        return stream
+    if zone_slug in _NPC_AUGMENTED:
+        return _NPC_AUGMENTED[zone_slug]
+    out = stream
+    try:
+        from . import areas, npc_places
+        from .world_combat import created_dids_of
+
+        cat = areas.catalog()
+        present = set(created_dids_of(stream).values())
+        cands = [a for a in cat if a.slug == zone_slug]
+        people: list = []
+        for a in cands:
+            people = [p for p in npc_places.npcs_in_area(npc_places.catalog(), a.did) if p.template not in present]
+            if people:
+                break
+        if people:
+            cell = int(inspect_zone_stream_state(zone_slug, data_dir).get("cell_id", 0) or 0)
+            instance = (cell >> 24) & 0xFF or 0x01
+            block = ((cell >> 8) & 0xFF, (cell >> 16) & 0xFF)
+            del block  # outdoor areas span many blocks; each NPC keeps its own
+            out = list(stream) + [npc_places.npc_spawn_entry(0x100 + k, p, instance) for k, p in enumerate(people)]
+    except Exception:
+        out = stream
+    _NPC_AUGMENTED[zone_slug] = out
+    return out
+
+
 def _load_stream(path: Path) -> list[dict]:
     key = str(path.resolve())
     if key in _STREAM_CACHE:
@@ -1201,7 +1236,7 @@ def build_zone_stage_packets(
     - `stage >= 1`: Streams remaining NPCs, quests, doors, and world objects in `batch_size` batches.
     """
     stream_path = resolve_zone_stream_path(transfer.zone_slug, data_dir=data_dir)
-    stream = _load_stream(stream_path)
+    stream = with_map_note_npcs(transfer.zone_slug, _load_stream(stream_path), data_dir)
     if not stream:
         return [], True
 
@@ -1505,6 +1540,43 @@ def build_jeets_dialogue_step_packets(
         if p is not None:
             pkts.append(p)
     return pkts, (step + 1) >= len(steps)
+
+
+def _packed_len(n: int) -> bytes:
+    return bytes([n]) if n < 0x80 else struct.pack(">H", 0x8000 | n)
+
+
+def build_npc_dialogue_packets(
+    session: TurbineSession,
+    transfer: PendingZoneTransfer,
+    npc_iid: bytes,
+    body: bytes,
+    combat_state: Optional[object] = None,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> list[bytes]:
+    """Send a generated Conversation.show_dialogue (dialogue_builder) for `npc_iid`, framed like
+    the recorded Jeets steps: the `5e` talk-target message, then the `80 bd` RPC."""
+    global _JEETS_STEPS_CACHE
+    if _JEETS_STEPS_CACHE is None:
+        path = data_dir / "jeets_dialogue.json.gz"
+        if not path.exists():
+            return []
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            _JEETS_STEPS_CACHE = json.load(fh)
+    template = (_JEETS_STEPS_CACHE or [[]])[4][0]
+    (h0, d0), (h1, _d1) = template["pieces"][:2]
+    from .dialogue_builder import show_dialogue_rpc
+
+    rpc = show_dialogue_rpc(body)
+    d0b = bytes.fromhex(d0)
+    d0b = d0b[:3] + npc_iid + d0b[11:]
+    h1b = bytes.fromhex(h1)
+    h1b = h1b[: h1b.find(b"\x80\xbd") + 2] + _packed_len(len(rpc))
+    entry = {"kind": template.get("kind", "data"), "seq": template.get("seq", 0),
+             "pieces": [[h0, d0b.hex()], [h1b.hex(), rpc.hex()]]}
+    renum = _renumber_entry_subchannels(entry, combat_state, {})
+    pkt = _repack_stream_entry(session, renum, transfer, filter_other_players=False)
+    return [pkt] if pkt is not None else []
 
 
 def parse_say_chat_message(sub_body: bytes) -> Optional[str]:

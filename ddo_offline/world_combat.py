@@ -581,27 +581,29 @@ class LiveMonster:
 _STREAM_DIDS_CACHE: dict[str, dict[bytes, int]] = {}
 
 
+def created_dids_of(entries: list) -> dict[bytes, int]:
+    """{object iid: weenie DID} for every object created (`80 83`) in stream entries."""
+    out: dict[bytes, int] = {}
+    for entry in entries:
+        for hh, dh in entry.get("pieces", []):
+            hb = bytes.fromhex(hh)
+            if len(hb) >= 18 and hb[:3] == b"\x04\x00\x01" and hb[14:16] == b"\x80\x83":
+                db = bytes.fromhex(dh)
+                if len(db) >= 13 and db[:3] == b"\x00\x04\x80":
+                    out.setdefault(hb[6:14], struct.unpack_from("<I", db, 9)[0])
+    return out
+
+
 def _stream_created_dids(zone_slug: str) -> dict[bytes, int]:
-    """{object iid: weenie DID} for every object created (`80 83`) in the zone stream we send."""
+    """{object iid: weenie DID} for every object created (`80 83`) in the zone stream we send,
+    including the map-note NPCs added to recorded zones."""
     if zone_slug in _STREAM_DIDS_CACHE:
         return _STREAM_DIDS_CACHE[zone_slug]
     out: dict[bytes, int] = {}
     try:
-        import gzip
-        import json
+        from .ddo_world_flow import _load_stream, resolve_zone_stream_path, with_map_note_npcs
 
-        from .ddo_world_flow import resolve_zone_stream_path
-
-        path = resolve_zone_stream_path(zone_slug)
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            entries = json.load(fh)
-        for entry in entries:
-            for hh, dh in entry.get("pieces", []):
-                hb = bytes.fromhex(hh)
-                if len(hb) >= 18 and hb[:3] == b"\x04\x00\x01" and hb[14:16] == b"\x80\x83":
-                    db = bytes.fromhex(dh)
-                    if len(db) >= 13 and db[:3] == b"\x00\x04\x80":
-                        out.setdefault(hb[6:14], struct.unpack_from("<I", db, 9)[0])
+        out = created_dids_of(with_map_note_npcs(zone_slug, _load_stream(resolve_zone_stream_path(zone_slug))))
     except (OSError, ValueError, KeyError):
         pass
     _STREAM_DIDS_CACHE[zone_slug] = out
