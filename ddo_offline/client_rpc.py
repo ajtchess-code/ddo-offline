@@ -91,19 +91,11 @@ def used_object(call: RpcCall) -> Optional[bytes]:
 
 def find_rpc(sub_body: bytes) -> Optional[RpcCall]:
     """Find and parse the first `80 bd` call in a message (header bytes, then the body)."""
+    # The op is followed by a 2-byte length (`09 00`, or packed `81 b4`), then the body.
     i = sub_body.find(b"\x80\xbd")
     while i != -1:
-        loose = None
-        for start in range(i + 2, min(i + 6, len(sub_body))):
-            body = sub_body[start:]
-            call = parse_rpc(body)
-            if call is None:
-                continue
-            # Prefer the start whose payload length runs exactly to the end of the message.
-            if len(body) >= 9 and 9 + struct.unpack_from("<I", body, 5)[0] == len(body):
-                return call
-            loose = loose or call
-        if loose is not None:
-            return loose
+        call = parse_rpc(sub_body[i + 4 :])
+        if call is not None:
+            return call
         i = sub_body.find(b"\x80\xbd", i + 2)
     return None

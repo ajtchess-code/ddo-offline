@@ -244,3 +244,12 @@ class GrottoPlaythroughFixTests(unittest.TestCase):
             runner.fired.add(b["id"])
         ev = runner.on_position(*beat["pos"], now=1.0)
         self.assertIn("secret_door", ev.completed)
+
+
+class BeachBreakableTests(unittest.TestCase):
+    def test_beach_barrels_and_crates_break(self) -> None:
+        # The spawn database is indexed from an import whose beach objects carry instance byte 0x3f;
+        # the stream we send uses 0x57. Weenies now come from the streamed zone itself.
+        st = LiveZoneCombatState.create_for_zone("the_grotto", "Fatecraft", class_did=0x7000000B)
+        for iid in ("3e000057c0581604", "40000057c0581604", "11000057c0581604"):
+            self.assertTrue(st.is_breakable(bytes.fromhex(iid)), iid)

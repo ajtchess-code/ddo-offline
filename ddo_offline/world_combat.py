@@ -75,7 +75,12 @@ PROP_ETHEREALITY_TYPE = 0x0000020E          # 02 0e (BitField: 0x100000 = walk t
 PROP_TOGGLE_IN_TRANSITION = 0x10001162      # 51 62 (Bool: plays the toggle animation)
 ETHEREAL_BROKEN = 0x00100000
 # Containers a weapon smashes (DDO: barrels, crates, vases). A swing breaks them; they are not monsters.
-_BREAKABLE_DIDS = {0x7000081C, 0x7000081B, 0x7000B7FF, 0x7000B80D}
+# Weenies the live server smashed (toggled + made walk-through) when attacked, from both captures.
+_BREAKABLE_DIDS = {
+    0x7000081C, 0x7000081B, 0x7000B7FF, 0x7000B80D,
+    0x7000CC16, 0x7000CC17, 0x70000297, 0x70000298, 0x70000299, 0x700002A4, 0x700002A5,
+    0x700002A6, 0x70002BF4, 0x700083BB, 0x70000C85, 0x70007BD6, 0x7000051F, 0x70000DF3,
+}
 _BREAKABLE_WORDS = ("barrel", "crate", "vase", "urn", "cask", "keg", "jar", "box")
 
 # Container_Slot BitField32 values (1 << (enum_val - 1))
@@ -571,6 +576,36 @@ class LiveMonster:
     patrol: Optional[list[tuple[float, float, float]]] = None
     patrol_idx: int = 0
     patrol_step: int = 1
+
+
+_STREAM_DIDS_CACHE: dict[str, dict[bytes, int]] = {}
+
+
+def _stream_created_dids(zone_slug: str) -> dict[bytes, int]:
+    """{object iid: weenie DID} for every object created (`80 83`) in the zone stream we send."""
+    if zone_slug in _STREAM_DIDS_CACHE:
+        return _STREAM_DIDS_CACHE[zone_slug]
+    out: dict[bytes, int] = {}
+    try:
+        import gzip
+        import json
+
+        from .ddo_world_flow import resolve_zone_stream_path
+
+        path = resolve_zone_stream_path(zone_slug)
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            entries = json.load(fh)
+        for entry in entries:
+            for hh, dh in entry.get("pieces", []):
+                hb = bytes.fromhex(hh)
+                if len(hb) >= 18 and hb[:3] == b"\x04\x00\x01" and hb[14:16] == b"\x80\x83":
+                    db = bytes.fromhex(dh)
+                    if len(db) >= 13 and db[:3] == b"\x00\x04\x80":
+                        out.setdefault(hb[6:14], struct.unpack_from("<I", db, 9)[0])
+    except (OSError, ValueError, KeyError):
+        pass
+    _STREAM_DIDS_CACHE[zone_slug] = out
+    return out
 
 
 @dataclass
@@ -1457,6 +1492,11 @@ class LiveZoneCombatState:
                 self.spawn_pos.setdefault(iid_b, (float(sp["x"]), float(sp["y"]), float(sp.get("z") or 0.0)))
         except (KeyError, ValueError, TypeError):
             pass
+        # The objects this session actually streams. The spawn database is indexed from the imported
+        # zone, whose static objects can carry another instance byte (the beach: 0x3f vs 0x57 in the
+        # stream we send), so take each object's weenie from the stream itself.
+        for iid_b, did in _stream_created_dids(self.zone_slug).items():
+            self.spawn_names.setdefault(iid_b, (did, ""))
         if not db_path.exists():
             return
         conn = sqlite3.connect(str(db_path))

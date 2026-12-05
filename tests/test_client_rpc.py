@@ -42,3 +42,21 @@ class UsedObjectTests(unittest.TestCase):
         assert call is not None
         self.assertEqual(used_object(call), bytes.fromhex("01000001384e1a04"))
         self.assertIsNone(used_object(parse_rpc(bytes.fromhex("000400aa860400000065b50070"))))  # type: ignore[arg-type]
+
+
+class FindRpcTests(unittest.TestCase):
+    def test_body_follows_the_two_byte_length(self) -> None:
+        # From a play log: these were misread as interface 0xAE00 / 0xC900.
+        msg = bytes.fromhex("024001000a0080bd3100000100ae84280000000134c3000000000010b9010500")
+        call = find_rpc(msg)
+        assert call is not None
+        self.assertEqual((call.interface, call.method), (0x84AE, 0x01))
+        msg = bytes.fromhex("02400100060080bd0900000400c98c00000000")
+        call = find_rpc(msg)
+        assert call is not None
+        self.assertEqual((call.interface, call.method), (0x8CC9, 0x04))
+        # packed length
+        msg = bytes.fromhex("02500100a900000380bd81b4000e00b3836c040000")
+        call = find_rpc(msg)
+        assert call is not None
+        self.assertEqual((call.interface, call.method), (0x83B3, 0x0E))
