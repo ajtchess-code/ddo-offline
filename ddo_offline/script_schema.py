@@ -26,6 +26,7 @@ from pathlib import Path
 REGISTER_FIELD_NAME = 0x140C64060
 REGISTER_PARENT = 0x140C63470
 REGISTER_FIELD_DONE = 0x140C63510
+NEW_FIELD = 0x140C63090  # allocates a field record; one call per serialized field
 
 
 class _PE:
@@ -96,6 +97,7 @@ def extract_schema(exe: Path) -> dict:
         fs, fe = funcs[k]
         body = text[fs - text_va : fe - text_va]
         fields, cur, parent, last_rdx, last_lea = [], {}, None, None, None
+        segs, seg = [], None
         i = 0
         while i < len(body):
             # mov dword [reg+disp32], imm32  (C7 80..87 disp32 imm32) or disp8 form (C7 40..47 disp8 imm32)
@@ -105,6 +107,8 @@ def extract_schema(exe: Path) -> dict:
                     disp, imm = struct.unpack_from("<iI", body, i + 2)
                     if disp in (0x9C, 0xA8, 0xAC):
                         cur[disp] = imm
+                        if seg is not None:
+                            seg[disp] = imm
                     i += 10
                     continue
             if body[i] in (0x48, 0x4C) and i + 7 <= len(body) and body[i + 1] == 0x8D and (body[i + 2] & 0xC7) == 0x05:
@@ -116,7 +120,12 @@ def extract_schema(exe: Path) -> dict:
                 continue
             if body[i] == 0xE8 and i + 5 <= len(body):
                 tgt = fs + i + 5 + struct.unpack_from("<i", body, i + 1)[0]
-                if tgt == REGISTER_FIELD_NAME:
+                if tgt == NEW_FIELD:
+                    seg = {}
+                    segs.append(seg)
+                elif tgt == REGISTER_FIELD_NAME:
+                    if seg is not None:
+                        seg["named"] = True
                     cur["name"] = pe.cstr(last_rdx) if last_rdx else "?"
                     fields.append(cur)
                     cur = {}
@@ -130,6 +139,14 @@ def extract_schema(exe: Path) -> dict:
                 i += 5
                 continue
             i += 1
+        # Fields registered without a name call still serialize; they follow the named ones.
+        named = {f.get(0xAC) for f in fields}
+        # Only after a named one: a leading unnamed record (ScriptletScriptNode) is not serialized.
+        first = next((k for k, sg in enumerate(segs) if sg.get("named")), len(segs))
+        for k, sg in enumerate(segs):
+            if k > first and not sg.get("named") and sg.get(0xAC) is not None and sg[0xAC] not in named:
+                fields.append({"name": f"unnamed{k}", 0x9C: sg.get(0x9C), 0xAC: sg[0xAC]})
+                named.add(sg[0xAC])
         if fields or parent:
             classes[name] = (fs, parent, fields)
             fn_class[fs] = name

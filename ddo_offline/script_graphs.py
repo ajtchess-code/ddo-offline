@@ -103,14 +103,25 @@ class _R:
         pid = self.u32()
         return self.defs[pid].name if pid in self.defs else hex(pid), self.value(pid)
 
-    def collection(self) -> dict:
-        self.u8()
+    def collection(self, parameters: bool = False) -> dict:
+        """u8 version, varint count, entries (u32 pid, u32 pid, value). Script parameters
+        (`Parameters` fields, version 1) add a u32 between the two ids, and a second id of 0
+        declares the parameter without a value."""
+        ver = self.u8() if not parameters else (self.u8() and 1)
         n, self.p = _read_varint(self.b, self.p)
         out = {}
         for _ in range(n):
             a = self.u32()
-            self.u32()
-            out[self.defs[a].name if a in self.defs else hex(a)] = self.value(a)
+            if parameters and ver == 1:
+                self.u32()
+            second = self.u32()
+            name = self.defs[a].name if a in self.defs else hex(a)
+            if parameters and ver == 1 and second == 0:  # parameter declared without a value
+                out[name] = None
+                continue
+            if second != a:
+                raise Bad("collection entry")
+            out[name] = self.value(a)
         return out
 
 
@@ -121,8 +132,10 @@ def _field(r: _R, name: str, rtype: Optional[int], pid: Optional[int]) -> Any:
         return r.u8()
     if rtype == 10:
         return r.f32()
-    if rtype in (12, 18):
+    if rtype == 12:
         return (r.f32(), r.f32(), r.f32())
+    if rtype == 18:  # optional position: u8 present, then x, y, z
+        return (r.f32(), r.f32(), r.f32()) if r.u8() else None
     if rtype == 14:
         return r.string()
     if rtype == 15:
@@ -132,8 +145,25 @@ def _field(r: _R, name: str, rtype: Optional[int], pid: Optional[int]) -> Any:
     if rtype in (None, 0):
         if name in ("DefaultValue", "Value", "PropertyValue"):
             return r.typed()
-        return r.collection()
+        return r.collection(parameters=name == "Parameters")
     raise Bad(f"reflection type {rtype}")
+
+
+BEAM = 24  # distinct end offsets kept per step
+
+
+def _uniq(paths: list) -> list:
+    """Keep the first parse reaching each end offset: later ones only crowd the beam."""
+    seen: set = set()
+    out = []
+    for q, v in paths:
+        if q not in seen:
+            seen.add(q)
+            out.append((q, v))
+    if len(out) > BEAM:
+        # over the cap, keep the longest parses: a short one usually stopped inside a node
+        out = sorted(out, key=lambda x: -x[0])[:BEAM]
+    return out
 
 
 class GraphReader:
@@ -195,7 +225,7 @@ class GraphReader:
             if p < len(b):
                 cur = [(p + 1, [])]
                 for _ in range(b[p]):
-                    cur = [(e, acc + [nd]) for q, acc in cur for e, nd in node(q)][:6]
+                    cur = _uniq([(e, acc + [nd]) for q, acc in cur for e, nd in node(q)])[:BEAM]
                     if not cur:
                         break
                 res = cur
@@ -221,11 +251,11 @@ class GraphReader:
                         continue
                     cur = [(q + 4, ports)]
                     for _ in range(n):
-                        cur = [(e2, pp + [pt]) for q2, pp in cur for e2, pt in port(q2, cls)][:6]
+                        cur = _uniq([(e2, pp + [pt]) for q2, pp in cur for e2, pt in port(q2, cls)])[:BEAM]
                         if not cur:
                             break
                     nxt += cur
-                frontier = nxt[:6]
+                frontier = _uniq(nxt)[:BEAM]
                 if li >= 1:
                     done.append(frontier)
             res = [
@@ -233,6 +263,8 @@ class GraphReader:
                 for k in range(len(done))
                 for q, pp in done[k]
             ][:12]
+            # some nodes (Particle under a timed Animation port) end with one extra 00
+            res += [(q + 1, nd) for q, nd in res if q < len(b) and b[q] == 0][:6]
             memo[("N", p)] = res
             return res
 
@@ -302,6 +334,8 @@ class GraphReader:
                 for q, (pc, v) in bodies:
                     for e, targets in nodes(q):
                         res.append((e, dict(kind=k, cls=pc, fields=v, targets=targets)))
+                        if e < len(b) and b[e] == 0:  # some ports end with an extra 00
+                            res.append((e + 1, dict(kind=k, cls=pc, fields=v, targets=targets)))
                     if res:
                         break
                 if not res:
