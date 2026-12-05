@@ -25,7 +25,7 @@ INTERFACE_NAMES: dict[int, str] = {
     0x879E: "TimedUse",
     0x86F6: "QuestReward",
     0x86AD: "QuestEntrance",
-    0x86AA: "QuestDifficulty",
+    0x86AA: "Area",  # method 02: you are here (position + area id), 06: current area id; client 04: difficulty
     0x895A: "Inventory",
     0x85AF: "SocialFeed",
     0x83A5: "GameText",
@@ -48,6 +48,8 @@ METHOD_NAMES: dict[tuple[int, int], str] = {
     (0x86F6, 0x05): "choose_reward",
     (0x86AD, 0x10): "enter_quest",
     (0x86AA, 0x04): "choose_difficulty",
+    (0x86AA, 0x02): "enter_area",
+    (0x86AA, 0x06): "set_area",
     (0x83A5, 0x1B): "system_text",
     (0x83A5, 0x42): "area_info",
 }

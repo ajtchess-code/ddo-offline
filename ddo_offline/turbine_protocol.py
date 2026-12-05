@@ -1015,6 +1015,8 @@ class TurbineHandshakeHandler:
                 # Monster AI: engaged monsters attack on their own timer / give up when left behind.
                 try:
                     # Item uses whose progress bar has finished (a tome after "Reading..."): consume, apply.
+                    for pkt in session.combat_state.due_skill_uses(session, now):
+                        out.append((session.channel, session.endpoint, pkt))
                     for done_iid in session.combat_state.due_item_uses(now):
                         from .store_delivery import use_store_item
                         from .world_combat import pack_combat_sub_objects
@@ -1660,6 +1662,9 @@ class TurbineHandshakeHandler:
                                 if not self.quiet:
                                     print(f"  [ZONE:ITEM] Using {combat_st.item_effects[used_iid][2]!r}")
                                 used_iid = b""
+                            if used_iid and combat_st is not None and session.zone_transfer is not None:
+                                # Objects that need a skill (a trap's control panel, a lock): progress bar + check
+                                replies.extend(combat_st.start_object_skill_use(session, session.zone_transfer.char_iid, used_iid))
                             if used_iid:
                                 session.last_talk_iid = used_iid
                                 if session.quest_runner is not None:
@@ -1918,7 +1923,30 @@ class TurbineHandshakeHandler:
                                 if (low.startswith("!tp ") or low.startswith("/tp ")) and session.zone_transfer is not None:
                                     target_q = say_text.split(None, 1)[1].strip()
                                     resolved = resolve_zone_alias(target_q)
+                                    area_label = ""
+                                    if not resolved:
+                                        # Any area in the game data, entered empty (areas.py)
+                                        from .areas import prepare_area_zone
+
+                                        try:
+                                            prepared = prepare_area_zone(target_q)
+                                        except Exception as exc:
+                                            prepared = None
+                                            if not self.quiet:
+                                                print(f"  [ZONE:AREA] Couldn't build {target_q!r}: {exc!r}")
+                                        if prepared is not None:
+                                            resolved, area_obj = prepared
+                                            area_label = area_obj.name
                                     if resolved:
+                                        if area_label and combat_st is not None:
+                                            replies.append(
+                                                build_server_chat_packet(
+                                                    session,
+                                                    f"[Zone] Entering {area_label} (from the game data: no NPCs or monsters recorded there yet).",
+                                                    seq_u16=combat_st.next_chat_seq(),
+                                                    msg_counter=combat_st.next_msg_seq(),
+                                                )
+                                            )
                                         _trigger_zone_handoff(resolved, f"In-game !tp {target_q!r}")
                                     elif combat_st is not None:
                                         replies.append(

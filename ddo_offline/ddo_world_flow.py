@@ -855,9 +855,15 @@ def catalog_zone_slug(stream_slug: str) -> str:
     return slug
 
 
+# Zone streams built at runtime for areas never recorded (areas.prepare_area_zone): slug -> path.
+SYNTHETIC_STREAMS: dict[str, Path] = {}
+
+
 def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> Path:
     """Resolve the `.json.gz` world-stream path for `zone_slug` (defaulting to The Grotto starter)."""
     slug = (zone_slug or "the_grotto").strip().lower()
+    if slug in SYNTHETIC_STREAMS:
+        return SYNTHETIC_STREAMS[slug]
     if slug == GROTTO_DUNGEON_SLUG:
         dungeon = data_dir / "zones" / "the_grotto.json.gz"
         if dungeon.exists():

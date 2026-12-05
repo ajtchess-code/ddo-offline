@@ -674,6 +674,9 @@ class LiveZoneCombatState:
     class_did: int = 0
     # Items being used (progress bar running): (finish time, item iid)
     pending_uses: list = field(default_factory=list)
+    # Skill uses on objects in progress: (finish time, object iid, SkillUse); objects disabled so far
+    pending_skill_uses: list = field(default_factory=list)
+    disabled_objects: set = field(default_factory=set)
     weapon_did: int = 0
     deaths: int = 0
     actions: ActionPlayer = field(default_factory=ActionPlayer)
@@ -1780,6 +1783,53 @@ class LiveZoneCombatState:
             return []
         subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), key, turbine_server_time()))
         return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def start_object_skill_use(self, session: TurbineSession, player_iid: bytes, obj_iid: bytes) -> list[bytes]:
+        """Use an object that needs a skill (a trap's control panel, a lock): play the skill's
+        progress action and roll the check when it finishes (see `due_skill_uses`)."""
+        from .skills import skill_use_for
+
+        key = obj_iid[:8]
+        if key in self.disabled_objects or any(k == key for _t, k, _u in self.pending_skill_uses):
+            return []
+        did = self.spawn_names.get(key, (0, ""))[0]
+        use = skill_use_for(did) if did else None
+        if use is None:
+            return []
+        self.pending_skill_uses.append((time.time() + use.hold, key, use))
+        act = self.actions.library.resolve(use.action, self.combat_style(), 0)
+        if act is None:
+            return []
+        subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), key, turbine_server_time()))
+        return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def due_skill_uses(self, session: TurbineSession, now: Optional[float] = None, rng: Optional[random.Random] = None) -> list[bytes]:
+        """Finish skill uses whose progress bar has ended: roll, disable the object on success."""
+        from .skills import SKILL_LABELS, roll_check, skill_bonus
+
+        now = time.time() if now is None else now
+        done = [(k, u) for t, k, u in self.pending_skill_uses if t <= now]
+        self.pending_skill_uses = [(t, k, u) for t, k, u in self.pending_skill_uses if t > now]
+        out: list[bytes] = []
+        for key, use in done:
+            label = SKILL_LABELS.get(use.skill, use.skill.replace("Skill_", ""))
+            bonus = skill_bonus(use.skill, self.class_name, self.level, self.abilities.get(use.ability, 10))
+            result, total = roll_check(use, bonus, rng)
+            subs: list[bytes] = []
+            if result == "success":
+                self.disabled_objects.add(key)
+                self.entity_seqs.setdefault(key, 1)
+                subs.append(build_entity_prop_sub_object(self.next_entity_seq(key), key, PROP_TOGGLE_STATE, b"\x01"))
+                msg = f"[{label}] Success ({total} vs DC {use.dc})."
+            elif result == "untrained":
+                msg = f"[{label}] You need training in {label} to do that."
+            elif result == "critical":
+                msg = f"[{label}] Critical failure ({total} vs DC {use.dc})!"
+            else:
+                msg = f"[{label}] Failed ({total} vs DC {use.dc}). Try again."
+            subs.append(build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), msg))
+            out.append(pack_combat_sub_objects(session, subs))
+        return out
 
     def due_item_uses(self, now: Optional[float] = None) -> list[bytes]:
         """Item iids whose use has finished."""
