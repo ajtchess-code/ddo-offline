@@ -96,15 +96,6 @@ def turbine_header_checksum(
 
 
 
-def _store_tomes() -> list[dict]:
-    """The six single-ability +8 tomes in the store catalog (what the Supreme Tome delivers)."""
-    from .web_ui import OFFLINE_STORE_CATALOG
-
-    return [
-        it for it in OFFLINE_STORE_CATALOG
-        if str(it.get("effect", "")).startswith("tome_") and it.get("item_did") and str(it.get("id", "")).endswith("_8")
-    ]
-
 class IsaacGenerator:
     """Turbine Engine 32-bit ISAAC CSPRNG (verified live against DDO seq=2 & seq=3)."""
 
@@ -1449,12 +1440,8 @@ class TurbineHandshakeHandler:
                                 item_did = int(item.get("item_did", 0) or 0)
                                 # Tomes are items: they go to the backpack and raise stats when used there.
                                 tome_items: list[tuple[int, str, int, str]] = []
-                                if eff == "supreme_tome":
-                                    tome_items = [
-                                        (int(t["item_did"]), str(t["effect"]), max(1, val), str(t["name"]).replace("+8", f"+{max(1, val)}"))
-                                        for t in _store_tomes()
-                                    ]
-                                elif eff.startswith("tome_") and item_did:
+                                # Consumables (tomes, XP elixir, Rest of the Eladrin...) act when used from the inventory.
+                                if (eff in ("supreme_tome", "xp", "rest") or eff.startswith("tome_")) and item_did:
                                     tome_items = [(item_did, eff, val, iname)]
                                 if tome_items and session.zone_transfer is not None:
                                     from .store_delivery import build_store_delivery
@@ -1471,7 +1458,7 @@ class TurbineHandshakeHandler:
                                     replies.append(
                                         build_server_chat_packet(
                                             session,
-                                            f"[DDO Store] {iname} is in your backpack. Use it from your inventory to raise your stats.",
+                                            f"[DDO Store] {iname} is in your backpack. Use it from your inventory.",
                                             seq_u16=cs.next_chat_seq(),
                                             msg_counter=cs.next_msg_seq(),
                                         )
