@@ -245,11 +245,17 @@ _USER_DIR: Optional[Path] = None
 _CATALOG: Optional[list[Area]] = None
 
 
-def configure(ddo_dir: Optional[Path], user_dir: Optional[Path]) -> None:
+def configure(ddo_dir: Optional[Path], user_dir: Optional[Path], background: bool = True) -> None:
+    """Point the catalog at the player's folders. The first scan of the game data takes a minute,
+    so it runs in the background at server start; the result is cached for later runs."""
     global _DDO_DIR, _USER_DIR, _CATALOG
     _DDO_DIR = Path(ddo_dir) if ddo_dir else None
     _USER_DIR = Path(user_dir) if user_dir else None
     _CATALOG = None
+    if background and _DDO_DIR is not None and _USER_DIR is not None:
+        import threading
+
+        threading.Thread(target=catalog, name="area-catalog", daemon=True).start()
 
 
 def catalog() -> list[Area]:
