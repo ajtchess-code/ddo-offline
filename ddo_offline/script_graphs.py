@@ -1,0 +1,280 @@
+"""Reader for the client's node-graph scripts (0x07 effects/sound, 0x0c dialogue/logic).
+
+Layout (December 2026, from the client's reflection and the data; see GAMELOGIC.md):
+
+    graph   := u8 root count, node * count, u32 dependency count, u32 dependency DID * count
+    node    := u8 type (enum 0x230000D7), own fields, parent-class fields, ScriptNode fields,
+               then one or more port lists: u32 count, port * count
+    ScriptNode fields := bundle DrivenProperties, bundle ScriptletDrivenProperties,
+               u8 ScriptletParameters (0), u8 UseParentIntensity, f32 IntensityMultiplier,
+               f32 IntensityMultiplierVariance, f32 Probability, string Comment, u32 node id
+    bundle  := u8 version, varint count, (u32 field property, u32 driving property) * count
+    port    := u8 port kind (1 plain, 2 game-callback value, 4 target, 0x1A response ...),
+               the port class's fields and a u32 equal to the kind -- a node's generic ports
+               (kind 1 on Conversation / GameCallback nodes) have neither --,
+               then its targets: u8 count, node * count (the graph is stored as a tree)
+
+Field types follow `script_schema` (reflection type) and the property definitions. Values inside
+graphs use the template codecs except 64-bit bit fields (data type 22), which are stored as
+u8 length + bytes. About 83% of the 21,524 dialogue/logic graphs parse completely; the rest use
+port layouts not pinned down yet (switch transitions, some game-callback target ports).
+"""
+
+from __future__ import annotations
+
+import struct
+from typing import Any, Optional
+
+from .weenie_reader import _decode_string_info, _read_varint
+from .weenie_reader import decode_property_value as _template_value
+
+NODE_PORTS = {
+    "TimerScriptNode": ["TimerScriptPort"],
+    "RandomScriptNode": ["RandomScriptPort"],
+    "SequenceScriptNode": ["SequenceScriptPort"],
+    "CollectionScriptNode": ["SequenceScriptPort"],
+    "LabelScriptNode": ["SequenceScriptPort"],
+    "SwitchScriptNode": ["PropertyCheckScriptPort", "SwitchScriptValuePort", "SwitchScriptTransitionPort"],
+    "WhenScriptNode": ["WhenScriptNodePort", "PropertyCheckScriptPort", "PropertyCheckTransitionScriptPort"],
+    "PropertyCheckScriptNode": ["PropertyCheckScriptPort", "PropertyCheckTransitionScriptPort"],
+    "DistanceCheckScriptNode": ["DistanceCheckScriptPort"],
+    "HeadingCheckScriptNode": ["HeadingCheckScriptPort"],
+    "ScriptletScriptNode": ["ScriptletScriptPort"],
+    "MoveToScriptNode": ["MoveToStateScriptPort"],
+    "GameCallbackScriptNode": ["GameCallbackScriptPort", "GameCallbackTargetPort"],
+    "ExecuteScriptNode": ["ExecuteScriptPort", "ExecuteTargetPort"],
+    "ConversationScriptNode": ["ResponseScriptPort"],
+    "ScalarBlendScriptNode": ["ScalarBlendPort"],
+    "RunScriptNode": ["RunScriptResultPort", "RunScriptParameterPort"],
+}
+GENERIC_KIND1 = ("ConversationScriptNode", "GameCallbackScriptNode", "ExecuteScriptNode")
+
+
+class Bad(Exception):
+    pass
+
+
+class _R:
+    def __init__(self, b: bytes, p: int, defs: dict) -> None:
+        self.b, self.p, self.defs = b, p, defs
+
+    def u8(self) -> int:
+        if self.p >= len(self.b):
+            raise Bad("eof")
+        self.p += 1
+        return self.b[self.p - 1]
+
+    def u32(self) -> int:
+        if self.p + 4 > len(self.b):
+            raise Bad("eof")
+        self.p += 4
+        return struct.unpack_from("<I", self.b, self.p - 4)[0]
+
+    def f32(self) -> float:
+        return struct.unpack("<f", struct.pack("<I", self.u32()))[0]
+
+    def string(self) -> str:
+        n, self.p = _read_varint(self.b, self.p)
+        if self.p + n > len(self.b):
+            raise Bad("string")
+        self.p += n
+        return self.b[self.p - n : self.p].decode("latin1")
+
+    def string_info(self) -> Any:
+        v, self.p = _decode_string_info(self.b, self.p)
+        if v is None:
+            raise Bad("StringInfo")
+        return v
+
+    def value(self, pid: int) -> Any:
+        d = self.defs.get(pid)
+        if d is None:
+            raise Bad(f"property 0x{pid:x}")
+        if d.data_type == 22:
+            n = self.u8()
+            self.p += n
+            return int.from_bytes(self.b[self.p - n : self.p], "little")
+        v, self.p = _template_value(self.b, self.p, d, self.defs)
+        if self.p > len(self.b):
+            raise Bad("eof")
+        return v
+
+    def typed(self) -> tuple[str, Any]:
+        pid = self.u32()
+        return self.defs[pid].name if pid in self.defs else hex(pid), self.value(pid)
+
+    def collection(self) -> dict:
+        self.u8()
+        n, self.p = _read_varint(self.b, self.p)
+        out = {}
+        for _ in range(n):
+            a = self.u32()
+            self.u32()
+            out[self.defs[a].name if a in self.defs else hex(a)] = self.value(a)
+        return out
+
+
+def _field(r: _R, name: str, rtype: Optional[int], pid: Optional[int]) -> Any:
+    if rtype in (1, 2, 4, 5, 13, 17, 20):
+        return r.u32()
+    if rtype == 3:
+        return r.u8()
+    if rtype == 10:
+        return r.f32()
+    if rtype in (12, 18):
+        return (r.f32(), r.f32(), r.f32())
+    if rtype == 14:
+        return r.string()
+    if rtype == 15:
+        return r.string_info()
+    if rtype == 16:
+        return r.value(pid) if pid else None
+    if rtype in (None, 0):
+        if name in ("DefaultValue", "Value", "PropertyValue"):
+            return r.typed()
+        return r.collection()
+    raise Bad(f"reflection type {rtype}")
+
+
+class GraphReader:
+    def __init__(self, schema: dict, defs: dict, node_types: dict[int, str]) -> None:
+        self.schema, self.defs = schema, defs
+        self.types = {k: v + "ScriptNode" for k, v in node_types.items() if v + "ScriptNode" in schema}
+
+    def _fields(self, r: _R, cls: str) -> dict:
+        vals: dict[str, Any] = {}
+        c: Optional[str] = cls
+        while c and c in self.schema:
+            for name, rtype, pid in self.schema[c]["fields"]:
+                vals[name] = _field(r, name, rtype, pid)
+            c = self.schema[c].get("parent")
+        return vals
+
+    def _node_head(self, b: bytes, p: int) -> tuple[str, dict, dict, int]:
+        r = _R(b, p, self.defs)
+        cls = self.types.get(r.u8())
+        if cls is None:
+            raise Bad("node type")
+        vals = self._fields(r, cls)
+        bundles = []
+        for _ in range(2):
+            r.u8()
+            n, r.p = _read_varint(b, r.p)
+            bundles.append([(r.u32(), r.u32()) for _ in range(n)])
+        if r.u8():
+            raise Bad("scriptlet parameters")
+        r.u8()
+        r.f32(), r.f32(), r.f32()
+        comment = r.string()
+        node_id = r.u32()
+        return cls, vals, {"id": node_id, "comment": comment, "driven": bundles[0]}, r.p
+
+    def parse(self, b: bytes) -> Optional[dict]:
+        memo: dict = {}
+
+        def nodes(p: int) -> list:
+            if ("L", p) in memo:
+                return memo[("L", p)]
+            res: list = []
+            if p < len(b):
+                cur = [(p + 1, [])]
+                for _ in range(b[p]):
+                    cur = [(e, acc + [nd]) for q, acc in cur for e, nd in node(q)][:6]
+                    if not cur:
+                        break
+                res = cur
+            memo[("L", p)] = res
+            return res
+
+        def node(p: int) -> list:
+            if ("N", p) in memo:
+                return memo[("N", p)]
+            try:
+                cls, vals, head, e = self._node_head(b, p)
+            except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
+                memo[("N", p)] = []
+                return []
+            done, frontier = [], [(e, [])]
+            for li in range(5):
+                nxt = []
+                for q, ports in frontier:
+                    if q + 4 > len(b):
+                        continue
+                    n = struct.unpack_from("<I", b, q)[0]
+                    if n > 64:
+                        continue
+                    cur = [(q + 4, ports)]
+                    for _ in range(n):
+                        cur = [(e2, pp + [pt]) for q2, pp in cur for e2, pt in port(q2, cls)][:6]
+                        if not cur:
+                            break
+                    nxt += cur
+                frontier = nxt[:6]
+                if li >= 1:
+                    done.append(frontier)
+            res = [
+                (q, dict(cls=cls, fields=vals, ports=pp, **head))
+                for k in range(len(done))
+                for q, pp in done[k]
+            ][:12]
+            memo[("N", p)] = res
+            return res
+
+        def port(p: int, cls: str) -> list:
+            if ("P", p, cls) in memo:
+                return memo[("P", p, cls)]
+            res: list = []
+            if p < len(b):
+                k = b[p]
+                own = [] if (k == 1 and cls in GENERIC_KIND1) else list(NODE_PORTS.get(cls, []))
+                if k == 0x1A:
+                    own = ["ResponseScriptPort"]
+                bodies = []
+                if k == 1 and (cls in GENERIC_KIND1 or cls not in NODE_PORTS):
+                    bodies.append((p + 1, ("ScriptPort", {})))
+                for pc in own + [c for c in self.schema if c.endswith("Port") and c not in own]:
+                    r = _R(b, p + 1, self.defs)
+                    try:
+                        if pc == "SwitchScriptValuePort":
+                            v = {"Values": [r.typed() for _ in range(r.u8())], "RampOut": r.f32(), "Delay": r.f32()}
+                        else:
+                            v = self._fields(r, pc)
+                        if r.u32() != k:
+                            continue
+                        bodies.append((r.p, (pc, v)))
+                    except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
+                        pass
+                bodies.append((p + 1, ("ScriptPort", {})))
+                for q, (pc, v) in bodies:
+                    for e, targets in nodes(q):
+                        res.append((e, dict(kind=k, cls=pc, fields=v, targets=targets)))
+                    if res:
+                        break
+            memo[("P", p, cls)] = res
+            return res
+
+        for e, roots in nodes(0):
+            if e + 4 <= len(b):
+                n = struct.unpack_from("<I", b, e)[0]
+                if e + 4 + 4 * n == len(b):
+                    return {"roots": roots, "dependencies": list(struct.unpack_from(f"<{n}I", b, e + 4))}
+        return None
+
+
+def conversation_lines(graph: dict, resolve) -> list[tuple[int, str, str]]:
+    """(depth, 'npc' | 'player', text) for every Conversation node and response port, in tree
+    order. `resolve(stringinfo)` turns a StringInfo into text."""
+    out: list[tuple[int, str, str]] = []
+
+    def walk(nd: dict, depth: int) -> None:
+        if nd["cls"] == "ConversationScriptNode":
+            out.append((depth, "npc", resolve(nd["fields"].get("DialogText"))))
+        for pt in nd["ports"]:
+            if pt["cls"] == "ResponseScriptPort":
+                out.append((depth + 1, "player", resolve(pt["fields"].get("ResponseText"))))
+            for t in pt["targets"]:
+                walk(t, depth + 2 if pt["cls"] == "ResponseScriptPort" else depth + 1)
+
+    for root in graph["roots"]:
+        walk(root, 0)
+    return out

@@ -146,7 +146,22 @@ What else the client's reflection says about the graph format (registration func
 - `DrivenProperties` entries name which field a game property drives: a Conversation node's
   `01 01 b0 04 00 00 41 4f 00 10` makes `DialogText` (0x4b0) come from property 0x10004F41.
 
-The port layout isn't pinned down well enough yet to walk whole graphs.
+**Graph reader (December 2026).** `script_schema.py` reads every script class's field list
+from the player's `dndclient64.exe` (87 node and port classes, with property ids and parents) by
+byte patterns in each registration function; `script_graphs.py` walks whole graphs with it:
+
+    graph := u8 root count, nodes, u32 dependency count, u32 dependency DIDs
+    node  := u8 type, own fields, parent fields, ScriptNode fields (above), u32 id,
+             one or more port lists (u32 count, ports)
+    port  := u8 kind, the port class's fields + u32 kind (generic ports have neither),
+             u8 target count, nodes
+
+Port kinds come from each node's port factory (Conversation: 1 generic, 0x1A response; game
+callbacks: 1 generic, 2 value, 4 target). 16,500 of the 21,524 0x0c graphs (77%) parse end to
+end; the rest use port layouts not pinned down yet (switch transitions, some target ports).
+0x07 records wrap graphs in script tables (`u32 2`, optional parent table DID, then entries keyed
+by event property) that the reader doesn't open yet. The eight 0x0c graphs with NPC lines
+(tutorial and service menus) are among those that don't parse yet.
 
 ### Random encounters and crafting devices
 
