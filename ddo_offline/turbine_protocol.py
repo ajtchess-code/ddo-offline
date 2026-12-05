@@ -1807,6 +1807,15 @@ class TurbineHandshakeHandler:
                                         replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts)))
                                     if rpc.interface == 0x879E and combat_st is not None:
                                         replies.extend(combat_st.build_rest_packets(session))
+                                # A request naming enhancement ranks (the enhancement window): train them.
+                                if rpc is not None and rpc.payload and combat_st is not None and obj is None:
+                                    from .enhancements import enhancements_in
+
+                                    ranks = enhancements_in(rpc.payload)
+                                    if ranks:
+                                        if not self.quiet:
+                                            print(f"  [ENH] {rpc.name} names {', '.join(f'{e.name} r{e.rank}' for e in ranks)}")
+                                        replies.extend(combat_st.build_train_enhancements(session, ranks))
 
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
                             if (
@@ -1990,7 +1999,7 @@ class TurbineHandshakeHandler:
 
                                 call = find_rpc(sub_body)
                                 label = f"{call.name} ({len(call.payload)}B payload)" if call else f"{len(sub_body)}B"
-                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:32].hex()}")
+                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:48].hex()}")
 
                     elif rec.channel == "chat":
                         idx_ping = spayload.find(b"\x00\x06\x81\x3e\x09\x00")

@@ -668,6 +668,9 @@ class LiveZoneCombatState:
     spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
     # Objects and NPCs a quest step uses or talks to (levers, doors, Cellimas...): never monsters.
     quest_friendly: set[bytes] = field(default_factory=set)
+    # Enhancement ranks trained this session (template DIDs) and action points spent on them.
+    enh_owned: set[int] = field(default_factory=set)
+    ap_spent: int = 0
     weapon_did: int = 0
     deaths: int = 0
     actions: ActionPlayer = field(default_factory=ActionPlayer)
@@ -1599,6 +1602,7 @@ class LiveZoneCombatState:
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT_MODE, b"\x00"),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_NOT_DETECTABLE, b"\x00"),
+            *self._action_point_subs(),
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
@@ -1607,6 +1611,42 @@ class LiveZoneCombatState:
             ),
         ]
         return pack_combat_sub_objects(session, subs)
+
+    def _action_point_subs(self) -> list[bytes]:
+        """Advancement_TotalActionPoints / _ActionPointsSpent, when the client data is available."""
+        from .enhancements import property_id, total_action_points
+
+        subs = []
+        for name, value in (
+            ("Advancement_TotalActionPoints", total_action_points(self.level)),
+            ("Advancement_ActionPointsSpent", self.ap_spent),
+        ):
+            pid = property_id(name)
+            if pid:
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), pid, encode_signed_int32_wire(value)))
+        return subs
+
+    def build_train_enhancements(self, session: TurbineSession, ranks: list) -> list[bytes]:
+        """Grant enhancement ranks named in a client request (see enhancements.py) and spend their AP."""
+        from .enhancements import total_action_points
+
+        subs: list[bytes] = []
+        for enh in ranks:
+            if enh.did in self.enh_owned:
+                continue
+            left = total_action_points(self.level) - self.ap_spent
+            if enh.cost > left or (enh.level_required and self.level < enh.level_required):
+                msg = f"[ENH] Can't train {enh.name} (rank {enh.rank}): needs {enh.cost} AP, level {enh.level_required or 1}; {left} AP left."
+            else:
+                self.enh_owned.add(enh.did)
+                self.ap_spent += enh.cost
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), enh.counter_id, encode_signed_int32_wire(1)))
+                msg = f"[ENH] Trained {enh.name} (rank {enh.rank}) for {enh.cost} AP; {left - enh.cost} AP left."
+            subs.append(build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), msg))
+        if not subs:
+            return []
+        subs += self._action_point_subs()
+        return [pack_combat_sub_objects(session, subs)]
 
     def build_rest_packets(self, session: TurbineSession) -> list[bytes]:
         """Restore player HP & SP to full and send live S->C property deltas + chat message."""
