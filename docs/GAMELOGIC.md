@@ -130,6 +130,31 @@ conversation node's fields: `DefaultValue`, `DialogText` and `EndText` (StringIn
 (DID) and `Speaker`. In the data a Conversation node reads `01 34 <u32 0x4ba> ff ff ff ff 00
 <DialogText> 00 <EndText>`, each StringInfo as `<token> <table> 00 01 00`.
 
+What else the client's reflection says about the graph format (registration functions in
+`dndclient64.exe`, found from the class-name strings):
+
+- `ScriptNode` (0x1404582c0), the base of every node, in serialized order: `DrivenProperties`,
+  `ScriptletDrivenProperties` (property bundles, `01 <count> (u32 field id, u32 property)...`),
+  `ScriptletParameters`, `UseParentIntensity` (bool), `IntensityMultiplier`,
+  `IntensityMultiplierVariance`, `Probability` (f32), `Comment` (packed string), and a u32 node id.
+  A node's own fields come first, then these; every node ends `... 00 00 80 3f 00 00 00 00 00 00 80
+  3f <comment> <u32 id>`, followed by its ports (a leaf ends `00 00 00 00 00 00 00 00`).
+- `ResponseScriptPort` (0x1404578c0), a player's answer: `ResponseText` (StringInfo, field 0x4b1),
+  `EmoteScript` (0x4b2), `CallProperties` (property-to-property copies) and `Order` (0x4ba).
+- `ScriptPort` (0x140458df0) adds one u32; ports either hold a list of targets or one target, and
+  targets are nested inline (the graph is stored as a tree).
+- `DrivenProperties` entries name which field a game property drives: a Conversation node's
+  `01 01 b0 04 00 00 41 4f 00 10` makes `DialogText` (0x4b0) come from property 0x10004F41.
+
+The port layout isn't pinned down well enough yet to walk whole graphs.
+
+### Random encounters and crafting devices
+
+The places table also holds 4,059 random-encounter points (templates of script package 2761,
+`Name` RandomEncounter, with `Encounter_Monitor` boxes) and 93 crafting devices (package 2109).
+What spawns at an encounter point is server data: the client's generator templates
+(`Generator_IsAGenerator`, 24 of them) are generic and carry no spawn lists.
+
 ### Dialogue
 
 The node type is the byte after `01` at the start of each node, from the enum `0x230000d7`
