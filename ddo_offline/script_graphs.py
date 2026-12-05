@@ -134,6 +134,8 @@ class _R:
 
     def typed(self) -> tuple[str, Any]:
         pid = self.u32()
+        if pid == 0:  # no property: no value follows (GameCallback without a default)
+            return ("", None)
         return self.defs[pid].name if pid in self.defs else hex(pid), self.value(pid)
 
     def collection(self, parameters: bool = False) -> dict:
@@ -194,6 +196,8 @@ def _field(r: _R, name: str, rtype: Optional[int], pid: Optional[int]) -> Any:
 
 
 BYTE_AFTER_ID = {"ParticleScriptNode"}
+# fields missing from older saves of some node classes
+OPTIONAL_FIELDS: dict[str, tuple] = {}
 BEAM = 24  # distinct end offsets kept per step
 
 
@@ -216,11 +220,13 @@ class GraphReader:
         self.schema, self.defs = schema, defs
         self.types = {k: v + "ScriptNode" for k, v in node_types.items() if v + "ScriptNode" in schema}
 
-    def _fields(self, r: _R, cls: str) -> dict:
+    def _fields(self, r: _R, cls: str, skip: tuple = ()) -> dict:
         vals: dict[str, Any] = {}
         c: Optional[str] = cls
         while c and c in self.schema:
             for name, rtype, pid in self.schema[c]["fields"]:
+                if name in skip:
+                    continue
                 vals[name] = _field(r, name, rtype, pid)
             c = self.schema[c].get("parent")
         return vals
@@ -241,12 +247,12 @@ class GraphReader:
             raise Bad("target children")
         return {"target": cls, "fields": fields, "children": [self._target(r, depth + 1) for _ in range(n)]}
 
-    def _node_head(self, b: bytes, p: int) -> tuple[str, dict, dict, int]:
+    def _node_head(self, b: bytes, p: int, skip: tuple = ()) -> tuple[str, dict, dict, int]:
         r = _R(b, p, self.defs)
         cls = self.types.get(r.u8())
         if cls is None:
             raise Bad("node type")
-        vals = self._fields(r, cls)
+        vals = self._fields(r, cls, skip)
         bundles = []
         for _ in range(2):
             r.u8()
@@ -280,12 +286,19 @@ class GraphReader:
         def node(p: int) -> list:
             if ("N", p) in memo:
                 return memo[("N", p)]
-            try:
-                cls, vals, head, e = self._node_head(b, p)
-            except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
+            heads = []
+            for skip in ((), OPTIONAL_FIELDS.get(self.types.get(b[p]) if p < len(b) else None)):
+                if skip is None:
+                    continue
+                try:
+                    heads.append(self._node_head(b, p, skip))
+                except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
+                    pass
+            if not heads:
                 memo[("N", p)] = []
                 return []
-            done, frontier = [], [(e, [])]
+            cls, vals, head, e = heads[0]
+            done, frontier = [], [(h[3], []) for h in heads]
             if (BYTE_AFTER_ID is None or cls in BYTE_AFTER_ID) and e < len(b) and b[e] in (0, 1):
                 frontier.append((e + 1, []))  # Particle nodes carry one more byte (0 or 1) after the id
             for li in range(5):
@@ -389,7 +402,7 @@ class GraphReader:
                             res.append((e + 1, dict(kind=k, cls=pc, fields=v, targets=targets)))
                     if res:
                         break
-                if not res:
+                if not res or cls == "RunScriptNode":  # run-script ports may hold targets only
                     # ports of any kind can hold script targets instead of nodes (scalar blends,
                     # run-script results): u8 count, targets, then optionally u32 + u32 kind
                     r = _R(b, p + 1, self.defs)
