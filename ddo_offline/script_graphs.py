@@ -150,6 +150,22 @@ class GraphReader:
             c = self.schema[c].get("parent")
         return vals
 
+    TARGET_TYPES = {1: "Child", 2: "Link", 4: "Initiator", 5: "Property", 6: "This", 7: "Monitor", 8: "Filter",
+                    9: "Random", 10: "Fit", 11: "Sequence", 12: "Combination", 13: "DistanceFit",
+                    14: "ThePlayer", 15: "Parameter"}  # enum 0x230000D8
+
+    def _target(self, r: _R, depth: int = 0) -> dict:
+        """ScriptTarget: u8 type (enum 0x230000D8), the class's fields, u32 child count, children."""
+        t = r.u8()
+        cls = self.TARGET_TYPES.get(t)
+        if cls is None or depth > 8:
+            raise Bad("target type")
+        fields = self._fields(r, cls + "ScriptTarget")
+        n = r.u32()
+        if n > 16:
+            raise Bad("target children")
+        return {"target": cls, "fields": fields, "children": [self._target(r, depth + 1) for _ in range(n)]}
+
     def _node_head(self, b: bytes, p: int) -> tuple[str, dict, dict, int]:
         r = _R(b, p, self.defs)
         cls = self.types.get(r.u8())
@@ -236,7 +252,18 @@ class GraphReader:
                     r = _R(b, p + 1, self.defs)
                     try:
                         if pc == "SwitchScriptValuePort":
-                            v = {"Values": [r.typed() for _ in range(r.u8())], "RampOut": r.f32(), "Delay": r.f32()}
+                            v = {"Values": [r.typed() for _ in range(r.u8())]}
+                            save = r.p
+                            # two layouts seen: RampOut, Delay; or Names (u8), u32, Operator, RampOut, Delay
+                            for long_form in (False, True):
+                                r.p = save
+                                if long_form:
+                                    v["Names"] = r.u8()
+                                    v["Value"] = r.u32()
+                                    v["Operator"] = r.u32()
+                                v["RampOut"], v["Delay"] = r.f32(), r.f32()
+                                if r.p + 4 <= len(b) and struct.unpack_from("<I", b, r.p)[0] == k:
+                                    break
                         else:
                             v = self._fields(r, pc)
                         if r.u32() != k:
@@ -244,6 +271,24 @@ class GraphReader:
                         bodies.append((r.p, (pc, v)))
                     except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
                         pass
+                if k in (4, 0x13):
+                    # target ports hold ScriptTargets, not nodes: kind 4 = Name, kind, u8 count,
+                    # targets; kind 0x13 = u8 count, targets
+                    for named in ((True, False) if k == 4 else (False,)):
+                        r = _R(b, p + 1, self.defs)
+                        try:
+                            fields = {}
+                            if named:  # game-callback / execute target ports carry a Name and the kind
+                                fields["Name"] = r.u32()
+                                if r.u32() != 4:
+                                    raise Bad("kind")
+                            tg = [self._target(r) for _ in range(r.u8())]
+                            res.append((r.p, dict(kind=k, cls="TargetPort", fields=fields, targets=[], script_targets=tg)))
+                        except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
+                            pass
+                    if res:
+                        memo[("P", p, cls)] = res
+                        return res
                 bodies.append((p + 1, ("ScriptPort", {})))
                 for q, (pc, v) in bodies:
                     for e, targets in nodes(q):
@@ -253,6 +298,7 @@ class GraphReader:
             memo[("P", p, cls)] = res
             return res
 
+        self._debug = (nodes, node, port)
         for e, roots in nodes(0):
             if e + 4 <= len(b):
                 n = struct.unpack_from("<I", b, e)[0]

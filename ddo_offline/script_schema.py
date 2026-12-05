@@ -81,7 +81,7 @@ def extract_schema(exe: Path) -> dict:
         leas.setdefault(tgt, []).append(text_va + i)
 
     names = {}
-    for m in re.finditer(rb"(?<![A-Za-z])[A-Z][A-Za-z]{2,60}(?:ScriptNode|Port|Params)\x00", rdata):
+    for m in re.finditer(rb"(?<![A-Za-z])[A-Z][A-Za-z]{2,60}(?:ScriptNode|Port|Params|ScriptTarget)\x00", rdata):
         names[rdata_va + m.start()] = m.group()[:-1].decode()
 
     classes: dict[str, tuple[int, int | None, list]] = {}

@@ -157,11 +157,20 @@ byte patterns in each registration function; `script_graphs.py` walks whole grap
              u8 target count, nodes
 
 Port kinds come from each node's port factory (Conversation: 1 generic, 0x1A response; game
-callbacks: 1 generic, 2 value, 4 target). 16,500 of the 21,524 0x0c graphs (77%) parse end to
-end; the rest use port layouts not pinned down yet (switch transitions, some target ports).
-0x07 records wrap graphs in script tables (`u32 2`, optional parent table DID, then entries keyed
-by event property) that the reader doesn't open yet. The eight 0x0c graphs with NPC lines
-(tutorial and service menus) are among those that don't parse yet.
+callbacks: 1 generic, 2 value, 4 target; when: 6). Target ports (kinds 4 and 0x13) hold
+*script targets* instead of nodes: `u8 type` (enum 0x230000D8: Child, Link, Initiator,
+Property, This, Monitor, Filter, Random, Fit, Sequence, Combination, DistanceFit, ThePlayer,
+Parameter), the target class's fields, `u32 child count`, children. A switch's value port has a
+short form (values, RampOut, Delay) and a long one (values, names, value, operator, RampOut,
+Delay).
+
+17,486 of the 21,524 0x0c graphs (81%) parse end to end, among them six of the eight with NPC
+lines: the guild account, the Silver Flame healer (cure, restoration, remove blindness /
+disease / curse with prices), and the tutorial and services menus. `tools/conversation_dump.py`
+prints them as NPC lines and player answers. No client record names which NPC uses which
+graph: the server attaches them. Animation nodes still misread a few fields, and 0x07 records
+wrap graphs in script tables (`u32 2`, optional parent table DID, entries keyed by event
+property) that the reader doesn't open yet.
 
 ### Random encounters and crafting devices
 
