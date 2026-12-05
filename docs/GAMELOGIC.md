@@ -130,6 +130,73 @@ conversation node's fields: `DefaultValue`, `DialogText` and `EndText` (StringIn
 (DID) and `Speaker`. In the data a Conversation node reads `01 34 <u32 0x4ba> ff ff ff ff 00
 <DialogText> 00 <EndText>`, each StringInfo as `<token> <table> 00 01 00`.
 
+What else the client's reflection says about the graph format (registration functions in
+`dndclient64.exe`, found from the class-name strings):
+
+- `ScriptNode` (0x1404582c0), the base of every node, in serialized order: `DrivenProperties`,
+  `ScriptletDrivenProperties` (property bundles, `01 <count> (u32 field id, u32 property)...`),
+  `ScriptletParameters`, `UseParentIntensity` (bool), `IntensityMultiplier`,
+  `IntensityMultiplierVariance`, `Probability` (f32), `Comment` (packed string), and a u32 node id.
+  A node's own fields come first, then these; every node ends `... 00 00 80 3f 00 00 00 00 00 00 80
+  3f <comment> <u32 id>`, followed by its ports (a leaf ends `00 00 00 00 00 00 00 00`).
+- `ResponseScriptPort` (0x1404578c0), a player's answer: `ResponseText` (StringInfo, field 0x4b1),
+  `EmoteScript` (0x4b2), `CallProperties` (property-to-property copies) and `Order` (0x4ba).
+- `ScriptPort` (0x140458df0) adds one u32; ports either hold a list of targets or one target, and
+  targets are nested inline (the graph is stored as a tree).
+- `DrivenProperties` entries name which field a game property drives: a Conversation node's
+  `01 01 b0 04 00 00 41 4f 00 10` makes `DialogText` (0x4b0) come from property 0x10004F41.
+
+**Graph reader (December 2026).** `script_schema.py` reads every script class's field list
+from the player's `dndclient64.exe` (87 node and port classes, with property ids and parents) by
+byte patterns in each registration function; `script_graphs.py` walks whole graphs with it:
+
+    graph := u8 root count, nodes, u32 dependency count, u32 dependency DIDs
+    node  := u8 type, own fields, parent fields, ScriptNode fields (above), u32 id,
+             one or more port lists (u32 count, ports)
+    port  := u8 kind, the port class's fields + u32 kind (generic ports have neither),
+             u8 target count, nodes
+
+Port kinds come from each node's port factory (Conversation: 1 generic, 0x1A response; game
+callbacks: 1 generic, 2 value, 4 target; when: 6). Target ports (kinds 4 and 0x13) hold
+*script targets* instead of nodes: `u8 type` (enum 0x230000D8: Child, Link, Initiator,
+Property, This, Monitor, Filter, Random, Fit, Sequence, Combination, DistanceFit, ThePlayer,
+Parameter), the target class's fields, `u32 child count`, children. A switch's value port has
+three layouts after its typed values: RampOut, Delay; names (u8 count + name ids), a u32 value,
+operator, RampOut, Delay; or names (u8), values (u8 count + typed values), operator, RampOut,
+Delay. While nodes hold typed value lists too. Run-script ports may hold script targets alone.
+
+Field details found in the client: a *waveform* (data type 10) is a u32 wave type (None, Speed,
+Noise, Sine, Square, Bounce, Perlin, Fractal, FrameLoop, Keyframe); None carries only the base
+value, every other type carries ten floats (base, amplitude, phase, frequency and roughness, each
+with its velocity). Data type 13 (cooldown timers and other `*_Time` properties) is an f64 here.
+A typed value whose property id is 0 has no value. `UNIQUEID` is a 16-byte GUID. Fields that the
+client registers without a name (CameraShake's Y and Z offsets, three Beam fields) are still
+serialized; a component of the property before it follows that property. Particle nodes carry
+one more byte (0 or 1) after the node id.
+
+21,451 of the 21,524 0x0c graphs (99.7%) parse end to end (ports with one 4-byte value -- a
+timer's time, a random port's weight, an order -- and run-script result ports included), among them six of the eight with NPC
+lines: the guild account, the Silver Flame healer (cure, restoration, remove blindness /
+disease / curse with prices), and the tutorial and services menus. `tools/conversation_dump.py`
+prints them as NPC lines and player answers. No client record names which NPC uses which
+graph: the server attaches them. `npc_conversations.py` plays a graph live for NPCs mapped to one
+by hand (Brother Augustus of the Silver Flame, in the Harbor, uses the healer graph 0x0C00215E):
+the client's own lines and answers, through gotos, labels and `Goto_Root`; side effects (gold,
+healing) aren't run yet. 0x07 records
+are script tables. Versions 1 and 2: `u32 version`, `u8 include count` + included table DIDs,
+packed entry count, one packed key, entries (u32 event property, node list; an entry at the very end
+may stop after its event), trailing tables, then the dependency list (absent when nothing follows
+the entries). Version 4 holds no graphs: includes, `u32 0`, `u8 flag`, `u8 count`, then
+(`u32 property`, `u32 n`, n DIDs) -- property-to-template/script lists. `parse_script_table`
+reads 35,791 of the 36,044 (99.3%).
+
+### Random encounters and crafting devices
+
+The places table also holds 4,059 random-encounter points (templates of script package 2761,
+`Name` RandomEncounter, with `Encounter_Monitor` boxes) and 93 crafting devices (package 2109).
+What spawns at an encounter point is server data: the client's generator templates
+(`Generator_IsAGenerator`, 24 of them) are generic and carry no spawn lists.
+
 ### Dialogue
 
 The node type is the byte after `01` at the start of each node, from the enum `0x230000d7`
@@ -177,7 +244,9 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x01, 0x02, 0x06 | room meshes (collision decoded, render part not), scenes, meshes | 556 / 484 / 1,971 | |
 | 0x1a, 0x1d, 0x20, 0x21, 0x28, 0x30, 0x32, 0x39, 0x42, 0x51 | day descriptions, keymaps, appearance tables, UI scenes, input mappers, material modifiers, motion interpolation, particle systems, fonts, action maps | | Identified only |
 | 0x2b, 0x2d | render materials and shaders (compiled HLSL) | 375 / 4 | Identified only |
-| 0x66 | unknown, 8,255 records of floats with no id header | | |
+| 0x66 | collision meshes: u8 vertex count, f32 x/y/z vertices, u16 triangle indices, then a Havok MOPP tree (byte code) for fast hit tests | 8,255 | Vertices and triangles; MOPP code not decoded (the server uses room floors and placed-object boxes instead) |
+| 0x33 | UI layouts: rows of image pairs (0x41 icons, normal / highlighted) with x, y offsets and property ids | 39 | Identified |
+| 0x0e200000 | character-name rules: allowed characters, accented letters and their case pairs | 1 | Identified |
 
 The places table gives positions for content we haven't captured: 3,987 random-encounter points,
 555 points of interest, 258 waypoints and hundreds of named objects across 540 areas.

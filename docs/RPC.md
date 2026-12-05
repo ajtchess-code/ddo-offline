@@ -137,3 +137,10 @@ Counts are from the two shared captures (client → server / server → client).
 - Progress-bar actions (Resting, Using, Opening, Searching, Summoning, Reading) all use bar
   0x10000C5A and the same script bundle layout; the server builds unrecorded ones from the recorded
   Rest action (`action_script.derive_progress_template`).
+
+## Conversation.show_dialogue (0x8573 / 06), fully decoded
+
+`dialogue_builder.py` documents and builds the whole body: interaction range, the dialog's object
+ids, one record per option (click value, dialog 29 / 7, closes flag, order, label StringInfo),
+the NPC's line, a title line and the NPC's name, then the NPC's object id. Every recorded Jeets
+step rebuilds byte for byte. The click (`0x8573 / 01`) sends back the option's value and dialog.

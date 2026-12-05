@@ -31,11 +31,17 @@ the two spawn messages the live server sends: a position message (`53`) and a cr
 (`80 83`) with the template and a static id `<u24 index> <instance> <block>`, block =
 `0x04000000 | region << 20 | X << 12 | Y << 4 | kind` (kind 0 outdoors, 8 inside). For Jeets the
 result is byte-identical to the recording apart from the object id and the server's ground snap.
-Areas entered with `!tp` now get their map-note NPCs.
+Areas entered with `!tp` get their map-note NPCs, and recorded zones get the ones the recording
+lacks (the recorded Harbor creates 12 objects; its area has 120 map-note NPCs).
 
 NPC templates also carry what the NPC does: `Shop_Array` and `Creation_Array` (a vendor's stock,
 with quantities), `Inventory_MaxShopSlots` (bankers), `Quest_BestowList` / `Quest_AdvanceList`,
 `Title`, `Usage@Usable.m_didAction` (0x7000351C, the talk action).
+
+`vendors.py` turns a vendor's template into its stock and prices: item value times the shop
+table's `Shop_Sell_Modifier` (311 vendors, 17,653 stock entries). Until the shop window's messages
+are recorded, `!shop` lists the selected vendor's stock and `!buy <number or name>` buys one item,
+paid in gold and delivered to the backpack like store items.
 
 Still server data: monsters, chests, and NPCs without a map note (ambient townsfolk, quest NPCs
 inside dungeons); conversation trees for most NPCs (their lines are in the string tables, the order
