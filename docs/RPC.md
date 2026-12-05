@@ -124,3 +124,16 @@ Counts are from the two shared captures (client → server / server → client).
 | `8ce5` |  | `4`(u32,u32), `5`(props,u32), `6`(u32,u32), `13`(u32,u32) | `3`, `7`, `8`, `d`, `e`, `f`, `11`, `12`, `14`, `15`, `16`, `17`, `18`, `19` |  | `7`×1 |
 | `8d0a` |  |  | ? |  | `2`×1, `3`×7, `b`×48, `d`×48 |
 | `8d45` |  | `1`(props) | `2` |  |  |
+
+## Using an item
+
+- Client: `UseItem.use` (`83a9` method `21`): u32 request counter, u64 item.
+- Server, every time (live): `83a9` method `23`, payload `<u32 the same request counter>` followed by a
+  block that starts `02 <u32 tick> <u32 tick>` (a start/end pair) and carries the item's state.
+- The item template says what using it does: `Usage@Usable.m_didAction` is the action played
+  (a tome: 0x7000B96E, a 10 s "Reading..." progress bar, "Interrupted!" if broken off), plus
+  `Usage_IsDestroyedOnUse`, `Usage_MinLevel` and `Usage@Usable.m_bRequestConformation` (the client
+  asks "are you sure?" itself before sending the request).
+- Progress-bar actions (Resting, Using, Opening, Searching, Summoning, Reading) all use bar
+  0x10000C5A and the same script bundle layout; the server builds unrecorded ones from the recorded
+  Rest action (`action_script.derive_progress_template`).
