@@ -169,8 +169,10 @@ lines: the guild account, the Silver Flame healer (cure, restoration, remove bli
 disease / curse with prices), and the tutorial and services menus. `tools/conversation_dump.py`
 prints them as NPC lines and player answers. No client record names which NPC uses which
 graph: the server attaches them. Animation nodes still misread a few fields, and 0x07 records
-wrap graphs in script tables (`u32 2`, optional parent table DID, entries keyed by event
-property) that the reader doesn't open yet.
+wrap graphs in script tables: `u32 version` (1 or 2), `u8 include count` + included table DIDs,
+packed entry count, entries (packed key, u32 event property, node list), trailing tables, then the
+dependency list. `parse_script_table` reads 10,204 of the 36,044 (28%); the trailing tables and
+some entry forms aren't worked out yet.
 
 ### Random encounters and crafting devices
 

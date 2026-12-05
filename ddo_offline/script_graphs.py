@@ -307,6 +307,45 @@ class GraphReader:
         return None
 
 
+def parse_script_table(reader: GraphReader, b: bytes) -> Optional[dict]:
+    """0x07 script table: u32 version (1 or 2), u8 include count, included table DIDs, packed entry
+    count, entries (packed key, u32 event property, node list), trailing tables, then the
+    dependency list (u32 count + DIDs) at the end. Returns None when it doesn't read cleanly."""
+    if len(b) < 6 or struct.unpack_from("<I", b, 0)[0] not in (1, 2):
+        return None
+    reader.parse(b)  # primes the memoised node reader for this buffer
+    nodes = reader._debug[0]
+    p = 4
+    ni = b[p]
+    p += 1
+    if p + 4 * ni > len(b):
+        return None
+    includes = list(struct.unpack_from(f"<{ni}I", b, p))
+    p += 4 * ni
+    n, p = _read_varint(b, p)
+    entries = []
+    for _ in range(n):
+        if p >= len(b):
+            return None
+        key, p = _read_varint(b, p)
+        if p + 4 > len(b):
+            return None
+        event = struct.unpack_from("<I", b, p)[0]
+        p += 4
+        found = nodes(p)
+        if not found:
+            return None
+        p, roots = found[0]
+        entries.append({"key": key, "event": event, "roots": roots})
+    for k in range(200):
+        q = len(b) - 4 - 4 * k
+        if q < p:
+            break
+        if struct.unpack_from("<I", b, q)[0] == k:
+            return {"includes": includes, "entries": entries, "dependencies": list(struct.unpack_from(f"<{k}I", b, q + 4))}
+    return None
+
+
 def conversation_lines(graph: dict, resolve) -> list[tuple[int, str, str]]:
     """(depth, 'npc' | 'player', text) for every Conversation node and response port, in tree
     order. `resolve(stringinfo)` turns a StringInfo into text."""
