@@ -106,7 +106,7 @@ class KorthosQuestScriptTests(unittest.TestCase):
         "heyton_s_rest": 685,
         "the_storehouse_s_secret": 850,
         "the_cannith_crystal": 611,
-        "redemption": 3057,
+        "the_collaborator": 3057,
         "stopping_the_sahuagin": 2159,
     }
 
@@ -189,7 +189,7 @@ class RunnerLogicTests(unittest.TestCase):
 
 
 class NewZoneStreamTests(unittest.TestCase):
-    NEW_ZONES = ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "redemption", "korthos_island")
+    NEW_ZONES = ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "the_collaborator", "korthos_island")
 
     def test_new_zones_stream_in_completely(self) -> None:
         from ddo_offline.ddo_world_flow import build_zone_stage_packets, inspect_zone_stream_state

@@ -35,6 +35,8 @@ AREA_NAMES = {
     "The Cannith Crystal": "the_cannith_crystal",
     "Stopping the Sahuagin": "stopping_the_sahuagin",
     "The Wavecrest Tavern": "the_wavecrest_tavern",
+    "Cannith Manufactury": "redemption",
+    "Abandoned Cannith Manufactury": "redemption",
     "Korthos Island": "korthos_island",
     "Misery's Peak": "misery_s_peak",
     "Necromancer's Doom": "necromancer_s_doom",
@@ -51,8 +53,8 @@ AREA_NAMES = {
     "Hall of Heroes": "hall_of_heroes_eberron",
 }
 AREA_HINTS = {
-    "Protect the Wavecrest Tavern": ("Redemption", "redemption"),
-    "Defeat Jacoby Drexelhand": ("Redemption", "redemption"),
+    "Protect the Wavecrest Tavern": ("The Collaborator", "the_collaborator"),
+    "Defeat Jacoby Drexelhand": ("The Collaborator", "the_collaborator"),
 }
 
 # What to record, in a sensible order. `why` is shown to the player.
@@ -62,7 +64,8 @@ CHECKLIST: list[tuple[str, str, str]] = [
     ("heyton_s_rest", "Heyton's Rest", "scripted offline: play it through"),
     ("the_storehouse_s_secret", "The Storehouse's Secret", "scripted offline: play it through"),
     ("the_cannith_crystal", "The Cannith Crystal", "scripted offline: play it through"),
-    ("redemption", "Redemption", "scripted offline: play it through"),
+    ("the_collaborator", "The Collaborator", "scripted offline: play it through"),
+    ("redemption", "Redemption", "record the Cannith Manufactury and Ursa's turn-in"),
     ("stopping_the_sahuagin", "Stopping the Sahuagin", "scripted offline: play it through"),
     ("misery_s_peak", "Misery's Peak", "not recorded live yet"),
     ("necromancer_s_doom", "Necromancer's Doom", "not recorded live yet"),
@@ -255,12 +258,12 @@ def _identify_from_text(records: list[dict]) -> list[dict[str, Any]]:
         port = r.get("port")
         cur = by_port.get(port)
         if hit is not None:
-            if cur is None or (cur["key"] != hit[1] and cur["key"] != "redemption"):
+            if cur is None or (cur["key"] != hit[1] and cur["key"] != "the_collaborator"):
                 cur = {"key": hit[1], "name": hit[0], "port": port, "t0": r["t"], "t1": r["t"]}
                 by_port[port] = cur
                 found.append(cur)
-            elif hit[1] == "redemption" and cur["key"] != "redemption":
-                cur.update(key="redemption", name="Redemption")
+            elif hit[1] == "the_collaborator" and cur["key"] != "the_collaborator":
+                cur.update(key="the_collaborator", name="The Collaborator")
         if cur is not None:
             cur["t1"] = r["t"]
     # one entry per key, earliest first

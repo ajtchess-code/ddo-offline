@@ -145,13 +145,15 @@ class TurbineDatArchive:
             "<7I", header, 0x148
         )
 
-        # 64-bit Turbine layout (.datx or >4GB archives)
+        # 64-bit Turbine layout. Some auxiliary .datx files use the 32-bit header.
         size_64 = struct.unpack_from("<Q", header, 0x148)[0]
         ver_64, dver_64 = struct.unpack_from("<2I", header, 0x150)
         fhead_64, ftail_64, fcnt_64, root_64 = struct.unpack_from("<4Q", header, 0x158)
 
         is_64bit = False
-        if self.filepath.suffix.lower() == ".datx" or actual_size > 0xFFFFFFFF:
+        if size_32 == actual_size and 0 < root_32 < actual_size:
+            is_64bit = False
+        elif self.filepath.suffix.lower() == ".datx" or actual_size > 0xFFFFFFFF:
             is_64bit = True
         elif size_64 == actual_size and size_32 != actual_size and 0 < root_64 < actual_size:
             is_64bit = True

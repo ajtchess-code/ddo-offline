@@ -3,7 +3,7 @@
 See also [PROTOCOL_MESSAGES.md](PROTOCOL_MESSAGES.md) for every message type identified so far and what's still unknown.
 
 Source: the scrubbed live capture `2026-12-02_1831_decode` (Shipwreck Shore → Grotto → Korthos
-Village → Heyton's Rest → Storehouse → Cannith Crystal → Wavecrest Tavern/Redemption → Korthos Island →
+Village → Heyton's Rest → Storehouse → Cannith Crystal → Wavecrest Tavern/The Collaborator → Korthos Island →
 Stopping the Sahuagin). Everything below is checked against that capture.
 
 ## NPC / monster movement: `03 00 02 <u16 seq> <iid> 53 <u16 len>`
@@ -80,7 +80,7 @@ The `41 85…`, `26 00…`, `1e 00…` and `40 db/dc/dd…` fragments that looke
   packets were dropped by the Wi-Fi capture are recreated from a same-type template at the spot where they first appeared.
 - **Real death**: at 0 HP you lie dead (life state 3, physics byte 10 = 3), monsters reset, and the
   Spirit Binder revives you after 10 s.
-- **New zones**: The Cannith Crystal, Stopping the Sahuagin, The Wavecrest Tavern, Redemption, Korthos
+- **New zones**: The Cannith Crystal, Stopping the Sahuagin, The Wavecrest Tavern, The Collaborator, Korthos
   Island. Each is the full zone-in burst plus every entity seen later in the visit.
 - **Portals**: taken from the doors and NPCs you actually used between zones. Village door IDs are
   `<index> 00 <instance> 78 16 04` with a fixed index (01 crypt, 04 storehouse, 03 Korthos Hall, 1d tavern,
@@ -105,7 +105,7 @@ Checked on the Grotto, it finds the same conversations, kill groups and 545 XP a
 | Heyton's Rest | 41 | 685 |
 | The Storehouse's Secret | 29 | 850 |
 | The Cannith Crystal | 21 | 611 |
-| Redemption | 15 | 3,057 |
+| The Collaborator | 15 | 3,057 |
 | Stopping the Sahuagin | 43 | 2,159 |
 
 Each quest's zone is rebuilt from the same visit, so every object, NPC and monster a step refers to

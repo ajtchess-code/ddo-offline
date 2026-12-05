@@ -13,9 +13,43 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from ddo_offline.capture_decode import Scrubber, decode_capture, write_records
+from ddo_offline.capture_decode import Scrubber, annotate, decode_capture, decode_ui_message, write_records
 from ddo_offline.capture_tool import GitHubUploader, summarize
 from ddo_offline.turbine_protocol import ACTION_DATA, TurbineHeader
+
+
+class QuestCaptureTests(unittest.TestCase):
+    def test_quest_update_reports_the_same_quest_on_bestow_and_turn_in(self):
+        bestow = bytes.fromhex("007300b5831400000001000000000000003529007001000000b1b60070")
+        complete = bytes.fromhex("007300b5831400000001000000010000003529007000000000b1b60070")
+        header = bytes.fromhex("024001005b1680bd1d00")
+        records = annotate([(header, bestow), (header, complete)], "S->C")["quest_state"]
+        self.assertEqual(records, [
+            {"quest_did": "0x70002935", "npc_did": "0x7000b6b1", "state_words": [1, 0, 1]},
+            {"quest_did": "0x70002935", "npc_did": "0x7000b6b1", "state_words": [1, 1, 0]},
+        ])
+
+    def test_reward_offer_and_submit_report_the_same_container(self):
+        offer = bytes.fromhex("000100f6860c000000000000004200aeb104002a03")
+        submit = bytes.fromhex("000500f686080000004200aeb104002a03")
+        close = bytes.fromhex("000500f686080000000000000000000000")
+        header = bytes.fromhex("02400100601980bd1500")
+        self.assertEqual(annotate([(header, offer)], "S->C")["quest_rewards"], [
+            {"kind": "offer", "container_iid": "4200aeb104002a03"},
+        ])
+        self.assertEqual(annotate([(header, submit), (header, close)], "C->S")["quest_rewards"], [
+            {"kind": "submit", "container_iid": "4200aeb104002a03"},
+            {"kind": "submit", "container_iid": "0000000000000000"},
+        ])
+
+    def test_area_and_partial_dialogue_do_not_report_a_speaker(self):
+        header = bytes.fromhex("024001000f1680bd814d")
+        self.assertIsNone(decode_ui_message(header, bytes.fromhex("000600aa86060000000000000068b50070")))
+        partial = bytes.fromhex("00060073851c020000000002000000ffff")
+        fragment = bytes.fromhex("025001001416000280bd81b4")
+        self.assertEqual(decode_ui_message(fragment, partial), {
+            "type": 6, "kind": "dialogue", "length": 540,
+        })
 
 
 def _raw20(payload: bytes, seq: int = 2) -> bytes:
@@ -253,7 +287,7 @@ class UiMessageDecodeTests(unittest.TestCase):
 
         npc = bytes.fromhex("934891b104002a03")
         token = 0x0A1B2C3D
-        body = b"\x00\x06\x00\x73\x85" + struct.pack("<I", 40) + b"\x00" * 4 + struct.pack("<II", token, 0x25007E16) + npc
+        body = b"\x00\x06\x00\x73\x85" + struct.pack("<I", 20) + b"\x00" * 4 + struct.pack("<II", token, 0x25007E16) + npc
         tokens = {(0x25007E16, token): "Hoy, that's a nasty trap.", (0x25000010, token): "wrong table"}
         notes = annotate([(bytes.fromhex("02400100e70480bd"), body)], "S->C", tokens)
         self.assertEqual(notes["ui"][0]["kind"], "dialogue")

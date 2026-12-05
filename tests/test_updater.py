@@ -15,6 +15,34 @@ from ddo_offline.zone_importer import list_imported_zones, list_zone_portals, se
 
 
 class TestUpdaterAndSeed(unittest.TestCase):
+    def test_seed_renames_legacy_collaborator_and_keeps_both_routes(self) -> None:
+        import gzip
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "ddo_offline.db"
+            source = Path(__file__).resolve().parents[1] / "data" / "zone_catalog.json.gz"
+            payload = json.loads(gzip.decompress(source.read_bytes()))
+            legacy = json.dumps(payload).replace("the_collaborator", "redemption")
+            legacy_path = Path(td) / "legacy.json.gz"
+            legacy_path.write_bytes(gzip.compress(legacy.encode()))
+            seed_zone_catalog_if_empty(db_path=db_path, seed_path=legacy_path)
+            seed_zone_catalog_if_empty(db_path=db_path, seed_path=source)
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertIsNone(conn.execute("SELECT 1 FROM imported_zones WHERE slug = 'redemption'").fetchone())
+                self.assertEqual(conn.execute(
+                    "SELECT name FROM imported_zones WHERE slug = 'the_collaborator'"
+                ).fetchone(), ("The Collaborator",))
+                for route in (
+                    ("the_wavecrest_tavern", "c2eab3b104002a03", "the_collaborator"),
+                    ("the_collaborator", "2b24b3b104002a03", "the_wavecrest_tavern"),
+                ):
+                    self.assertIn(route, list_zone_portals(db_path))
+                self.assertGreater(conn.execute(
+                    "SELECT COUNT(*) FROM zone_spawns WHERE zone_slug = 'the_collaborator'"
+                ).fetchone()[0], 0)
+            self.assertEqual(seed_zone_catalog_if_empty(db_path=db_path, seed_path=source)["zones"], 0)
+
     def test_zone_catalog_seeds_clean_database(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "ddo_offline.db"
@@ -26,7 +54,7 @@ class TestUpdaterAndSeed(unittest.TestCase):
             zones = list_imported_zones(db_path=db_path)
             self.assertEqual(len(zones), 23)
             slugs = {z.slug for z in zones}
-            for new in ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "redemption", "korthos_island"):
+            for new in ("the_cannith_crystal", "stopping_the_sahuagin", "the_wavecrest_tavern", "the_collaborator", "korthos_island"):
                 self.assertIn(new, slugs)
             portals = list_zone_portals(db_path=db_path)
             self.assertEqual(len(portals), 40)
@@ -46,8 +74,8 @@ class TestUpdaterAndSeed(unittest.TestCase):
             src = Path(__file__).resolve().parents[1] / "data" / "zone_catalog.json.gz"
             payload = json.loads(gzip.decompress(src.read_bytes()))
             old = dict(payload)
-            old["imported_zones"] = [z for z in payload["imported_zones"] if z["slug"] != "redemption"]
-            old["zone_portals"] = [p for p in payload["zone_portals"] if "redemption" not in (p["source_zone"], p["dest_zone"])]
+            old["imported_zones"] = [z for z in payload["imported_zones"] if z["slug"] != "the_collaborator"]
+            old["zone_portals"] = [p for p in payload["zone_portals"] if "the_collaborator" not in (p["source_zone"], p["dest_zone"])]
             old_path = Path(td) / "old.json.gz"
             old_path.write_bytes(gzip.compress(json.dumps(old).encode()))
             seed_zone_catalog_if_empty(db_path=db_path, seed_path=old_path)

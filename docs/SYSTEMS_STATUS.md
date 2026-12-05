@@ -35,3 +35,66 @@ request by name (`[ZONE:RPC] Interface.method`), so an offline session shows exa
 
 `!tp <any area name>` enters any dungeon or interior area in the game data, empty (`areas.py`,
 `docs/AREAS.md`). Who stands there, what they say, and quest scripts are server data.
+
+## Korthos Village quest records
+
+The village is area `0x7000B568` in the recorded Area RPC. The places table in
+`client_general.dat` links that area to the quest givers. Their `Quest_BestowList`
+entries resolve through the `0x79` property records in `client_gamelogic.dat`.
+Each quest below lists a dungeon goal followed by an NPC interaction with its bestower.
+
+| Quest | Bestower | Quest DID | Dungeon goal | Reward override |
+|---|---|---|---|---|
+| The Cannith Crystal | Baldar the Bold (`0x7000B6B1`) | `0x70002935` | `0x70002934` | `0x7000B8E1` |
+| The Storehouse's Secret | Linus Weir (`0x7000B6B2`) | `0x70002CE2` | `0x70002CE4` | `0x7000B8DB` |
+| Heyton's Rest | Kaja Bauerdatter (`0x7000B6B0`) | `0x70002CE3` | `0x70002CE5` | `0x7000B8DD` |
+
+The reward override records contain a `Treasure_Array`. The Cannith Crystal's
+quest record specifies one reward. Its override lists one each of Axe Bane
+(`0x7000B7DB`), Bracers of Assistance (`0x7000B7DE`), and Spear Bane
+(`0x7000B7D6`). Display names resolve from `client_local_English.dat`.
+
+The master property list (`0x34000000`) supplies the journal property IDs.
+
+| Quest | Status | Chapter | Goal | NumCompleted |
+|---|---|---|---|---|
+| The Cannith Crystal | `0x10001C1C` | `0x10001C1F` | `0x10001C10` | `0x10001C07` |
+| The Storehouse's Secret | `0x10001DE1` | `0x10001DE2` | `0x10001DDE` | `0x10001DDD` |
+| Heyton's Rest | `0x10001DE3` | `0x10001DE0` | `0x10001DE4` | `0x10001DD7` |
+
+Chapter, Goal, and NumCompleted have property type 2. Status has type 8.
+The Cannith Crystal status property names enum `0x23000011`, which resolves to
+`0 Invalid`, `1 Underway`, `2 Failed`, and `3 Completed`.
+
+The packaged village and crystal streams and the crystal quest response groups
+contain no direct player property updates for these four IDs. The compact
+encodings are `5c 1c` (Status), `5c 1f` (Chapter), `5c 10` (Goal), and
+`5c 07` (NumCompleted). The lone byte match occurs at body offset 8 in
+zero-based village stream entry 267. Its property ID starts at body offset 1
+and decodes to `0x10005283`, so the match is inside another property's value.
+The existing crystal script covers the dungeon objectives through the XP award.
+The full `2026-12-02_1831_decode` session in the private `ddo-captures` repository
+also contains the village exchanges. Times below are seconds from the start of
+that session.
+
+| Time | Exchange | Observed layout |
+|---|---|---|
+| 2616.262–2617.707 | Baldar's offer and acceptance | Two `Conversation.click_option` calls with option 0 and dialogue ID `0x1D`. |
+| 2617.782 | Quest bestowed | Banner followed by `0x83B5/0x73` with five little-endian u32s `[1, 0, 0x70002935, 1, 0x7000B6B1]`. |
+| 2883.635–2883.636 | Reward offer | The server creates container `4200aeb104002a03` (template `0x7000416B`) and sends `0x86F6/0x01` with four zero bytes followed by that container IID. The three offered items have separate IIDs. |
+| 2884.971 | Reward selection | `Container.select_item` (`0x8412/0x39`) carries `4400aeb104002a03`, the offered Bracers of Assistance. |
+| 2886.118–2886.131 | Completion and submission | The completion exchange includes `0x83B5/0x73` with `[1, 1, 0x70002935, 0, 0x7000B6B1]`. The client submits the container IID via `0x86F6/0x05`, followed by a zero IID call. |
+
+The capture decoder emits these quest state and reward container fields.
+The same state-word pairs occur in this session for Heyton's Rest
+(bestowed at 1283.372, completed at 2054.068) and The Storehouse's Secret
+(bestowed at 2062.507, completed at 2529.102), with their own quest and bestower IDs.
+The three state words are kept as observed values pending coverage of repeat
+completions and abandonment. The selected item must be tracked separately from
+the submitted container. No repeated nonzero submission was observed in this
+exchange.
+
+Baldar's use arrives in a movement frame as `64 8d <NPC IID>`. A closing choice
+can be followed by a clear of the private talk-target property (`0x1000107F`)
+and the `Conversation.close_dialogue` RPC (`0x8573/0x0A`). Generated NPC
+conversations now emit that pair when a choice ends the conversation.

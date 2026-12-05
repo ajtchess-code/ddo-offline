@@ -533,19 +533,15 @@ def with_map_note_npcs(zone_slug: str, stream: list[dict], data_dir: Path = DEFA
         from . import areas, npc_places
         from .world_combat import created_dids_of
 
-        cat = areas.catalog()
         present = set(created_dids_of(stream).values())
-        cands = [a for a in cat if a.slug == zone_slug]
-        people: list = []
-        for a in cands:
-            people = [p for p in npc_places.npcs_in_area(npc_places.catalog(), a.did) if p.template not in present]
-            if people:
-                break
+        area_id = areas.placement_area_id(stream)
+        people = [
+            p for p in npc_places.npcs_in_area(npc_places.catalog(), area_id)
+            if p.template not in present
+        ] if area_id is not None else []
         if people:
             cell = int(inspect_zone_stream_state(zone_slug, data_dir).get("cell_id", 0) or 0)
             instance = (cell >> 24) & 0xFF or 0x01
-            block = ((cell >> 8) & 0xFF, (cell >> 16) & 0xFF)
-            del block  # outdoor areas span many blocks; each NPC keeps its own
             out = list(stream) + [npc_places.npc_spawn_entry(0x100 + k, p, instance) for k, p in enumerate(people)]
     except Exception:
         out = stream
@@ -1550,12 +1546,18 @@ def build_npc_dialogue_packets(
     session: TurbineSession,
     transfer: PendingZoneTransfer,
     npc_iid: bytes,
-    body: bytes,
+    body: Optional[bytes],
     combat_state: Optional[object] = None,
     data_dir: Path = DEFAULT_DATA_DIR,
 ) -> list[bytes]:
-    """Send a generated Conversation.show_dialogue (dialogue_builder) for `npc_iid`, framed like
-    the recorded Jeets steps: the `5e` talk-target message, then the `80 bd` RPC."""
+    """Send a dialogue RPC and update its talk target. A missing body closes the window."""
+    if body is None:
+        entry = {"kind": "data", "seq": 0, "pieces": [
+            ["0240010000005e0b", "00507f0000000000000000"],
+            ["02400100000080bd0900", "000a00738500000000"],
+        ]}
+        packet = build_npc_script_entry_packet(session, transfer, entry, combat_state=combat_state)
+        return [packet] if packet is not None else []
     global _JEETS_STEPS_CACHE
     if _JEETS_STEPS_CACHE is None:
         path = data_dir / "jeets_dialogue.json.gz"

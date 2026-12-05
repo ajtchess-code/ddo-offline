@@ -64,6 +64,16 @@ def _build_synthetic_turbine_dat(path: Path) -> None:
 
 
 class TestTurbineDatArchive(unittest.TestCase):
+    def test_auxiliary_datx_can_have_32_bit_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "client_sound_aux_1.datx"
+            _build_synthetic_turbine_dat(path)
+            with TurbineDatArchive(path) as archive:
+                self.assertFalse(archive.superblock.is_64bit)
+                entries = list(archive.iter_entries())
+                self.assertEqual([e.did for e in entries], [0x47001401, 0x7000D488])
+                self.assertIn(b"Stormreach Harbor", archive.read_entry_data(entries[0]))
+
     def test_superblock_btree_and_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dat_path = Path(tmp) / "client_gamelogic.dat"
