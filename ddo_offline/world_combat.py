@@ -75,7 +75,12 @@ PROP_ETHEREALITY_TYPE = 0x0000020E          # 02 0e (BitField: 0x100000 = walk t
 PROP_TOGGLE_IN_TRANSITION = 0x10001162      # 51 62 (Bool: plays the toggle animation)
 ETHEREAL_BROKEN = 0x00100000
 # Containers a weapon smashes (DDO: barrels, crates, vases). A swing breaks them; they are not monsters.
-_BREAKABLE_DIDS = {0x7000081C, 0x7000081B, 0x7000B7FF, 0x7000B80D}
+# Weenies the live server smashed (toggled + made walk-through) when attacked, from both captures.
+_BREAKABLE_DIDS = {
+    0x7000081C, 0x7000081B, 0x7000B7FF, 0x7000B80D,
+    0x7000CC16, 0x7000CC17, 0x70000297, 0x70000298, 0x70000299, 0x700002A4, 0x700002A5,
+    0x700002A6, 0x70002BF4, 0x700083BB, 0x70000C85, 0x70007BD6, 0x7000051F, 0x70000DF3,
+}
 _BREAKABLE_WORDS = ("barrel", "crate", "vase", "urn", "cask", "keg", "jar", "box")
 
 # Container_Slot BitField32 values (1 << (enum_val - 1))
@@ -573,6 +578,36 @@ class LiveMonster:
     patrol_step: int = 1
 
 
+_STREAM_DIDS_CACHE: dict[str, dict[bytes, int]] = {}
+
+
+def _stream_created_dids(zone_slug: str) -> dict[bytes, int]:
+    """{object iid: weenie DID} for every object created (`80 83`) in the zone stream we send."""
+    if zone_slug in _STREAM_DIDS_CACHE:
+        return _STREAM_DIDS_CACHE[zone_slug]
+    out: dict[bytes, int] = {}
+    try:
+        import gzip
+        import json
+
+        from .ddo_world_flow import resolve_zone_stream_path
+
+        path = resolve_zone_stream_path(zone_slug)
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            entries = json.load(fh)
+        for entry in entries:
+            for hh, dh in entry.get("pieces", []):
+                hb = bytes.fromhex(hh)
+                if len(hb) >= 18 and hb[:3] == b"\x04\x00\x01" and hb[14:16] == b"\x80\x83":
+                    db = bytes.fromhex(dh)
+                    if len(db) >= 13 and db[:3] == b"\x00\x04\x80":
+                        out.setdefault(hb[6:14], struct.unpack_from("<I", db, 9)[0])
+    except (OSError, ValueError, KeyError):
+        pass
+    _STREAM_DIDS_CACHE[zone_slug] = out
+    return out
+
+
 @dataclass
 class LiveZoneCombatState:
     """Tracks live player vitals, monster HP/death state, and sub-object sequence counters for a Zone session."""
@@ -633,6 +668,15 @@ class LiveZoneCombatState:
     spawn_pos: dict[bytes, tuple[float, float, float]] = field(default_factory=dict)
     # Objects and NPCs a quest step uses or talks to (levers, doors, Cellimas...): never monsters.
     quest_friendly: set[bytes] = field(default_factory=set)
+    # Enhancement ranks trained this session (template DIDs) and action points spent on them.
+    enh_owned: set[int] = field(default_factory=set)
+    ap_spent: int = 0
+    class_did: int = 0
+    # Items being used (progress bar running): (finish time, item iid)
+    pending_uses: list = field(default_factory=list)
+    # Skill uses on objects in progress: (finish time, object iid, SkillUse); objects disabled so far
+    pending_skill_uses: list = field(default_factory=list)
+    disabled_objects: set = field(default_factory=set)
     weapon_did: int = 0
     deaths: int = 0
     actions: ActionPlayer = field(default_factory=ActionPlayer)
@@ -958,6 +1002,7 @@ class LiveZoneCombatState:
             path_samples=list(zinfo.get("path_samples") or []),
             ground_samples=list(zinfo.get("ground_samples") or []),
         )
+        st.class_did = class_did
         st.load_zone_spawns(db_path=db_path)
         from .terrain import zone_terrain
 
@@ -1457,6 +1502,11 @@ class LiveZoneCombatState:
                 self.spawn_pos.setdefault(iid_b, (float(sp["x"]), float(sp["y"]), float(sp.get("z") or 0.0)))
         except (KeyError, ValueError, TypeError):
             pass
+        # The objects this session actually streams. The spawn database is indexed from the imported
+        # zone, whose static objects can carry another instance byte (the beach: 0x3f vs 0x57 in the
+        # stream we send), so take each object's weenie from the stream itself.
+        for iid_b, did in _stream_created_dids(self.zone_slug).items():
+            self.spawn_names.setdefault(iid_b, (did, ""))
         if not db_path.exists():
             return
         conn = sqlite3.connect(str(db_path))
@@ -1559,6 +1609,7 @@ class LiveZoneCombatState:
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT_MODE, b"\x00"),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_NOT_DETECTABLE, b"\x00"),
+            *self._action_point_subs(),
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
@@ -1567,6 +1618,42 @@ class LiveZoneCombatState:
             ),
         ]
         return pack_combat_sub_objects(session, subs)
+
+    def _action_point_subs(self) -> list[bytes]:
+        """Advancement_TotalActionPoints / _ActionPointsSpent, when the client data is available."""
+        from .enhancements import property_id, total_action_points
+
+        subs = []
+        for name, value in (
+            ("Advancement_TotalActionPoints", total_action_points(self.level)),
+            ("Advancement_ActionPointsSpent", self.ap_spent),
+        ):
+            pid = property_id(name)
+            if pid:
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), pid, encode_signed_int32_wire(value)))
+        return subs
+
+    def build_train_enhancements(self, session: TurbineSession, ranks: list) -> list[bytes]:
+        """Grant enhancement ranks named in a client request (see enhancements.py) and spend their AP."""
+        from .enhancements import total_action_points
+
+        subs: list[bytes] = []
+        for enh in ranks:
+            if enh.did in self.enh_owned:
+                continue
+            left = total_action_points(self.level) - self.ap_spent
+            if enh.cost > left or (enh.level_required and self.level < enh.level_required):
+                msg = f"[ENH] Can't train {enh.name} (rank {enh.rank}): needs {enh.cost} AP, level {enh.level_required or 1}; {left} AP left."
+            else:
+                self.enh_owned.add(enh.did)
+                self.ap_spent += enh.cost
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), enh.counter_id, encode_signed_int32_wire(1)))
+                msg = f"[ENH] Trained {enh.name} (rank {enh.rank}) for {enh.cost} AP; {left - enh.cost} AP left."
+            subs.append(build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), msg))
+        if not subs:
+            return []
+        subs += self._action_point_subs()
+        return [pack_combat_sub_objects(session, subs)]
 
     def build_rest_packets(self, session: TurbineSession) -> list[bytes]:
         """Restore player HP & SP to full and send live S->C property deltas + chat message."""
@@ -1672,6 +1759,84 @@ class LiveZoneCombatState:
         if act is None:
             return []
         return self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
+
+    def start_item_use(self, session: TurbineSession, player_iid: bytes, item_iid: bytes) -> list[bytes]:
+        """Begin using an inventory item: play its use action (the item's `Usage@Usable.m_didAction`,
+        e.g. a tome's 10 s "Reading..." bar) and finish when the bar does (see `due_item_uses`)."""
+        from .action_script import action_hold_seconds
+        from .templates import template_properties
+
+        key = item_iid[:8]
+        if any(k == key for _t, k in self.pending_uses):
+            return []
+        item_did = self.registered_items.get(key, (0, ""))[0]
+        action = 0
+        try:
+            v = (template_properties(item_did) or {}).get("Usage@Usable.m_didAction") if item_did else None
+            action = int(v, 16) if isinstance(v, str) else int(v or 0)
+        except (TypeError, ValueError):
+            action = 0
+        act = self.actions.library.resolve(action, self.combat_style(), 0) if action else None
+        hold = action_hold_seconds(action, 0.0) if act is not None else 0.0
+        self.pending_uses.append((time.time() + hold, key))
+        if act is None:
+            return []
+        subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), key, turbine_server_time()))
+        return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def start_object_skill_use(self, session: TurbineSession, player_iid: bytes, obj_iid: bytes) -> list[bytes]:
+        """Use an object that needs a skill (a trap's control panel, a lock): play the skill's
+        progress action and roll the check when it finishes (see `due_skill_uses`)."""
+        from .skills import skill_use_for
+
+        key = obj_iid[:8]
+        if key in self.disabled_objects or any(k == key for _t, k, _u in self.pending_skill_uses):
+            return []
+        did = self.spawn_names.get(key, (0, ""))[0]
+        use = skill_use_for(did) if did else None
+        if use is None:
+            return []
+        self.pending_skill_uses.append((time.time() + use.hold, key, use))
+        act = self.actions.library.resolve(use.action, self.combat_style(), 0)
+        if act is None:
+            return []
+        subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), key, turbine_server_time()))
+        return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def due_skill_uses(self, session: TurbineSession, now: Optional[float] = None, rng: Optional[random.Random] = None) -> list[bytes]:
+        """Finish skill uses whose progress bar has ended: roll, disable the object on success."""
+        from .skills import SKILL_LABELS, roll_check, skill_bonus
+
+        now = time.time() if now is None else now
+        done = [(k, u) for t, k, u in self.pending_skill_uses if t <= now]
+        self.pending_skill_uses = [(t, k, u) for t, k, u in self.pending_skill_uses if t > now]
+        out: list[bytes] = []
+        for key, use in done:
+            label = SKILL_LABELS.get(use.skill, use.skill.replace("Skill_", ""))
+            bonus = skill_bonus(use.skill, self.class_name, self.level, self.abilities.get(use.ability, 10))
+            result, total = roll_check(use, bonus, rng)
+            subs: list[bytes] = []
+            if result == "success":
+                self.disabled_objects.add(key)
+                self.entity_seqs.setdefault(key, 1)
+                subs.append(build_entity_prop_sub_object(self.next_entity_seq(key), key, PROP_TOGGLE_STATE, b"\x01"))
+                msg = f"[{label}] Success ({total} vs DC {use.dc})."
+            elif result == "untrained":
+                msg = f"[{label}] You need training in {label} to do that."
+            elif result == "critical":
+                msg = f"[{label}] Critical failure ({total} vs DC {use.dc})!"
+            else:
+                msg = f"[{label}] Failed ({total} vs DC {use.dc}). Try again."
+            subs.append(build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), msg))
+            out.append(pack_combat_sub_objects(session, subs))
+        return out
+
+    def due_item_uses(self, now: Optional[float] = None) -> list[bytes]:
+        """Item iids whose use has finished."""
+        now = time.time() if now is None else now
+        done = [k for t, k in self.pending_uses if t <= now]
+        self.pending_uses = [(t, k) for t, k in self.pending_uses if t > now]
+        return done
 
     def handle_client_action(self, session: TurbineSession, player_iid: bytes, requested: int, target_iid: Optional[bytes]) -> list[bytes]:
         """Run a non-attack action the client asked for (search, rest, stances, spells, wands, ...)."""
@@ -1961,7 +2126,10 @@ class LiveZoneCombatState:
     ) -> list[bytes]:
         """Resolve a live 3D spell/feat activation (`0x8AE1`), deducting SP and applying heal or spell damage!"""
         r = rng or random
-        sp_cost = 10 if self.max_sp > 0 else 0
+        from .spells import spell_info
+
+        spell = spell_info(ability_did, self.class_did)
+        sp_cost = (spell.sp_cost if spell is not None else 10) if self.max_sp > 0 else 0
         if sp_cost > 0 and self.sp < sp_cost:
             return [
                 build_server_chat_packet(
@@ -1983,8 +2151,14 @@ class LiveZoneCombatState:
 
         # If targeting a valid hostile monster, cast an offensive arcane/divine blast!
         mob = self._get_or_create_monster(target_iid) if (target_iid and len(target_iid) == 8 and target_iid != player_iid) else None
+        if spell is not None and not spell.harmful:
+            mob = None  # healing/buff spells don't hurt monsters
+        label = spell.name if spell is not None else f"ability 0x{ability_did:08X}"
         if mob is not None and mob.alive:
-            dmg = r.randint(6, 14) + max(0, (max(self.abilities["INT"], self.abilities["CHA"], self.abilities["WIS"]) - 10) // 2)
+            if spell is not None and spell.dice:
+                dmg = spell.roll(self.level, r)
+            else:
+                dmg = r.randint(6, 14) + max(0, (max(self.abilities["INT"], self.abilities["CHA"], self.abilities["WIS"]) - 10) // 2)
             mob.hp = max(0, mob.hp - dmg)
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"))
             subs.append(build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]))
@@ -1997,7 +2171,7 @@ class LiveZoneCombatState:
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Spell] Cast ability 0x{ability_did:08X} on {mob.name} for {dmg} Force damage! "
+                    f"[Spell] {label} hits {mob.name} for {dmg} damage! "
                     f"(SP {self.sp}/{self.max_sp}, Foe HP {mob.hp}/{mob.max_hp})",
                 )
             )
@@ -2008,14 +2182,14 @@ class LiveZoneCombatState:
             return [pack_combat_sub_objects(session, subs)]
 
         # Otherwise treat as self-heal / buff!
-        heal = r.randint(8, 16)
+        heal = spell.roll(self.level, r) if (spell is not None and spell.dice) else r.randint(8, 16)
         self.hp = min(self.max_hp, self.hp + heal)
         subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)))
         subs.append(
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Spell] Activated ability 0x{ability_did:08X}! Restored {heal} HP "
+                f"[Spell] {label}: restored {heal} HP "
                 f"(HP {self.hp}/{self.max_hp}, SP {self.sp}/{self.max_sp}).",
             )
         )

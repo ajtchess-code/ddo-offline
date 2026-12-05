@@ -855,9 +855,15 @@ def catalog_zone_slug(stream_slug: str) -> str:
     return slug
 
 
+# Zone streams built at runtime for areas never recorded (areas.prepare_area_zone): slug -> path.
+SYNTHETIC_STREAMS: dict[str, Path] = {}
+
+
 def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> Path:
     """Resolve the `.json.gz` world-stream path for `zone_slug` (defaulting to The Grotto starter)."""
     slug = (zone_slug or "the_grotto").strip().lower()
+    if slug in SYNTHETIC_STREAMS:
+        return SYNTHETIC_STREAMS[slug]
     if slug == GROTTO_DUNGEON_SLUG:
         dungeon = data_dir / "zones" / "the_grotto.json.gz"
         if dungeon.exists():
@@ -1396,14 +1402,22 @@ def load_starter_weapon_map(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, dict
 
 def resolve_jeets_weapon_choice(choice_idx: int, data_dir: Path = DEFAULT_DATA_DIR) -> tuple[str, Optional[int], Optional[int]]:
     """Map the clicked option of Jeets' weapon menu to (name, weapon_did, ammo_did)."""
+    # The client reports the clicked option's position (0 = "Take the Great Axe.") for options that
+    # lead on (dialog 29) and -1 for the menu's one exit-type option (dialog 7), which in Jeets' menu
+    # is "Take a Rapier." (string table 0x25007FFC; option records in jeets_dialogue step 5).
     if 0 <= choice_idx < len(JEETS_WEAPON_MENU):
         name = JEETS_WEAPON_MENU[choice_idx]
-    elif 1 <= choice_idx <= len(JEETS_WEAPON_MENU):
-        name = JEETS_WEAPON_MENU[choice_idx - 1]
+    elif choice_idx == -1:
+        name = "Rapier"
     else:
         name = "Light Crossbow and Bolts"
     info = load_starter_weapon_map(data_dir).get(name) or {}
     return name, info.get("did"), info.get("ammo_did")
+
+
+# StringInfo labels `10 7f 00 00 <token> <table>` in string table 0x25007FFC (Jeets / Cellimas lines).
+_JEETS_SHOOT_LINE = bytes.fromhex("107f0000") + struct.pack("<II", 0x0AE40152, 0x25007FFC)  # "Go ahead, see if you can shoot it."
+_JEETS_SWING_LINE = bytes.fromhex("107f0000") + struct.pack("<II", 0x0AE40153, 0x25007FFC)  # "Go ahead, give it a few swings."
 
 
 def _apply_weapon_choice_to_entry(
@@ -1433,6 +1447,9 @@ def _apply_weapon_choice_to_entry(
             d = d.replace(bolts_le, struct.pack("<I", ammo_did), 1)
             if ammo_icon_did is not None and bolts_ico_le in d:
                 d = d.replace(bolts_ico_le, struct.pack("<I", ammo_icon_did), 1)
+        if ammo_did is None and _JEETS_SHOOT_LINE in d:
+            # Jeets' grant line is a client string token; melee picks get his melee line.
+            d = d.replace(_JEETS_SHOOT_LINE, _JEETS_SWING_LINE)
         new_pieces.append([h.hex(), d.hex()])
     return {"kind": entry.get("kind", "data"), "seq": entry.get("seq", 0), "pieces": new_pieces}
 

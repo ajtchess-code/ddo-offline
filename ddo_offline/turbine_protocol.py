@@ -95,6 +95,7 @@ def turbine_header_checksum(
     return (effective_data_chk + hdr_sum) & 0xFFFFFFFF
 
 
+
 class IsaacGenerator:
     """Turbine Engine 32-bit ISAAC CSPRNG (verified live against DDO seq=2 & seq=3)."""
 
@@ -832,6 +833,99 @@ class TurbineHandshakeHandler:
             return session
         return self.sessions_by_endpoint.get((channel, addr))
 
+    def _apply_store_effect(self, session, cs, eff: str, val: int, iname: str, has_item: bool = False) -> list[bytes]:
+        """Apply a store item's effect (tome stats, XP, gold, rest, teleport) to the live character."""
+        from .ddo_login_flow import update_roster_progress
+        from .world_combat import build_server_chat_packet
+
+        replies: list[bytes] = []
+        item_did = has_item
+        if eff == "supreme_tome":
+            for ab in cs.abilities:
+                cs.abilities[ab] += max(1, val)
+            cs.max_hp += max(1, val) * 4
+            cs.hp = cs.max_hp
+            if cs.max_sp > 0:
+                cs.max_sp += max(1, val) * 15
+                cs.sp = cs.max_sp
+            cs.attack_bonus += max(1, val // 2)
+            replies.append(cs.build_player_stats_sync_packet(session))
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"You used {iname}: all abilities +{val}, HP {cs.max_hp}, SP {cs.max_sp}.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff.startswith("tome_"):
+            ab_key = eff.split("_", 1)[1].upper()
+            if ab_key in cs.abilities:
+                cs.abilities[ab_key] += max(1, val)
+            replies.append(cs.build_player_stats_sync_packet(session))
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"You used {iname}: {ab_key} is now {cs.abilities.get(ab_key, 10)}.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff == "rest":
+            replies.extend(cs.build_rest_packets(session))
+        elif eff == "xp":
+            cs.xp += cs.scale_xp(max(100, val))
+            cs.check_level_ups()
+            if session.zone_transfer is not None:
+                update_roster_progress(
+                    session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
+                )
+            replies.append(cs.build_player_stats_sync_packet(session))
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Used {iname}! +{val} XP (Level {cs.level}, Total XP {cs.xp})!",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff == "gold":
+            cs.gold += max(100, val)
+            if session.zone_transfer is not None:
+                update_roster_progress(
+                    session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
+                )
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Delivered {iname}! +{val} gp (Total {cs.gold} gp).",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff.startswith("tp_"):
+            self.pending_teleport_slug = eff[3:]
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Activated {iname} -> Teleporting!",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        else:
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Delivered {iname} to {cs.player_name}'s backpack (0 DP — Offline Store)!"
+                    if item_did
+                    else f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        return replies
+
     def _quest_emit(self, session: "TurbineSession", events: Any) -> list[bytes]:
         """Turn quest-script events (captured responses + XP) into packets for `session`."""
         if not events or session.zone_transfer is None or session.combat_state is None:
@@ -920,6 +1014,19 @@ class TurbineHandshakeHandler:
                     out.append((session.channel, session.endpoint, stale_ack))
                 # Monster AI: engaged monsters attack on their own timer / give up when left behind.
                 try:
+                    # Item uses whose progress bar has finished (a tome after "Reading..."): consume, apply.
+                    for pkt in session.combat_state.due_skill_uses(session, now):
+                        out.append((session.channel, session.endpoint, pkt))
+                    for done_iid in session.combat_state.due_item_uses(now):
+                        from .store_delivery import use_store_item
+                        from .world_combat import pack_combat_sub_objects
+
+                        used = use_store_item(session.combat_state, done_iid)
+                        if used is not None:
+                            (u_eff, u_val, u_name), rm_subs = used
+                            out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, rm_subs)))
+                            for pkt in self._apply_store_effect(session, session.combat_state, u_eff, u_val, u_name, True):
+                                out.append((session.channel, session.endpoint, pkt))
                     for mpkt in session.combat_state.tick(session, now):
                         out.append((session.channel, session.endpoint, mpkt))
                 except Exception as exc:  # never let combat AI stall the server tick
@@ -1344,99 +1451,42 @@ class TurbineHandshakeHandler:
                                 eff = str(item.get("effect", "item"))
                                 val = int(item.get("value", 0) or 0)
                                 item_did = int(item.get("item_did", 0) or 0)
-                                if item_did and session.zone_transfer is not None:
+                                # Tomes are items: they go to the backpack and raise stats when used there.
+                                tome_items: list[tuple[int, str, int, str]] = []
+                                # Consumables (tomes, XP elixir, Rest of the Eladrin...) act when used from the inventory.
+                                if (eff in ("supreme_tome", "xp", "rest") or eff.startswith("tome_")) and item_did:
+                                    tome_items = [(item_did, eff, val, iname)]
+                                if tome_items and session.zone_transfer is not None:
                                     from .store_delivery import build_store_delivery
                                     from .world_combat import pack_combat_sub_objects
 
-                                    subs = build_store_delivery(
-                                        cs, item_did, session.zone_transfer.char_iid, turbine_server_time()
-                                    )
+                                    subs = []
+                                    for t_did, t_eff, t_val, t_name in tome_items:
+                                        subs += build_store_delivery(
+                                            cs, t_did, session.zone_transfer.char_iid, turbine_server_time(),
+                                            effect=(t_eff, t_val, t_name),
+                                        )
                                     if subs:
                                         replies.append(pack_combat_sub_objects(session, subs))
-                                if eff == "supreme_tome":
-                                    for ab in cs.abilities:
-                                        cs.abilities[ab] += max(1, val)
-                                    cs.max_hp += max(1, val) * 4
-                                    cs.hp = cs.max_hp
-                                    if cs.max_sp > 0:
-                                        cs.max_sp += max(1, val) * 15
-                                        cs.sp = cs.max_sp
-                                    cs.attack_bonus += max(1, val // 2)
-                                    replies.append(cs.build_player_stats_sync_packet(session))
                                     replies.append(
                                         build_server_chat_packet(
                                             session,
-                                            f"[DDO Store] Applied {iname}! All abilities +{val}, HP {cs.max_hp}, SP {cs.max_sp}!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff.startswith("tome_"):
-                                    ab_key = eff.split("_", 1)[1].upper()
-                                    if ab_key in cs.abilities:
-                                        cs.abilities[ab_key] += max(1, val)
-                                    replies.append(cs.build_player_stats_sync_packet(session))
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Applied {iname}! {ab_key} is now {cs.abilities.get(ab_key, 10)}!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff == "rest":
-                                    replies.extend(cs.build_rest_packets(session))
-                                elif eff == "xp":
-                                    cs.xp += cs.scale_xp(max(100, val))
-                                    cs.check_level_ups()
-                                    if session.zone_transfer is not None:
-                                        update_roster_progress(
-                                            session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
-                                        )
-                                    replies.append(cs.build_player_stats_sync_packet(session))
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Used {iname}! +{val} XP (Level {cs.level}, Total XP {cs.xp})!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff == "gold":
-                                    cs.gold += max(100, val)
-                                    if session.zone_transfer is not None:
-                                        update_roster_progress(
-                                            session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
-                                        )
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Delivered {iname}! +{val} gp (Total {cs.gold} gp).",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff.startswith("tp_"):
-                                    self.pending_teleport_slug = eff[3:]
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Activated {iname} -> Teleporting!",
+                                            f"[DDO Store] {iname} is in your backpack. Use it from your inventory.",
                                             seq_u16=cs.next_chat_seq(),
                                             msg_counter=cs.next_msg_seq(),
                                         )
                                     )
                                 else:
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Delivered {iname} to {cs.player_name}'s backpack (0 DP — Offline Store)!"
-                                            if item_did
-                                            else f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
+                                    if item_did and session.zone_transfer is not None:
+                                        from .store_delivery import build_store_delivery
+                                        from .world_combat import pack_combat_sub_objects
+
+                                        subs = build_store_delivery(
+                                            cs, item_did, session.zone_transfer.char_iid, turbine_server_time()
                                         )
-                                    )
+                                        if subs:
+                                            replies.append(pack_combat_sub_objects(session, subs))
+                                    replies.extend(self._apply_store_effect(session, cs, eff, val, iname, bool(item_did)))
                                 if not self.quiet:
                                     print(f"  [STORE:DELIVER] Delivered {iname!r} (effect={eff}) live to {cs.player_name!r}!")
 
@@ -1604,6 +1654,17 @@ class TurbineHandshakeHandler:
                                 a83_idx = sub_body.find(b"\x00\x21\x00\xa9\x83\x0c\x00\x00\x00")
                                 if a83_idx != -1 and a83_idx + 21 <= len(sub_body):
                                     used_iid = sub_body[a83_idx + 13 : a83_idx + 21]
+                            if used_iid and combat_st is not None and used_iid in getattr(combat_st, "item_effects", {}):
+                                # Play the item's use action (a tome: "Reading..." for 10 s); the effect
+                                # lands when the bar finishes (see the tick loop).
+                                if session.zone_transfer is not None:
+                                    replies.extend(combat_st.start_item_use(session, session.zone_transfer.char_iid, used_iid))
+                                if not self.quiet:
+                                    print(f"  [ZONE:ITEM] Using {combat_st.item_effects[used_iid][2]!r}")
+                                used_iid = b""
+                            if used_iid and combat_st is not None and session.zone_transfer is not None:
+                                # Objects that need a skill (a trap's control panel, a lock): progress bar + check
+                                replies.extend(combat_st.start_object_skill_use(session, session.zone_transfer.char_iid, used_iid))
                             if used_iid:
                                 session.last_talk_iid = used_iid
                                 if session.quest_runner is not None:
@@ -1758,6 +1819,15 @@ class TurbineHandshakeHandler:
                                         replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts)))
                                     if rpc.interface == 0x879E and combat_st is not None:
                                         replies.extend(combat_st.build_rest_packets(session))
+                                # A request naming enhancement ranks (the enhancement window): train them.
+                                if rpc is not None and rpc.payload and combat_st is not None and obj is None:
+                                    from .enhancements import enhancements_in
+
+                                    ranks = enhancements_in(rpc.payload)
+                                    if ranks:
+                                        if not self.quiet:
+                                            print(f"  [ENH] {rpc.name} names {', '.join(f'{e.name} r{e.rank}' for e in ranks)}")
+                                        replies.extend(combat_st.build_train_enhancements(session, ranks))
 
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
                             if (
@@ -1788,6 +1858,10 @@ class TurbineHandshakeHandler:
                                     w_name, w_did, w_ammo = resolve_jeets_weapon_choice(choice_idx)
                                     session.jeets_weapon_choice = choice_idx
                                     if not self.quiet:
+                                        print(
+                                            f"  [ZONE:DIALOG] Weapon menu raw click "
+                                            f"{sub_body[dlg_idx:dlg_idx + 17].hex()} (option {choice_idx}, dialog {dialog_id})"
+                                        )
                                         print(
                                             f"  [ZONE:DIALOG] Weapon menu choice={choice_idx} -> {w_name!r} "
                                             f"(did={hex(w_did) if w_did else 'unknown'})"
@@ -1853,7 +1927,30 @@ class TurbineHandshakeHandler:
                                 if (low.startswith("!tp ") or low.startswith("/tp ")) and session.zone_transfer is not None:
                                     target_q = say_text.split(None, 1)[1].strip()
                                     resolved = resolve_zone_alias(target_q)
+                                    area_label = ""
+                                    if not resolved:
+                                        # Any area in the game data, entered empty (areas.py)
+                                        from .areas import prepare_area_zone
+
+                                        try:
+                                            prepared = prepare_area_zone(target_q)
+                                        except Exception as exc:
+                                            prepared = None
+                                            if not self.quiet:
+                                                print(f"  [ZONE:AREA] Couldn't build {target_q!r}: {exc!r}")
+                                        if prepared is not None:
+                                            resolved, area_obj = prepared
+                                            area_label = area_obj.name
                                     if resolved:
+                                        if area_label and combat_st is not None:
+                                            replies.append(
+                                                build_server_chat_packet(
+                                                    session,
+                                                    f"[Zone] Entering {area_label} (from the game data: no NPCs or monsters recorded there yet).",
+                                                    seq_u16=combat_st.next_chat_seq(),
+                                                    msg_counter=combat_st.next_msg_seq(),
+                                                )
+                                            )
                                         _trigger_zone_handoff(resolved, f"In-game !tp {target_q!r}")
                                     elif combat_st is not None:
                                         replies.append(
@@ -1941,7 +2038,7 @@ class TurbineHandshakeHandler:
 
                                 call = find_rpc(sub_body)
                                 label = f"{call.name} ({len(call.payload)}B payload)" if call else f"{len(sub_body)}B"
-                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:32].hex()}")
+                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:48].hex()}")
 
                     elif rec.channel == "chat":
                         idx_ping = spayload.find(b"\x00\x06\x81\x3e\x09\x00")

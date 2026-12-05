@@ -25,7 +25,7 @@ INTERFACE_NAMES: dict[int, str] = {
     0x879E: "TimedUse",
     0x86F6: "QuestReward",
     0x86AD: "QuestEntrance",
-    0x86AA: "QuestDifficulty",
+    0x86AA: "Area",  # method 02: you are here (position + area id), 06: current area id; client 04: difficulty
     0x895A: "Inventory",
     0x85AF: "SocialFeed",
     0x83A5: "GameText",
@@ -48,6 +48,8 @@ METHOD_NAMES: dict[tuple[int, int], str] = {
     (0x86F6, 0x05): "choose_reward",
     (0x86AD, 0x10): "enter_quest",
     (0x86AA, 0x04): "choose_difficulty",
+    (0x86AA, 0x02): "enter_area",
+    (0x86AA, 0x06): "set_area",
     (0x83A5, 0x1B): "system_text",
     (0x83A5, 0x42): "area_info",
 }
@@ -91,19 +93,11 @@ def used_object(call: RpcCall) -> Optional[bytes]:
 
 def find_rpc(sub_body: bytes) -> Optional[RpcCall]:
     """Find and parse the first `80 bd` call in a message (header bytes, then the body)."""
+    # The op is followed by a 2-byte length (`09 00`, or packed `81 b4`), then the body.
     i = sub_body.find(b"\x80\xbd")
     while i != -1:
-        loose = None
-        for start in range(i + 2, min(i + 6, len(sub_body))):
-            body = sub_body[start:]
-            call = parse_rpc(body)
-            if call is None:
-                continue
-            # Prefer the start whose payload length runs exactly to the end of the message.
-            if len(body) >= 9 and 9 + struct.unpack_from("<I", body, 5)[0] == len(body):
-                return call
-            loose = loose or call
-        if loose is not None:
-            return loose
+        call = parse_rpc(sub_body[i + 4 :])
+        if call is not None:
+            return call
         i = sub_body.find(b"\x80\xbd", i + 2)
     return None

@@ -302,7 +302,73 @@ class ActionLibrary:
         for act in self.run_as.get(requested, []):
             if act in self.templates:
                 return act
+        derived = derive_progress_template(requested, self.templates)
+        if derived is not None:
+            self.templates[requested] = derived
+            return requested
         return None
+
+
+# Progress-bar actions ("Resting...", "Using...", "Reading...") share one bundle layout: the action DID
+# and its charge-up / delivery / hold scripts. Recorded model: Rest (0x7000257B).
+PROGRESS_MODEL_ACTION = 0x7000257B
+_PROGRESS_SCRIPT_PROPS = (
+    "Action@Action.m_eChargeUpScriptID",
+    "Action@Action.m_eDeliveryScriptID",
+    "Action@Action.m_eHoldScriptID",
+)
+
+
+def _packed_script(script_id: int) -> bytes:
+    """Script ids (0x1000xxxx) are written as their low 15 bits with the high bit set, big endian."""
+    return struct.pack(">H", 0x8000 | (script_id & 0x7FFF))
+
+
+def derive_progress_template(action: int, templates: dict) -> Optional["ActionTemplate"]:
+    """Build an unrecorded progress-bar action from the recorded Rest action, using the game data.
+
+    Needs the client's templates (the player's DDO folder): the action must use the same progress
+    bar and target type as Rest, and name the three scripts that the Rest bundle carries.
+    """
+    model = templates.get(PROGRESS_MODEL_ACTION)
+    if model is None or action >> 24 != 0x70:
+        return None
+    try:
+        from .templates import template_properties
+
+        props = template_properties(action) or {}
+        ref = template_properties(PROGRESS_MODEL_ACTION) or {}
+    except Exception:
+        return None
+    if not props or not ref or props.get("Progress@Action.m_eBar") != ref.get("Progress@Action.m_eBar"):
+        return None
+    pairs = []
+    for key in _PROGRESS_SCRIPT_PROPS:
+        old, new = ref.get(key), props.get(key)
+        if not isinstance(old, int) or not isinstance(new, int):
+            return None
+        pairs.append((_packed_script(old), _packed_script(new)))
+    old_hold, new_hold = ref.get("Action@Action.m_fHoldDuration"), props.get("Action@Action.m_fHoldDuration")
+    bundles = []
+    for b in model.bundles:
+        b = b.replace(struct.pack("<I", PROGRESS_MODEL_ACTION), struct.pack("<I", action))
+        if isinstance(old_hold, (int, float)) and isinstance(new_hold, (int, float)):
+            # `64 82 <f32>`: the hold (progress bar) duration
+            b = b.replace(b"\x64\x82" + struct.pack("<f", old_hold), b"\x64\x82" + struct.pack("<f", new_hold))
+        for old, new in pairs:
+            b = b.replace(b"\x10" + old, b"\x10" + new)
+        bundles.append(b)
+    return ActionTemplate(bundles=bundles, followup=None)
+
+
+def action_hold_seconds(action: int, default: float = 0.0) -> float:
+    try:
+        from .templates import template_properties
+
+        v = (template_properties(action) or {}).get("Action@Action.m_fHoldDuration")
+        return float(v) if v else default
+    except Exception:
+        return default
 
 
 _LIBRARY: Optional[ActionLibrary] = None
