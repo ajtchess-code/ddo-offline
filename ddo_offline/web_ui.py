@@ -32,7 +32,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 5995,
         "effect": "supreme_tome",
         "value": 8,
-        "description": "Permanently grants +8 inherent bonus to STR, DEX, CON, INT, WIS, and CHA plus bonus Max HP & Max SP live in-game.",
+        "description": "Delivers all six +8 ability tomes (STR, DEX, CON, INT, WIS, CHA) to your backpack. Use each one from your inventory.",
     },
     {
         "id": "tome_cha_8",
@@ -48,7 +48,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 2045,
         "effect": "tome_cha",
         "value": 8,
-        "description": "Permanently increases your character's Charisma by +8 immediately.",
+        "description": "Permanently increases your character's Charisma by +8 when you use it from your inventory.",
     },
     {
         "id": "tome_con_8",
@@ -64,7 +64,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 2045,
         "effect": "tome_con",
         "value": 8,
-        "description": "Permanently increases your character's Constitution by +8 immediately.",
+        "description": "Permanently increases your character's Constitution by +8 when you use it from your inventory.",
     },
     {
         "id": "tome_str_8",
@@ -80,7 +80,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 2045,
         "effect": "tome_str",
         "value": 8,
-        "description": "Permanently increases your character's Strength by +8 immediately.",
+        "description": "Permanently increases your character's Strength by +8 when you use it from your inventory.",
     },
     {
         "id": "tome_dex_8",
@@ -96,7 +96,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 2045,
         "effect": "tome_dex",
         "value": 8,
-        "description": "Permanently increases your character's Dexterity by +8 immediately.",
+        "description": "Permanently increases your character's Dexterity by +8 when you use it from your inventory.",
     },
     {
         "id": "tome_int_8",
@@ -112,7 +112,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 2045,
         "effect": "tome_int",
         "value": 8,
-        "description": "Permanently increases your character's Intelligence by +8 immediately.",
+        "description": "Permanently increases your character's Intelligence by +8 when you use it from your inventory.",
     },
     {
         "id": "tome_wis_8",
@@ -128,7 +128,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "orig_dp": 2045,
         "effect": "tome_wis",
         "value": 8,
-        "description": "Permanently increases your character's Wisdom by +8 immediately.",
+        "description": "Permanently increases your character's Wisdom by +8 when you use it from your inventory.",
     },
     {
         "id": "astral_coffer",
@@ -1719,7 +1719,7 @@ async function redeemCode() {
   inp.value = '';
   if (!code) return;
   if (code === 'FREEPOINTS') { addFreePoints(); return; }
-  if (code === 'SUPREME8') { await deliverItem({id:'supreme_tome_8', name:'+8 Supreme Ability Tome', category:'Character', effect:'supreme_tome', value:8}); showToast('Applied +8 Supreme Ability Tome!'); return; }
+  if (code === 'SUPREME8') { await deliverItem({id:'supreme_tome_8', name:'+8 Supreme Ability Tome', category:'Character', effect:'supreme_tome', value:8}); showToast('Six +8 tomes sent to your backpack!'); return; }
   if (code === 'REST') { await deliverItem({id:'rest_eladrin', name:'Rest of the Eladrin', category:'Healing & Magic', effect:'rest', value:100}); showToast('Restored 100% HP & SP!'); return; }
   if (code === 'HARBOR') { await deliverItem({id:'tp_harbor', name:'Stormreach Harbor Charter', category:'Travel & Teleports', effect:'tp_the_harbor', value:1}); showToast('Teleporting to Stormreach Harbor!'); return; }
   showToast('Coupon "' + code + '" applied! Everything is 0 DDO Points.');

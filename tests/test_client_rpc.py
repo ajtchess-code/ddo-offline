@@ -60,3 +60,25 @@ class FindRpcTests(unittest.TestCase):
         call = find_rpc(msg)
         assert call is not None
         self.assertEqual((call.interface, call.method), (0x83B3, 0x0E))
+
+
+class StoreTomeTests(unittest.TestCase):
+    def test_tome_is_an_item_until_used(self) -> None:
+        from ddo_offline.store_delivery import build_store_delivery, use_store_item
+        from ddo_offline.world_combat import LiveZoneCombatState
+
+        cs = LiveZoneCombatState.create_for_zone("the_grotto", "Texas", class_did=0x7000000B)
+        owner = bytes.fromhex("e214080000002a02")
+        subs = build_store_delivery(cs, 0x7002FED2, owner, 1.0e9, effect=("tome_cha", 8, "+8 Tome of Charisma"))
+        if not subs:
+            self.skipTest("item template not available")
+        iid = next(iter(cs.item_effects))
+        cha = cs.abilities["CHA"]
+        used = use_store_item(cs, iid)
+        assert used is not None
+        (eff, val, name), remove = used
+        self.assertEqual((eff, val), ("tome_cha", 8))
+        self.assertEqual(remove[0][:4], b"\x04\x04\x02\x00")
+        self.assertIn(iid, remove[0])
+        self.assertEqual(cs.abilities["CHA"], cha)  # stats change when the server applies the effect
+        self.assertIsNone(use_store_item(cs, iid))  # used up

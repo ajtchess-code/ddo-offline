@@ -73,8 +73,13 @@ def item_sub_object(seq: int, item_iid: bytes, op: bytes, body: bytes) -> bytes:
     return _compact_len(prefix, len(body)) + body
 
 
-def build_store_delivery(cs, item_did: int, owner_iid: bytes, game_time: float) -> list[bytes]:
-    """Sub-objects that put a new `item_did` in `cs`'s backpack (cs: LiveZoneCombatState)."""
+def build_store_delivery(
+    cs, item_did: int, owner_iid: bytes, game_time: float, effect: Optional[tuple[str, int, str]] = None
+) -> list[bytes]:
+    """Sub-objects that put a new `item_did` in `cs`'s backpack (cs: LiveZoneCombatState).
+
+    `effect` = (effect, value, name) for items that do something when used from the inventory (tomes).
+    """
     from .wire_properties import encode_prop_id
 
     n = getattr(cs, "store_items_delivered", 0)
@@ -85,7 +90,23 @@ def build_store_delivery(cs, item_did: int, owner_iid: bytes, game_time: float) 
         return []
     slot = STORE_SLOT_FIRST + (n % (STORE_SLOT_LAST - STORE_SLOT_FIRST + 1))
     cs.registered_items[iid] = (item_did, "")
+    if effect is not None:
+        if not hasattr(cs, "item_effects"):
+            cs.item_effects = {}
+        cs.item_effects[iid] = effect
     subs = [item_sub_object(cs.next_entity_seq(iid), iid, b"\x80\x83", body)]
     for prop, val in ((PROP_CONTAINER_SLOT, struct.pack("<I", SLOT_BACKPACK | slot)), (PROP_NEW_ITEM, b"\x01")):
         subs.append(item_sub_object(cs.next_entity_seq(iid), iid, b"\x5f", b"\x00" + encode_prop_id(prop) + val))
     return subs
+
+
+def use_store_item(cs, item_iid: bytes) -> Optional[tuple[tuple[str, int, str], list[bytes]]]:
+    """Use a delivered consumable: returns its (effect, value, name) and the sub-objects removing it."""
+    effects = getattr(cs, "item_effects", {})
+    effect = effects.pop(item_iid[:8], None)
+    if effect is None:
+        return None
+    cs.registered_items.pop(item_iid[:8], None)
+    # live: `04 04 <channel> <seq> <iid> 6c 01 00` removes an object; items use channel 2
+    remove = b"\x04\x04\x02\x00" + struct.pack("<H", cs.next_entity_seq(item_iid[:8]) & 0xFFFF) + item_iid[:8] + b"\x6c\x01\x00"
+    return effect, [remove]

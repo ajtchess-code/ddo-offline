@@ -95,6 +95,16 @@ def turbine_header_checksum(
     return (effective_data_chk + hdr_sum) & 0xFFFFFFFF
 
 
+
+def _store_tomes() -> list[dict]:
+    """The six single-ability +8 tomes in the store catalog (what the Supreme Tome delivers)."""
+    from .web_ui import OFFLINE_STORE_CATALOG
+
+    return [
+        it for it in OFFLINE_STORE_CATALOG
+        if str(it.get("effect", "")).startswith("tome_") and it.get("item_did") and str(it.get("id", "")).endswith("_8")
+    ]
+
 class IsaacGenerator:
     """Turbine Engine 32-bit ISAAC CSPRNG (verified live against DDO seq=2 & seq=3)."""
 
@@ -832,6 +842,99 @@ class TurbineHandshakeHandler:
             return session
         return self.sessions_by_endpoint.get((channel, addr))
 
+    def _apply_store_effect(self, session, cs, eff: str, val: int, iname: str, has_item: bool = False) -> list[bytes]:
+        """Apply a store item's effect (tome stats, XP, gold, rest, teleport) to the live character."""
+        from .ddo_login_flow import update_roster_progress
+        from .world_combat import build_server_chat_packet
+
+        replies: list[bytes] = []
+        item_did = has_item
+        if eff == "supreme_tome":
+            for ab in cs.abilities:
+                cs.abilities[ab] += max(1, val)
+            cs.max_hp += max(1, val) * 4
+            cs.hp = cs.max_hp
+            if cs.max_sp > 0:
+                cs.max_sp += max(1, val) * 15
+                cs.sp = cs.max_sp
+            cs.attack_bonus += max(1, val // 2)
+            replies.append(cs.build_player_stats_sync_packet(session))
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"You used {iname}: all abilities +{val}, HP {cs.max_hp}, SP {cs.max_sp}.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff.startswith("tome_"):
+            ab_key = eff.split("_", 1)[1].upper()
+            if ab_key in cs.abilities:
+                cs.abilities[ab_key] += max(1, val)
+            replies.append(cs.build_player_stats_sync_packet(session))
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"You used {iname}: {ab_key} is now {cs.abilities.get(ab_key, 10)}.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff == "rest":
+            replies.extend(cs.build_rest_packets(session))
+        elif eff == "xp":
+            cs.xp += cs.scale_xp(max(100, val))
+            cs.check_level_ups()
+            if session.zone_transfer is not None:
+                update_roster_progress(
+                    session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
+                )
+            replies.append(cs.build_player_stats_sync_packet(session))
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Used {iname}! +{val} XP (Level {cs.level}, Total XP {cs.xp})!",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff == "gold":
+            cs.gold += max(100, val)
+            if session.zone_transfer is not None:
+                update_roster_progress(
+                    session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
+                )
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Delivered {iname}! +{val} gp (Total {cs.gold} gp).",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        elif eff.startswith("tp_"):
+            self.pending_teleport_slug = eff[3:]
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Activated {iname} -> Teleporting!",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        else:
+            replies.append(
+                build_server_chat_packet(
+                    session,
+                    f"[DDO Store] Delivered {iname} to {cs.player_name}'s backpack (0 DP — Offline Store)!"
+                    if item_did
+                    else f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        return replies
+
     def _quest_emit(self, session: "TurbineSession", events: Any) -> list[bytes]:
         """Turn quest-script events (captured responses + XP) into packets for `session`."""
         if not events or session.zone_transfer is None or session.combat_state is None:
@@ -1344,99 +1447,46 @@ class TurbineHandshakeHandler:
                                 eff = str(item.get("effect", "item"))
                                 val = int(item.get("value", 0) or 0)
                                 item_did = int(item.get("item_did", 0) or 0)
-                                if item_did and session.zone_transfer is not None:
+                                # Tomes are items: they go to the backpack and raise stats when used there.
+                                tome_items: list[tuple[int, str, int, str]] = []
+                                if eff == "supreme_tome":
+                                    tome_items = [
+                                        (int(t["item_did"]), str(t["effect"]), max(1, val), str(t["name"]).replace("+8", f"+{max(1, val)}"))
+                                        for t in _store_tomes()
+                                    ]
+                                elif eff.startswith("tome_") and item_did:
+                                    tome_items = [(item_did, eff, val, iname)]
+                                if tome_items and session.zone_transfer is not None:
                                     from .store_delivery import build_store_delivery
                                     from .world_combat import pack_combat_sub_objects
 
-                                    subs = build_store_delivery(
-                                        cs, item_did, session.zone_transfer.char_iid, turbine_server_time()
-                                    )
+                                    subs = []
+                                    for t_did, t_eff, t_val, t_name in tome_items:
+                                        subs += build_store_delivery(
+                                            cs, t_did, session.zone_transfer.char_iid, turbine_server_time(),
+                                            effect=(t_eff, t_val, t_name),
+                                        )
                                     if subs:
                                         replies.append(pack_combat_sub_objects(session, subs))
-                                if eff == "supreme_tome":
-                                    for ab in cs.abilities:
-                                        cs.abilities[ab] += max(1, val)
-                                    cs.max_hp += max(1, val) * 4
-                                    cs.hp = cs.max_hp
-                                    if cs.max_sp > 0:
-                                        cs.max_sp += max(1, val) * 15
-                                        cs.sp = cs.max_sp
-                                    cs.attack_bonus += max(1, val // 2)
-                                    replies.append(cs.build_player_stats_sync_packet(session))
                                     replies.append(
                                         build_server_chat_packet(
                                             session,
-                                            f"[DDO Store] Applied {iname}! All abilities +{val}, HP {cs.max_hp}, SP {cs.max_sp}!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff.startswith("tome_"):
-                                    ab_key = eff.split("_", 1)[1].upper()
-                                    if ab_key in cs.abilities:
-                                        cs.abilities[ab_key] += max(1, val)
-                                    replies.append(cs.build_player_stats_sync_packet(session))
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Applied {iname}! {ab_key} is now {cs.abilities.get(ab_key, 10)}!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff == "rest":
-                                    replies.extend(cs.build_rest_packets(session))
-                                elif eff == "xp":
-                                    cs.xp += cs.scale_xp(max(100, val))
-                                    cs.check_level_ups()
-                                    if session.zone_transfer is not None:
-                                        update_roster_progress(
-                                            session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
-                                        )
-                                    replies.append(cs.build_player_stats_sync_packet(session))
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Used {iname}! +{val} XP (Level {cs.level}, Total XP {cs.xp})!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff == "gold":
-                                    cs.gold += max(100, val)
-                                    if session.zone_transfer is not None:
-                                        update_roster_progress(
-                                            session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold
-                                        )
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Delivered {iname}! +{val} gp (Total {cs.gold} gp).",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
-                                        )
-                                    )
-                                elif eff.startswith("tp_"):
-                                    self.pending_teleport_slug = eff[3:]
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Activated {iname} -> Teleporting!",
+                                            f"[DDO Store] {iname} is in your backpack. Use it from your inventory to raise your stats.",
                                             seq_u16=cs.next_chat_seq(),
                                             msg_counter=cs.next_msg_seq(),
                                         )
                                     )
                                 else:
-                                    replies.append(
-                                        build_server_chat_packet(
-                                            session,
-                                            f"[DDO Store] Delivered {iname} to {cs.player_name}'s backpack (0 DP — Offline Store)!"
-                                            if item_did
-                                            else f"[DDO Store] Delivered {iname} to {cs.player_name} (0 DP — Offline Store)!",
-                                            seq_u16=cs.next_chat_seq(),
-                                            msg_counter=cs.next_msg_seq(),
+                                    if item_did and session.zone_transfer is not None:
+                                        from .store_delivery import build_store_delivery
+                                        from .world_combat import pack_combat_sub_objects
+
+                                        subs = build_store_delivery(
+                                            cs, item_did, session.zone_transfer.char_iid, turbine_server_time()
                                         )
-                                    )
+                                        if subs:
+                                            replies.append(pack_combat_sub_objects(session, subs))
+                                    replies.extend(self._apply_store_effect(session, cs, eff, val, iname, bool(item_did)))
                                 if not self.quiet:
                                     print(f"  [STORE:DELIVER] Delivered {iname!r} (effect={eff}) live to {cs.player_name!r}!")
 
@@ -1604,6 +1654,18 @@ class TurbineHandshakeHandler:
                                 a83_idx = sub_body.find(b"\x00\x21\x00\xa9\x83\x0c\x00\x00\x00")
                                 if a83_idx != -1 and a83_idx + 21 <= len(sub_body):
                                     used_iid = sub_body[a83_idx + 13 : a83_idx + 21]
+                            if used_iid and combat_st is not None and used_iid in getattr(combat_st, "item_effects", {}):
+                                from .store_delivery import use_store_item
+                                from .world_combat import pack_combat_sub_objects
+
+                                used = use_store_item(combat_st, used_iid)
+                                if used is not None:
+                                    (u_eff, u_val, u_name), rm_subs = used
+                                    replies.append(pack_combat_sub_objects(session, rm_subs))
+                                    replies.extend(self._apply_store_effect(session, combat_st, u_eff, u_val, u_name, True))
+                                    if not self.quiet:
+                                        print(f"  [ZONE:ITEM] Used {u_name!r} from the inventory ({u_eff} {u_val})")
+                                used_iid = b""
                             if used_iid:
                                 session.last_talk_iid = used_iid
                                 if session.quest_runner is not None:
