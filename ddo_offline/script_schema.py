@@ -145,7 +145,14 @@ def extract_schema(exe: Path) -> dict:
         first = next((k for k, sg in enumerate(segs) if sg.get("named")), len(segs))
         for k, sg in enumerate(segs):
             if k > first and not sg.get("named") and sg.get(0xAC) is not None and sg[0xAC] not in named:
-                fields.append({"name": f"unnamed{k}", 0x9C: sg.get(0x9C), 0xAC: sg[0xAC]})
+                rec = {"name": f"unnamed{k}", 0x9C: sg.get(0x9C), 0xAC: sg[0xAC]}
+                # a component of the previous property (CameraShake OffsetY/Z after OffsetX)
+                # follows it; anything else is serialized after the named fields
+                at = next((i for i, f in enumerate(fields) if f.get(0xAC) == sg[0xAC] - 1), None)
+                if at is None:
+                    fields.append(rec)
+                else:
+                    fields.insert(at + 1, rec)
                 named.add(sg[0xAC])
         if fields or parent:
             classes[name] = (fs, parent, fields)
