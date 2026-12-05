@@ -11,6 +11,8 @@ from the offline server. Output: one JSON record per datagram with the packet *d
 - `strings`: localized string tokens resolved against the player's `localized_strings` table
   (quest names, dialogue lines, objectives, score cards), when the database is available
 - `ui`: UI message channel (`02 40` / `02 50`) message type, e.g. dialogue / objective / banner
+- `quest_state`: quest IDs and state words from the server's quest update RPC
+- `quest_rewards`: reward container IDs from offers and submissions
 - `entity_moves`: NPC/monster movement (`03 00 02 <seq> <iid> 53`): position, room, velocity, yaw
 - `spawn`: entity creation (`04 00 <iid> .. 80 83`) with its DID
 - `marker`: notes typed during recording (or `!mark` in game)
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
+from .client_rpc import parse_rpc
 from .ddo_world_flow import _read_varint16_be, packet_flag_names, parse_entity_53, parse_physics_75, split_world_packet
 from .huffman import DDO_WORLD_C2S_GUID, DDO_WORLD_S2C_GUID, TurbineHuffmanDecoder
 from .pcap_analyzer import iter_pcap_udp
@@ -296,8 +299,12 @@ def decode_ui_message(header: bytes, data: bytes) -> Optional[dict[str, Any]]:
     if mtype not in UI_MESSAGE_TYPES:
         return None
     out: dict[str, Any] = {"type": mtype, "kind": UI_MESSAGE_TYPES[mtype], "length": struct.unpack_from("<I", data, 5)[0]}
-    if mtype == 0x06 and len(data) >= 8:
-        out["npc_iid"] = data[-8:].hex()
+    if mtype == 0x06:
+        if data[3:5] != b"\x73\x85":
+            return None
+        end = 9 + out["length"]
+        if out["length"] >= 8 and end <= len(data):
+            out["npc_iid"] = data[end - 8 : end].hex()
     return out
 
 
@@ -311,6 +318,24 @@ def annotate(
     texts: list[str] = []
     strings: list[str] = []
     for h, d in pieces:
+        if h[:2] == b"\x02\x40" and h[6:8] == b"\x80\xbd":
+            call = parse_rpc(d)
+            if call and call.interface == 0x86F6:
+                reward = None
+                if direction == "S->C" and call.method == 0x01 and len(call.payload) == 12:
+                    reward = {"kind": "offer", "container_iid": call.payload[4:].hex()}
+                if direction == "C->S" and call.method == 0x05 and len(call.payload) == 8:
+                    reward = {"kind": "submit", "container_iid": call.payload.hex()}
+                if reward is not None:
+                    notes.setdefault("quest_rewards", []).append(reward)
+            if (direction == "S->C" and call and (call.interface, call.method) == (0x83B5, 0x73)
+                    and len(call.payload) == 20):
+                state_a, state_b, quest_did, state_c, npc_did = struct.unpack("<5I", call.payload)
+                notes.setdefault("quest_state", []).append({
+                    "quest_did": f"0x{quest_did:08x}",
+                    "npc_did": f"0x{npc_did:08x}",
+                    "state_words": [state_a, state_b, state_c],
+                })
         if direction == "S->C" and h[:3] == b"\x03\x00\x02" and len(h) >= 14 and h[13] == 0x53:
             mv = parse_entity_53(d)
             if mv is not None:

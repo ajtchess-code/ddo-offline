@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from ddo_offline.capture_decode import annotate, load_string_tokens  # noqa: E402
+from ddo_offline.areas import placement_area_id  # noqa: E402
 from ddo_offline.ddo_world_flow import build_entity_move_53, parse_entity_53  # noqa: E402
 
 ENTRY_PACKETS = 360
@@ -39,17 +40,29 @@ ZONES = {
     "The Cannith Crystal": "the_cannith_crystal",
     "Stopping the Sahuagin": "stopping_the_sahuagin",
     "The Wavecrest Tavern": "the_wavecrest_tavern",
+    "Cannith Manufactury": "redemption",
+    "Abandoned Cannith Manufactury": "redemption",
+    "Misery's Peak": "misery_s_peak",
+    "Decrepit Catacombs": "necromancer_s_doom",
+    "Cannith Aqueduct": "sacrifices",
     "Korthos Island": "korthos_island",
     "Heyton's Rest": "heyton_s_rest",
     "The Storehouse's Secret": "the_storehouse_s_secret",
     "Korthos Village": "korthos_village",
     "The Grotto": "the_grotto",
 }
-# Quest instances whose text names a public area (e.g. Redemption happens in the Wavecrest Tavern):
+# Quest instances whose text names a public area (e.g. The Collaborator happens in the Wavecrest Tavern):
 # a distinctive objective identifies them first.
 ZONE_HINTS = {
-    "Protect the Wavecrest Tavern": ("Redemption", "redemption"),
-    "Defeat Jacoby Drexelhand": ("Redemption", "redemption"),
+    "Protect the Wavecrest Tavern": ("The Collaborator", "the_collaborator"),
+    "Defeat Jacoby Drexelhand": ("The Collaborator", "the_collaborator"),
+}
+QUEST_AREAS = {
+    0x70002950: ("The Collaborator", "the_collaborator"),
+    0x70002D8D: ("Redemption", "redemption"),
+    0x70002965: ("Sacrifices", "sacrifices"),
+    0x70003D0B: ("Necromancer's Doom", "necromancer_s_doom"),
+    0x7000B566: ("Misery's Peak", "misery_s_peak"),
 }
 # Village object index (first two bytes of its iid) of the door/portal into each zone.
 VILLAGE_DOOR_INDEX = {
@@ -61,6 +74,25 @@ VILLAGE_DOOR_INDEX = {
     "korthos_island": "0600",
 }
 VILLAGE_SLUGS = ("korthos_village", "zone_9023")
+
+
+def identify_visit(records: list[dict], tokens: dict) -> tuple[str, str]:
+    server = [r for r in records if r["dir"] == "S->C"]
+    area_id = placement_area_id(server)
+    if area_id in QUEST_AREAS:
+        return QUEST_AREAS[area_id]
+    counts = Counter()
+    for r in server:
+        for h, d in r.get("pieces", []):
+            if h.startswith(("0240", "0250")):
+                for label in annotate([(bytes.fromhex(h), bytes.fromhex(d))], "S->C", tokens).get("strings", []):
+                    if label in ZONES or label in ZONE_HINTS:
+                        counts[label] += 1
+    for label, quest in ZONE_HINTS.items():
+        if counts.get(label):
+            return quest
+    name = counts.most_common(1)[0][0] if counts else ""
+    return name, ZONES.get(name, "")
 
 
 def load_records(paths: list[Path]) -> list[dict]:
@@ -223,18 +255,7 @@ def main(argv: list[str]) -> int:
 
     built: dict[str, dict] = {}
     for i, s in enumerate(sessions):
-        counts: Counter = Counter()
-        for r in s["recs"]:
-            if r["dir"] != "S->C":
-                continue
-            for h, d in r.get("pieces", []):
-                if h.startswith(("0240", "0250")):
-                    for txt in annotate([(bytes.fromhex(h), bytes.fromhex(d))], "S->C", tokens).get("strings", []):
-                        if txt in ZONES or txt in ZONE_HINTS:
-                            counts[txt] += 1
-        hint = next((ZONE_HINTS[t] for t in ZONE_HINTS if counts.get(t)), None)
-        zone_name = hint[0] if hint else (counts.most_common(1)[0][0] if counts else "")
-        slug = hint[1] if hint else ZONES.get(zone_name, "")
+        zone_name, slug = identify_visit(s["recs"], tokens)
         s["slug"] = slug
         print(f"  {s['port']} {s['t0']:7.1f}-{s['t1']:7.1f} {len(s['recs']):5d} records -> {slug or '?'}")
         if not slug or (slug in have and slug not in rebuild):

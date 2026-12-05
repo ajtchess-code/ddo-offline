@@ -232,19 +232,32 @@ def area_npc_entries(area: Area) -> list[dict]:
     return npc_places.npc_spawn_entries(own or people)
 
 
-def template_area_ids(template: list[dict]) -> set[int]:
-    """Area DIDs the recorded zone named in its `86aa` (area) calls: the last u32 of the payload."""
+def _template_area_calls(template: list[dict]):
     from .client_rpc import parse_rpc
 
-    found: set[int] = set()
     for entry in template:
         for hh, dh in entry.get("pieces", []):
             call = parse_rpc(bytes.fromhex(dh))
             if call is not None and call.interface == 0x86AA and len(call.payload) >= 4:
                 did = struct.unpack_from("<I", call.payload, len(call.payload) - 4)[0]
                 if did >> 24 == 0x70:
-                    found.add(did)
-    return found
+                    yield call.method, did
+
+
+def template_area_ids(template: list[dict]) -> set[int]:
+    """Area DIDs referenced by the recorded zone."""
+    return {did for _, did in _template_area_calls(template)}
+
+
+def placement_area_id(template: list[dict]) -> Optional[int]:
+    """Use the entry position's area, or the first area announcement if entry was missed."""
+    announced = None
+    for method, did in _template_area_calls(template):
+        if method == 0x02:
+            return did
+        if method == 0x06 and announced is None:
+            announced = did
+    return announced
 
 
 # ---------------------------------------------------------------------------------------------

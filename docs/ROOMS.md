@@ -39,7 +39,7 @@ on a 7.5 m grid, rotations are multiples of 90°, and every doorway (1,776 in on
 a matching doorway back. The whole game uses only ~480 distinct room meshes in those regions, so
 dungeons are built from a shared kit.
 
-Most recorded dungeons (Heyton's Rest, Redemption, the Cannith Crystal, the Leaky Dinghy, the
+Most recorded dungeons (Heyton's Rest, The Collaborator, the Cannith Crystal, the Leaky Dinghy, the
 Storehouse, the Wavecrest Tavern, Stopping the Sahuagin) are in region 1, whose file is too big to
 copy; `dat_survey.py` reads it on the PC. The Hall of Heroes block (`0x80223b05`, 286 rooms) is in
 region 2 and holds every room the recording walked through.
@@ -95,7 +95,7 @@ position's landblock word (Heyton's Rest, `0x0208105f` → `0x80211008`). The re
 calibration: the one whose floors the recorded positions stand on.
 
 Checked against recordings: Heyton's Rest 97% of recorded positions within 0.25 m of the decoded
-floor, Redemption 85%, the Leaky Dinghy 61%, the Storehouse, the Grotto, the Marketplace interior
+floor, The Collaborator 85%, the Leaky Dinghy 61%, the Storehouse, the Grotto, the Marketplace interior
 and the Cannith Crystal 100%, the Wavecrest Tavern 90%. Players stand 0.055 m above the mesh, like
 the terrain. Hall of Heroes doesn't fit: its rooms are empty 30 m boxes and the hall is built from
 placed objects. The server uses the room floors for ground height in dungeons and keeps a recorded

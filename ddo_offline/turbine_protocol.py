@@ -1928,11 +1928,10 @@ class TurbineHandshakeHandler:
                                 body = conv.choose(value)
                                 if not self.quiet:
                                     print(f"  [ZONE:DIALOG] Conversation click {value} -> {'next line' if body else 'end'}")
-                                if body:
-                                    from .ddo_world_flow import build_npc_dialogue_packets
+                                from .ddo_world_flow import build_npc_dialogue_packets
 
-                                    replies.extend(build_npc_dialogue_packets(session, session.zone_transfer, conv.npc_iid, body, combat_st))
-                                else:
+                                replies.extend(build_npc_dialogue_packets(session, session.zone_transfer, conv.npc_iid, body, combat_st))
+                                if body is None:
                                     session.npc_conversation = None
                                 sub_body = sub_body.replace(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00", b"")
 

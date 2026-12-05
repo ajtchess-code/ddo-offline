@@ -7,7 +7,9 @@
 | 0x40XXXXXX | render texture (mip levels)  | parse_render_texture       | 25,492 of 25,666      |
 | 0x04XXXXXX | setup: Havok skeleton + tail | parse_setup                | all 14,734            |
 | 0x05XXXXXX | animation: header + Havok    | parse_animation            | 1,752 of 1,848 sample |
+| 0x06XXXXXX | mesh material references     | parse_mesh_header          | all 1,971 mesh records |
 | 0x1fXXXXXX | visual description           | visual_desc_setups (links) | layout differs from AC2 |
+| 0x801NXXYY | regional map-block metadata   | parse_map_block            | all 260,100 map blocks |
 
 Setups and animations embed Havok 2011 tagfiles (`havok_tagfile.py`): skeletons are
 `hkaSkeleton` (bone names, reference pose), animations `hkaSplineCompressedAnimation` or
@@ -16,11 +18,299 @@ Setups and animations embed Havok 2011 tagfiles (`havok_tagfile.py`): skeletons 
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from . import havok_tagfile
+
+
+@dataclass(frozen=True)
+class MeshHeader:
+    did: int
+    header_word: int
+    material_instances: tuple[int, ...]
+    body_offset: int
+
+
+def parse_mesh_header(data: bytes) -> Optional[MeshHeader]:
+    """Decode the material table preceding a mesh's format-dependent body."""
+    if len(data) < 12:
+        return None
+    did, header_word, count = struct.unpack_from("<3I", data)
+    end = 12 + 4 * count
+    if did >> 24 != 0x06 or end > len(data):
+        return None
+    materials = struct.unpack_from(f"<{count}I", data, 12)
+    if any(material >> 24 != 0x31 for material in materials):
+        return None
+    return MeshHeader(did, header_word, materials, end)
+
+
+@dataclass(frozen=True)
+class MeshGroup:
+    material_instance: int
+    material_modifier: int
+    positions: tuple[tuple[float, float, float], ...]
+    bounds: tuple[float, ...]
+    extra_words: tuple[int, ...]
+    triangles: tuple[tuple[int, int, int], ...]
+    vertex_offset: int
+    vertex_stride: int
+
+
+@dataclass(frozen=True)
+class MeshGeometry:
+    did: int
+    groups: tuple[MeshGroup, ...]
+    tail_offset: int
+
+    @property
+    def vertex_stride(self) -> Optional[int]:
+        """The common stride, if every group uses the same layout."""
+        stride = self.groups[0].vertex_stride
+        return stride if all(group.vertex_stride == stride for group in self.groups) else None
+
+
+@dataclass(frozen=True)
+class MeshVertexAttributes:
+    normal: tuple[float, float, float]
+    uv: tuple[float, float]
+    tangent: Optional[tuple[float, float, float]]
+    bitangent: Optional[tuple[float, float, float]]
+    color_bytes: Optional[bytes]
+    influences: tuple[tuple[int, float], ...]
+
+
+def mesh_vertex_attributes(data: bytes, group: MeshGroup) -> Iterator[MeshVertexAttributes]:
+    """Read attributes from a group returned by `parse_mesh_geometry`."""
+    stride = group.vertex_stride
+    color_size = 4 if stride == 60 else 0
+    influence_slots = max(0, (stride - 56) // 5)
+    for i in range(len(group.positions)):
+        start = group.vertex_offset + i * stride
+        normal = struct.unpack_from("<3f", data, start + 12)
+        color = data[start + 24:start + 28] if color_size else None
+        uv = struct.unpack_from("<2f", data, start + 24 + color_size)
+        tangent = bitangent = None
+        if stride != 32:
+            tx, ty, tz, bx, by, bz = struct.unpack_from("<6f", data, start + 32 + color_size)
+            tangent, bitangent = (tx, ty, tz), (bx, by, bz)
+        influences = ()
+        if influence_slots:
+            joint_ids = data[start + 56:start + 56 + influence_slots]
+            weights = struct.unpack_from(f"<{influence_slots}f", data, start + 56 + influence_slots)
+            influences = tuple(zip(joint_ids, weights))
+        yield MeshVertexAttributes(normal, uv, tangent, bitangent, color, influences)
+
+
+_MESH_VERTEX_STRIDES = {
+    0x00000112: 32,
+    0x30000112: 56,
+    0x30000152: 60,
+    0x30010112: 61,
+    0x30020112: 66,
+    0x30030112: 71,
+    0x30040112: 76,
+}
+
+
+def _mesh_geometry(data: bytes, header: MeshHeader) -> Optional[MeshGeometry]:
+    pos = header.body_offset
+    group_count, = struct.unpack_from("<I", data, pos)
+    pos += 4
+    if group_count != len(header.material_instances) or not group_count:
+        return None
+    vertices_by_group = []
+    for _ in range(group_count):
+        modifier, count = struct.unpack_from("<II", data, pos)
+        pos += 8
+        vertex_offset = pos
+        stride = _MESH_VERTEX_STRIDES.get(modifier)
+        if stride is None or not count:
+            return None
+        end = pos + count * stride
+        if end + 28 > len(data):
+            return None
+        positions = tuple(struct.unpack_from("<3f", data, i) for i in range(pos, end, stride))
+        bounds = struct.unpack_from("<6f", data, end)
+        extra_count, = struct.unpack_from("<I", data, end + 24)
+        if extra_count > 4 * count:
+            return None
+        if any(not math.isfinite(v) for vertex in positions for v in vertex):
+            return None
+        axes = tuple(zip(*positions))
+        actual_bounds = tuple(min(axis) for axis in axes) + tuple(max(axis) for axis in axes)
+        if any(not math.isclose(actual, stored, abs_tol=0.05) for actual, stored in zip(actual_bounds, bounds)):
+            return None
+        pos = end + 28
+        extra_words = struct.unpack_from(f"<{extra_count}I", data, pos)
+        vertices_by_group.append((modifier, positions, bounds, extra_words, vertex_offset, stride))
+        pos += 4 * extra_count
+
+    index_groups, = struct.unpack_from("<I", data, pos)
+    pos += 4
+    if index_groups != group_count:
+        return None
+    groups = []
+    for material, vertex_group in zip(header.material_instances, vertices_by_group):
+        modifier, positions, bounds, extra_words, vertex_offset, stride = vertex_group
+        count, = struct.unpack_from("<I", data, pos)
+        pos += 4
+        end = pos + count * 2
+        if not count or count % 3 or end > len(data):
+            return None
+        triangles = tuple(struct.iter_unpack("<3H", memoryview(data)[pos:end]))
+        if any(index >= len(positions) for triangle in triangles for index in triangle):
+            return None
+        groups.append(MeshGroup(material, modifier, positions, bounds, extra_words, triangles, vertex_offset, stride))
+        pos = end
+    return MeshGeometry(header.did, tuple(groups), pos)
+
+
+def parse_mesh_geometry(data: bytes) -> Optional[MeshGeometry]:
+    """Decode vertex positions and triangle indices for the verified mesh body variants."""
+    header = parse_mesh_header(data)
+    if header is None:
+        return None
+    try:
+        return _mesh_geometry(data, header)
+    except struct.error:
+        return None
+
+
+@dataclass(frozen=True)
+class MeshTopology:
+    vertex_references: tuple[tuple[int, int], ...]
+    corners: tuple[tuple[int, int], ...]  # welded vertex and edge index, three per face
+    edges: tuple[tuple[int, int, int, int], ...]  # start vertex, face, end vertex, opposite face
+
+
+@dataclass(frozen=True)
+class MeshSpatialPayload:
+    origin: tuple[float, float, float]
+    scale: float
+    code: bytes
+
+
+@dataclass(frozen=True)
+class MeshSection:
+    kind: int
+    group_references: tuple[tuple[int, int, int], ...]
+    topology: Optional[MeshTopology]
+    spatial_flags: tuple[int, ...]
+    spatial_payload: Optional[MeshSpatialPayload]
+    prefix_marker: bool
+
+
+@dataclass(frozen=True)
+class MeshSections:
+    sections: tuple[MeshSection, ...]
+    trailing_bytes: bytes
+
+
+def parse_mesh_sections(data: bytes, mesh: MeshGeometry) -> Optional[MeshSections]:
+    """Read welded topology and opaque spatial payloads after the render triangles."""
+    pos = mesh.tail_offset
+
+    def read(layout: str, count: int) -> tuple:
+        nonlocal pos
+        size = struct.calcsize(layout) * count
+        end = pos + size
+        if end > len(data):
+            raise struct.error("Truncated mesh topology")
+        entries = tuple(struct.iter_unpack(layout, memoryview(data)[pos:end]))
+        pos = end
+        return entries
+
+    def read_topology() -> MeshTopology:
+        (vertex_count,), = read("<I", 1)
+        vertices = read("<BH", vertex_count)
+        (face_count,), = read("<I", 1)
+        corners = read("<HH", face_count * 3)
+        (edge_count,), = read("<I", 1)
+        edges = read("<4H", edge_count)
+        return MeshTopology(vertices, corners, edges)
+
+    sections = []
+    try:
+        (count,), = read("<I", 1)
+        for i in range(count):
+            # A few records insert 01 between sections. Keep it without assigning a meaning.
+            marker = bool(i and data[pos:pos + 1] == b"\x01" and data[pos + 1:pos + 5] in
+                          (b"\x01\0\0\0", b"\x02\0\0\0"))
+            pos += int(marker)
+            (kind, group_count), = read("<2I", 1)
+            groups = read("<B3I", group_count)
+            (has_topology,), = read("<B", 1)
+            if kind not in (1, 2) or has_topology not in (0, 1) or not groups:
+                return None
+            if any(tag != 4 or max(a, b, c) >= len(mesh.groups) for tag, a, b, c in groups):
+                return None
+            topology = read_topology() if has_topology else None
+            if topology is not None and not _valid_mesh_topology(topology):
+                return None
+
+            (has_spatial,), = read("<B", 1)
+            if has_spatial not in (0, 1):
+                return None
+            flags = (has_spatial,)
+            spatial = None
+            if has_spatial:
+                (has_code,), = read("<B", 1)
+                if has_code not in (0, 1):
+                    return None
+                flags += (has_code,)
+                if has_code:
+                    (x, y, z, scale, size), = read("<4fI", 1)
+                    end = pos + size
+                    if end > len(data):
+                        return None
+                    spatial = MeshSpatialPayload((x, y, z), scale, data[pos:end])
+                    pos = end
+            references = tuple((a, b, c) for _, a, b, c in groups)
+            sections.append(MeshSection(kind, references, topology, flags, spatial, marker))
+    except struct.error:
+        return None
+    return MeshSections(tuple(sections), data[pos:])
+
+
+def _valid_mesh_topology(topology: MeshTopology) -> bool:
+    corners, edges = topology.corners, topology.edges
+    vertex_count, edge_count = len(topology.vertex_references), len(edges)
+    face_count = len(corners) // 3
+    for i, (vertex, edge) in enumerate(corners):
+        face, corner = divmod(i, 3)
+        other_vertex = corners[3 * face + (corner + 1) % 3][0]
+        if max(vertex, other_vertex) >= vertex_count or edge >= edge_count:
+            return False
+        start, near, end, far = edges[edge]
+        if (vertex, face, other_vertex) not in ((start, near, end), (end, far, start)):
+            return False
+    if any(max(start, end) >= vertex_count or near >= face_count or (far != 0xFFFF and far >= face_count)
+           for start, near, end, far in edges):
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class MapBlock:
+    did: int
+    region: int
+    landblock: tuple[int, int]
+    metadata_words: tuple[int, int, int, int]
+
+
+def parse_map_block(data: bytes) -> Optional[MapBlock]:
+    """Decode the record wrapper and retain the four words without assigning semantics."""
+    if len(data) != 24:
+        return None
+    did, payload_bytes, a, b, c, d = struct.unpack("<6I", data)
+    region = (did >> 16) & 0xF
+    if did >> 20 != 0x801 or region not in (1, 2, 3, 4) or payload_bytes != 16:
+        return None
+    return MapBlock(did, region, ((did >> 8) & 0xFF, did & 0xFF), (a, b, c, d))
 
 
 @dataclass

@@ -98,10 +98,14 @@ AC2RE's `DbTypeDef` gives the id range of every data type, and DDO's files match
 | `0x41xxxxxx` | Render surface (texture) | `client_local_English.dat`, dungeon map ids |
 | `0x58xxxxxx` | String state | `client_local_English.dat` |
 | `0x80 0N XXYY` | landblock terrain | `client_cell_N.dat`, see [TERRAIN.md](TERRAIN.md) |
-| `0x80 1N XXYY` | 16-byte per-landblock record | `client_map_N.dat` |
+| `0x80 1N XXYY` | Per-landblock metadata, 24-byte record | `client_map_N.dat` |
 | `0x80 2N XXYY` | rooms (EnvCells) | `client_cell_N.dat`, see [ROOMS.md](ROOMS.md) |
 | `0x80 4N XXYY` | dungeon map texture id | `client_cell_N.dat` |
 | `0x80 5N XXYY` | 99 × 99 compressed tiles | `client_cell_N.dat` |
 
-`client_map_N.dat` holds one 16-byte record for every landblock of region N (65,025). Most are zero;
-the last four bytes look like a version stamp. It isn't the map artwork.
+`client_map_N.dat` holds 65,025 records per region. Each record has a little-endian
+u32 DID, a u32 payload length of 16, and four metadata words. The DID encodes
+region N and block coordinates XX, YY. The first three metadata words are
+usually zero. The final word varies across nearby blocks. Its role and those
+of the first three words remain open. The map artwork lives in separate
+surface records.

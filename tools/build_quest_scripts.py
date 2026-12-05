@@ -38,7 +38,7 @@ import build_grotto_quest as G  # noqa: E402
 import build_zone_streams as Z  # noqa: E402
 from ddo_offline.capture_decode import annotate, load_string_tokens  # noqa: E402
 
-DEFAULT_SLUGS = ("heyton_s_rest", "the_storehouse_s_secret", "the_cannith_crystal", "redemption", "stopping_the_sahuagin")
+DEFAULT_SLUGS = ("heyton_s_rest", "the_storehouse_s_secret", "the_cannith_crystal", "the_collaborator", "stopping_the_sahuagin")
 CLUSTER_SEC = 1.0
 USE_LOOKBACK_SEC = 15.0
 KILL_LOOKBACK_SEC = 4.0
@@ -222,18 +222,7 @@ def main(argv: list[str]) -> int:
     # Name every visit (same rules as build_zone_streams) and keep the largest visit per quest.
     chosen: dict[str, dict] = {}
     for s in sessions:
-        counts: dict[str, int] = {}
-        for r in s["recs"]:
-            if r["dir"] != "S->C":
-                continue
-            for h, d in r.get("pieces", []):
-                if h.startswith(("0240", "0250")):
-                    for txt in annotate([(bytes.fromhex(h), bytes.fromhex(d))], "S->C", tokens).get("strings", []):
-                        if txt in Z.ZONES or txt in Z.ZONE_HINTS:
-                            counts[txt] = counts.get(txt, 0) + 1
-        hint = next((Z.ZONE_HINTS[t] for t in Z.ZONE_HINTS if counts.get(t)), None)
-        name = hint[0] if hint else (max(counts, key=counts.get) if counts else "")
-        slug = hint[1] if hint else Z.ZONES.get(name, "")
+        name, slug = Z.identify_visit(s["recs"], tokens)
         if slug in slugs and (slug not in chosen or len(s["recs"]) > len(chosen[slug]["recs"])):
             s["slug"], s["name"] = slug, name
             chosen[slug] = s

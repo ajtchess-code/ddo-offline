@@ -1,8 +1,13 @@
 import math
 import struct
 import unittest
+from unittest.mock import patch
 
 from ddo_offline import npc_places as N
+from ddo_offline import areas
+from ddo_offline import ddo_world_flow as flow
+from ddo_offline import world_combat
+from ddo_offline.turbine_protocol import TurbineHeader, TurbineSession
 
 
 def _place(**kw):
@@ -54,6 +59,52 @@ class TestNpcSpawn(unittest.TestCase):
         got = N.npc_places_from_table(data, lambda t: t == 0x7000B90A, lambda tab, tok: names.get(tok))
         self.assertEqual([(p.name, p.template) for p in got], [("Jeets Shimis", 0x7000B90A)])
         self.assertEqual(N.npcs_in_area(got, 0x7900B565), got)
+
+    def test_korthos_village_stream_spawns_and_resolves_baldar(self):
+        baldar = _place(area=0x7000B568, template=0x7000B6B1, name="Baldar the Bold",
+                         block_x=0x67, block_y=0x8B, x=136.078, y=32.278, z=213.185)
+        other_area = _place(template=0x7000B6B2)
+        village = areas.Area(0x7000B568, "Korthos Village", 0x67, 0x8B, True, 35)
+        slug = "korthos_village"
+        session = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=2)
+        transfer = flow.PendingZoneTransfer(
+            handoff_token=b"\x01" * 8, char_iid=bytes.fromhex("e114080000002a02"),
+            char_name="Fatecraft", entity_did=0x7002DFBA, gender_enum=0x1000,
+            subscription="DDO_OFFLINE_SUB", created_at=0.0, zone_slug=slug,
+        )
+        with (
+            patch.object(N, "catalog", return_value=[baldar, other_area]),
+            patch.object(areas, "catalog", return_value=[village]),
+            patch.object(flow, "_NPC_AUGMENTED", {}),
+            patch.object(world_combat, "_STREAM_DIDS_CACHE", {}),
+        ):
+            pieces = []
+            for stage in range(50):
+                packets, done = flow.build_zone_stage_packets(session, transfer, stage=stage)
+                for packet in packets:
+                    header = TurbineHeader.unpack_raw20(packet[:20])
+                    self.assertIsNotNone(header)
+                    decoded, _ = flow.split_world_packet(header.action, packet[20:])
+                    pieces.extend((h.hex(), d.hex()) for h, d in decoded)
+                if done:
+                    break
+            self.assertTrue(done)
+            sent = world_combat.created_dids_of([{"pieces": pieces}])
+            self.assertNotIn(other_area.template, sent.values())
+            self.assertEqual(list(sent.values()).count(baldar.template), 1)
+            iid = next(iid for iid, did in sent.items() if did == baldar.template)
+            self.assertEqual(world_combat._stream_created_dids(slug)[iid], baldar.template)
+
+    def test_wavecrest_uses_entry_area_for_npc_placement(self):
+        slug = "the_wavecrest_tavern"
+        stream = flow._load_stream(flow.resolve_zone_stream_path(slug))
+        village_npc = _place(area=0x7000B568, template=0x7000B6B1)
+        tavern_npc = _place(area=0x70003DC1, template=0x7000FFFF)
+        self.assertEqual(areas.template_area_ids(stream), {village_npc.area, tavern_npc.area})
+        with patch.object(N, "catalog", return_value=[village_npc, tavern_npc]), patch.object(flow, "_NPC_AUGMENTED", {}):
+            created = world_combat.created_dids_of(flow.with_map_note_npcs(slug, stream))
+        self.assertIn(tavern_npc.template, created.values())
+        self.assertNotIn(village_npc.template, created.values())
 
 
 if __name__ == "__main__":

@@ -17,7 +17,63 @@ December 2026, from the player's own install. Decoders in `ddo_offline/` unless 
 | Terrain | client_cell_N.dat | Complete — [TERRAIN.md](TERRAIN.md) |
 | 99×99 tiles (0x805N) | client_cell_N.dat | Layout only, see below |
 | Objects placed in dungeon blocks | client_cell_N.dat | Partly, see [ROOMS.md](ROOMS.md) |
-| Animations (0x05), meshes (0x06) | client_anim.dat (11,093), client_mesh.dat (1,971) | Readable since the reader fix below; formats not decoded |
+| Animations (0x05) | client_anim.dat | Header and Havok animation metadata via `graphics_records.parse_animation` |
+| Meshes (0x06), 1,971 | client_mesh.dat | Material tables, geometry, vertex attributes, welded topology, and spatial payload framing for all indexed records. |
+| Map block metadata (0x801N), 260,100 | client_map_N.dat | Record lengths, block coordinates, and four raw metadata words via `graphics_records.parse_map_block` |
+| Narration cues (0x2a) | client_general.dat | The 32-byte form links to a media DID at byte offset 28 |
+| Audio records (0x0a) | client_sound.dat, client_sound_aux_1.datx, client_local_English.dat | Ogg or RIFF/WAVE payload follows a little-endian DID and length, with eight trailing bytes whose meaning remains open |
+
+On the December 2026 install, the two auxiliary DATX files have 32-bit
+superblocks. Their declared 32-bit file lengths and directory roots match the
+files. The archive reader checks the header before falling back to the suffix,
+which exposes 4,359 records in the high-resolution auxiliary archive and 1,702
+in the sound auxiliary archive.
+
+Use `tools/quest_dat_dump.py <install> 7000B56F --area 7000B569 --out <file>`
+to inspect the Misery's Peak story and dungeon templates alongside island
+placements, cell objects, and narration asset links. `DungeonEvent_ID` comes
+from enum `0x23000129` in `client_general.dat`. Named placement matches and
+entrance candidates describe what is present in the client files. Scripted
+event producers and instance-layer activation still need tracing before those
+records can drive a quest.
+
+## Mesh geometry
+
+The material table is followed by one vertex group per material. A group begins
+with a modifier DID and vertex count. Vertex positions are the first three
+floats of each vertex. Six floats give the group's bounds, followed by a u32
+count and that many metadata words. After all the vertex groups comes one
+index group per material, each with a u32 count and u16 triangle indices.
+The modifier selects the vertex layout independently for each group.
+
+| Modifier word | Stride | Vertex data |
+|---|---|---|
+| `0x00000112` | 32 | Position, normal, UV |
+| `0x30000112` | 56 | Position, normal, UV, tangent, bitangent |
+| `0x30000152` | 60 | Same as the 56-byte form, with four color bytes before the UV |
+| `0x30010112` through `0x30040112` | 61, 66, 71, 76 | Same as the 56-byte form, followed by 1–4 joint index bytes and then the same number of float weights |
+
+The parser verifies stored bounds and triangle index ranges. The full archive
+check found 223 mixed-stride meshes. It verified 498,261 weighted vertices
+and matched the extra word count to the number of nonzero weights in all
+1,165 groups with influences. The mapping represented by those extra words
+remains open.
+
+The render triangle groups are followed by a u32 section count, then 2,843
+sections across the installed archive. Each section starts with a u32 kind,
+a u32 descriptor count and 13-byte descriptors (`u8 tag, 3 × u32 group
+references`). A presence byte introduces optional welded topology.
+
+- The topology contains counted vertex references (`u8 group, u16 vertex`),
+  triangle corners (`u16 welded vertex, u16 edge`, three per face), and edges
+  (`u16 start vertex, u16 face, u16 end vertex, u16 opposite face`).
+  The opposite face is `0xFFFF` on a boundary. Every corner-to-edge reference
+  agrees with face orientation in the decoded archive. Render vertex references
+  remain raw because some indices exceed their indicated group's vertex count.
+- After topology, presence bytes describe an optional spatial payload. Its
+  wrapper contains three origin floats, a scale float, a u32 byte length, and
+  opaque code. The reader extracts 2,172 such blocks. It retains the occasional
+  `01` between sections or at the record end without interpreting it.
 
 ## Script library (WLIB)
 

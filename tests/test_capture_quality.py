@@ -57,7 +57,7 @@ class ZoneTests(unittest.TestCase):
         ]
         keys = [z["key"] for z in identify_zones(recs)]
         self.assertEqual(keys[:2], ["shipwreck_shore", "the_grotto"])
-        self.assertIn("redemption", keys)
+        self.assertIn("the_collaborator", keys)
 
     def test_checklist_tracks_offline_runs_for_scripted_quests(self) -> None:
         with tempfile.TemporaryDirectory() as td:

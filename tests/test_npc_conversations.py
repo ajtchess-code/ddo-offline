@@ -53,12 +53,14 @@ if __name__ == "__main__":
 
 class TestDialoguePackets(unittest.TestCase):
     def test_generated_dialogue_packet(self):
+        import struct
         import time
 
         from ddo_offline.ddo_world_flow import PendingZoneTransfer
-        from ddo_offline.ddo_world_flow import build_npc_dialogue_packets
+        from ddo_offline.ddo_world_flow import build_npc_dialogue_packets, split_world_packet
         from ddo_offline.dialogue_builder import Option, build_show_dialogue_body
-        from ddo_offline.turbine_protocol import TurbineSession
+        from ddo_offline.turbine_protocol import TurbineHeader, TurbineSession
+        from ddo_offline.world_combat import LiveZoneCombatState
 
         s = TurbineSession(channel="zone", endpoint=("127.0.0.1", 9001), session_id=2)
         s.seq_server = 2
@@ -68,7 +70,18 @@ class TestDialoguePackets(unittest.TestCase):
         )
         iid = bytes.fromhex("b1c0010004002a03")
         body = build_show_dialogue_body(iid, (1, 2), (3, 4), [Option(5, 6, -1, closes=True)])
-        pkts = build_npc_dialogue_packets(s, tr, iid, body)
+        combat = LiveZoneCombatState("korthos_village", "Fatecraft")
+        first_seq = combat.sub_seq_0240
+        pkts = build_npc_dialogue_packets(s, tr, iid, body, combat)
         self.assertEqual(len(pkts), 1)
         self.assertIn(body, pkts[0])
         self.assertIn(b"\x00\x50\x7f" + iid, pkts[0])
+        close, = build_npc_dialogue_packets(s, tr, iid, None, combat)
+        header = TurbineHeader.unpack_raw20(close[:20])
+        pieces, _ = split_world_packet(header.action, close[20:])
+        self.assertEqual([d for _, d in pieces], [
+            bytes.fromhex("00507f0000000000000000"),
+            bytes.fromhex("000a00738500000000"),
+        ])
+        self.assertEqual([struct.unpack_from("<H", h, 4)[0] for h, _ in pieces],
+                         [first_seq + 2, first_seq + 3])

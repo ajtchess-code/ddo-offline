@@ -129,6 +129,23 @@ def seed_zone_catalog_if_empty(
         zones = payload.get("imported_zones") or []
         portals = payload.get("zone_portals") or []
         spawns = payload.get("zone_spawns") or []
+        if any(z["slug"] == "the_collaborator" for z in zones):
+            legacy = conn.execute(
+                "SELECT 1 FROM imported_zones WHERE slug = 'redemption' "
+                "AND source_pcap = 'zone_catalog.json.gz' AND source_port = 9031"
+            ).fetchone()
+            if legacy:
+                # Let this seed install the corrected recording and its population.
+                conn.execute("DELETE FROM imported_zones WHERE slug = 'redemption'")
+                conn.execute("DELETE FROM zone_spawns WHERE zone_slug = 'redemption'")
+            for portal in portals:
+                source, dest = portal["source_zone"], portal["dest_zone"]
+                if "the_collaborator" in (source, dest):
+                    conn.execute(
+                        "DELETE FROM zone_portals WHERE source_zone = ? AND portal_iid = ? AND dest_zone = ?",
+                        ("redemption" if source == "the_collaborator" else source, portal["portal_iid"],
+                         "redemption" if dest == "the_collaborator" else dest),
+                    )
         if not force:
             existing = {r[0] for r in conn.execute("SELECT slug FROM imported_zones")}
             # Objects a newer catalog has a position for, still at (0, 0, 0) here (never overwrites
@@ -142,7 +159,6 @@ def seed_zone_catalog_if_empty(
                     if (float(s["x"]), float(s["y"]), float(s["z"])) != (0.0, 0.0, 0.0)
                 ],
             )
-            conn.commit()
             if existing:
                 # Already seeded: only add what a newer catalog brings (new zones, their spawns, new
                 # portals). Never overwrites rows that are already there.
@@ -152,6 +168,7 @@ def seed_zone_catalog_if_empty(
                 spawns = [s for s in spawns if s["zone_slug"] in new_slugs]
                 portals = [p for p in portals if (p["source_zone"], p["portal_iid"]) not in known_portals]
                 if not (zones or spawns or portals):
+                    conn.commit()
                     return {"zones": 0, "portals": 0, "spawns": 0}
         conn.executemany(
             """
