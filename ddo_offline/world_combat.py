@@ -672,6 +672,8 @@ class LiveZoneCombatState:
     enh_owned: set[int] = field(default_factory=set)
     ap_spent: int = 0
     class_did: int = 0
+    # Items being used (progress bar running): (finish time, item iid)
+    pending_uses: list = field(default_factory=list)
     weapon_did: int = 0
     deaths: int = 0
     actions: ActionPlayer = field(default_factory=ActionPlayer)
@@ -1754,6 +1756,37 @@ class LiveZoneCombatState:
         if act is None:
             return []
         return self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
+
+    def start_item_use(self, session: TurbineSession, player_iid: bytes, item_iid: bytes) -> list[bytes]:
+        """Begin using an inventory item: play its use action (the item's `Usage@Usable.m_didAction`,
+        e.g. a tome's 10 s "Reading..." bar) and finish when the bar does (see `due_item_uses`)."""
+        from .action_script import action_hold_seconds
+        from .templates import template_properties
+
+        key = item_iid[:8]
+        if any(k == key for _t, k in self.pending_uses):
+            return []
+        item_did = self.registered_items.get(key, (0, ""))[0]
+        action = 0
+        try:
+            v = (template_properties(item_did) or {}).get("Usage@Usable.m_didAction") if item_did else None
+            action = int(v, 16) if isinstance(v, str) else int(v or 0)
+        except (TypeError, ValueError):
+            action = 0
+        act = self.actions.library.resolve(action, self.combat_style(), 0) if action else None
+        hold = action_hold_seconds(action, 0.0) if act is not None else 0.0
+        self.pending_uses.append((time.time() + hold, key))
+        if act is None:
+            return []
+        subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), key, turbine_server_time()))
+        return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def due_item_uses(self, now: Optional[float] = None) -> list[bytes]:
+        """Item iids whose use has finished."""
+        now = time.time() if now is None else now
+        done = [k for t, k in self.pending_uses if t <= now]
+        self.pending_uses = [(t, k) for t, k in self.pending_uses if t > now]
+        return done
 
     def handle_client_action(self, session: TurbineSession, player_iid: bytes, requested: int, target_iid: Optional[bytes]) -> list[bytes]:
         """Run a non-attack action the client asked for (search, rest, stances, spells, wands, ...)."""

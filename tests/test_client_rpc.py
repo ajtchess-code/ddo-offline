@@ -82,3 +82,44 @@ class StoreTomeTests(unittest.TestCase):
         self.assertIn(iid, remove[0])
         self.assertEqual(cs.abilities["CHA"], cha)  # stats change when the server applies the effect
         self.assertIsNone(use_store_item(cs, iid))  # used up
+
+
+class TomeReadingTests(unittest.TestCase):
+    """A tome's use action ("Reading...", 10 s) is built from the recorded Rest action."""
+
+    REST = {
+        "Progress@Action.m_eBar": 0x10000C5A,
+        "Action@Action.m_eChargeUpScriptID": 0x10001824,
+        "Action@Action.m_eDeliveryScriptID": 0x1000181A,
+        "Action@Action.m_eHoldScriptID": 0x100017FE,
+        "Action@Action.m_fHoldDuration": 12.0,
+    }
+    READ = {
+        "Progress@Action.m_eBar": 0x10000C5A,
+        "Action@Action.m_eChargeUpScriptID": 0x10002051,
+        "Action@Action.m_eDeliveryScriptID": 0x10002050,
+        "Action@Action.m_eHoldScriptID": 0x10002053,
+        "Action@Action.m_fHoldDuration": 10.0,
+    }
+
+    def test_derived_reading_action(self) -> None:
+        import struct
+        from unittest import mock
+
+        from ddo_offline import templates
+        from ddo_offline.action_script import ActionLibrary, action_hold_seconds
+
+        props = {0x7000257B: self.REST, 0x7000B96E: self.READ, 0x7002FECE: {"Usage@Usable.m_didAction": "0x7000B96E"}}
+        with mock.patch.object(templates, "template_properties", lambda did: props.get(did)):
+            lib = ActionLibrary()
+            if 0x7000257B not in lib.templates:
+                self.skipTest("action templates not built")
+            self.assertEqual(lib.resolve(0x7000B96E, 0, 0), 0x7000B96E)
+            b = lib.templates[0x7000B96E].bundles[0]
+            self.assertIn(struct.pack("<I", 0x7000B96E), b)
+            for packed in (b"\x10\xa0\x51", b"\x10\xa0\x50", b"\x10\xa0\x53"):
+                self.assertIn(packed, b)
+            self.assertIn(b"\x64\x82" + struct.pack("<f", 10.0), b)
+            self.assertNotIn(struct.pack("<I", 0x7000257B), b)
+            self.assertEqual(action_hold_seconds(0x7000B96E), 10.0)
+            self.assertIsNone(lib.resolve(0x70001234, 0, 0))  # not a progress action

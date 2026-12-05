@@ -1014,6 +1014,17 @@ class TurbineHandshakeHandler:
                     out.append((session.channel, session.endpoint, stale_ack))
                 # Monster AI: engaged monsters attack on their own timer / give up when left behind.
                 try:
+                    # Item uses whose progress bar has finished (a tome after "Reading..."): consume, apply.
+                    for done_iid in session.combat_state.due_item_uses(now):
+                        from .store_delivery import use_store_item
+                        from .world_combat import pack_combat_sub_objects
+
+                        used = use_store_item(session.combat_state, done_iid)
+                        if used is not None:
+                            (u_eff, u_val, u_name), rm_subs = used
+                            out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, rm_subs)))
+                            for pkt in self._apply_store_effect(session, session.combat_state, u_eff, u_val, u_name, True):
+                                out.append((session.channel, session.endpoint, pkt))
                     for mpkt in session.combat_state.tick(session, now):
                         out.append((session.channel, session.endpoint, mpkt))
                 except Exception as exc:  # never let combat AI stall the server tick
@@ -1642,16 +1653,12 @@ class TurbineHandshakeHandler:
                                 if a83_idx != -1 and a83_idx + 21 <= len(sub_body):
                                     used_iid = sub_body[a83_idx + 13 : a83_idx + 21]
                             if used_iid and combat_st is not None and used_iid in getattr(combat_st, "item_effects", {}):
-                                from .store_delivery import use_store_item
-                                from .world_combat import pack_combat_sub_objects
-
-                                used = use_store_item(combat_st, used_iid)
-                                if used is not None:
-                                    (u_eff, u_val, u_name), rm_subs = used
-                                    replies.append(pack_combat_sub_objects(session, rm_subs))
-                                    replies.extend(self._apply_store_effect(session, combat_st, u_eff, u_val, u_name, True))
-                                    if not self.quiet:
-                                        print(f"  [ZONE:ITEM] Used {u_name!r} from the inventory ({u_eff} {u_val})")
+                                # Play the item's use action (a tome: "Reading..." for 10 s); the effect
+                                # lands when the bar finishes (see the tick loop).
+                                if session.zone_transfer is not None:
+                                    replies.extend(combat_st.start_item_use(session, session.zone_transfer.char_iid, used_iid))
+                                if not self.quiet:
+                                    print(f"  [ZONE:ITEM] Using {combat_st.item_effects[used_iid][2]!r}")
                                 used_iid = b""
                             if used_iid:
                                 session.last_talk_iid = used_iid
