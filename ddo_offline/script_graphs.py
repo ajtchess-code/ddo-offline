@@ -246,6 +246,15 @@ class GraphReader:
                 if k == 0x1A:
                     own = ["ResponseScriptPort"]
                 bodies = []
+                if cls == "RunScriptNode" and k == 1 and p + 2 <= len(b):
+                    # result port: u8 count, count x 13 bytes (result value, ..., the event run next)
+                    n_res = b[p + 1]
+                    end = p + 2 + 13 * n_res
+                    if end <= len(b):
+                        bodies.append((end, ("RunScriptResultPort", {"results": b[p + 2 : end].hex()})))
+                if k == 1 and cls not in GENERIC_KIND1 and p + 9 <= len(b) and b[p + 5 : p + 9] == b"\x01\x00\x00\x00":
+                    # timed / weighted / ordered port: one 4-byte value (f32 time or u32), then the kind
+                    bodies.append((p + 9, ("ValuePort", {"value": b[p + 1 : p + 5].hex()})))
                 if k == 1 and (cls in GENERIC_KIND1 or cls not in NODE_PORTS):
                     bodies.append((p + 1, ("ScriptPort", {})))
                 for pc in own + [c for c in self.schema if c.endswith("Port") and c not in own]:
@@ -311,6 +320,8 @@ def parse_script_table(reader: GraphReader, b: bytes) -> Optional[dict]:
     """0x07 script table: u32 version (1 or 2), u8 include count, included table DIDs, packed entry
     count, entries (packed key, u32 event property, node list), trailing tables, then the
     dependency list (u32 count + DIDs) at the end. Returns None when it doesn't read cleanly."""
+    if len(b) >= 4 and struct.unpack_from("<I", b, 0)[0] == 4 and not any(b[4:]):
+        return {"includes": [], "entries": [], "dependencies": []}  # version 4: an empty table
     if len(b) < 6 or struct.unpack_from("<I", b, 0)[0] not in (1, 2):
         return None
     reader.parse(b)  # primes the memoised node reader for this buffer

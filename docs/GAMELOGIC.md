@@ -164,7 +164,8 @@ Parameter), the target class's fields, `u32 child count`, children. A switch's v
 short form (values, RampOut, Delay) and a long one (values, names, value, operator, RampOut,
 Delay).
 
-17,486 of the 21,524 0x0c graphs (81%) parse end to end, among them six of the eight with NPC
+19,331 of the 21,524 0x0c graphs (90%) parse end to end (ports with one 4-byte value -- a
+timer's time, a random port's weight, an order -- and run-script result ports included), among them six of the eight with NPC
 lines: the guild account, the Silver Flame healer (cure, restoration, remove blindness /
 disease / curse with prices), and the tutorial and services menus. `tools/conversation_dump.py`
 prints them as NPC lines and player answers. No client record names which NPC uses which
@@ -174,7 +175,7 @@ the client's own lines and answers, through gotos, labels and `Goto_Root`; side 
 healing) aren't run yet. Animation nodes still misread a few fields, and 0x07 records
 wrap graphs in script tables: `u32 version` (1 or 2), `u8 include count` + included table DIDs,
 packed entry count, entries (packed key, u32 event property, node list), trailing tables, then the
-dependency list. `parse_script_table` reads 10,204 of the 36,044 (28%); the trailing tables and
+dependency list. `parse_script_table` reads about 11,300 of the 36,044 (31%, counting 1,100 empty version-4 tables); the trailing tables and
 some entry forms aren't worked out yet.
 
 ### Random encounters and crafting devices
