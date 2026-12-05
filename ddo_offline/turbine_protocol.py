@@ -833,6 +833,41 @@ class TurbineHandshakeHandler:
             return session
         return self.sessions_by_endpoint.get((channel, addr))
 
+    def _vendor_command(self, session, cs, text: str) -> list[bytes]:
+        """`!shop` lists the targeted vendor's stock (from its template); `!buy <n|name>` buys one."""
+        from .vendors import stock_lines, vendor_for
+        from .world_combat import _stream_created_dids, pack_combat_sub_objects
+
+        def say(line: str) -> bytes:
+            return build_server_chat_packet(session, line, seq_u16=cs.next_chat_seq(), msg_counter=cs.next_msg_seq())
+
+        did = _stream_created_dids(cs.zone_slug).get(bytes(session.active_target_iid or b""))
+        vendor = vendor_for(did) if did else None
+        if vendor is None or not vendor.stock:
+            return [say("[Shop] Select a vendor first (click them), then say !shop.")]
+        if text.lower() == "!shop":
+            return [say(line) for line in stock_lines(vendor)]
+        item = vendor.find(text.split(None, 1)[1])
+        if item is None:
+            return [say(f"[Shop] {vendor.name} doesn't sell {text.split(None, 1)[1]!r}. Say !shop for the list.")]
+        if cs.gold < item.price:
+            return [say(f"[Shop] {item.name} costs {item.price} gp; you have {cs.gold} gp.")]
+        out: list[bytes] = []
+        if session.zone_transfer is not None:
+            from .store_delivery import build_store_delivery
+
+            subs = build_store_delivery(cs, item.template, session.zone_transfer.char_iid, turbine_server_time())
+            if not subs:
+                return [say(f"[Shop] Couldn't make {item.name}.")]
+            out.append(pack_combat_sub_objects(session, subs))
+        cs.gold -= item.price
+        if session.zone_transfer is not None:
+            from .ddo_login_flow import update_roster_progress
+
+            update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+        out.append(say(f"[Shop] Bought {item.name} from {vendor.name} for {item.price} gp ({cs.gold} gp left). It's in your backpack."))
+        return out
+
     def _apply_store_effect(self, session, cs, eff: str, val: int, iname: str, has_item: bool = False) -> list[bytes]:
         """Apply a store item's effect (tome stats, XP, gold, rest, teleport) to the live character."""
         from .ddo_login_flow import update_roster_progress
@@ -1946,7 +1981,7 @@ class TurbineHandshakeHandler:
                                             replies.append(
                                                 build_server_chat_packet(
                                                     session,
-                                                    f"[Zone] Entering {area_label} (from the game data: no NPCs or monsters recorded there yet).",
+                                                    f"[Zone] Entering {area_label} (from the game data: its map-note NPCs are placed; monsters aren't).",
                                                     seq_u16=combat_st.next_chat_seq(),
                                                     msg_counter=combat_st.next_msg_seq(),
                                                 )
@@ -1988,6 +2023,8 @@ class TurbineHandshakeHandler:
                                             msg_counter=combat_st.next_msg_seq(),
                                         )
                                     )
+                                elif (low == "!shop" or low.startswith("!buy ")) and combat_st is not None:
+                                    replies.extend(self._vendor_command(session, combat_st, say_text))
                                 elif low in ("!zones", "/zones") and combat_st is not None:
                                     replies.append(
                                         build_server_chat_packet(

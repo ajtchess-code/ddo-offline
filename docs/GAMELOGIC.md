@@ -177,7 +177,9 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x01, 0x02, 0x06 | room meshes (collision decoded, render part not), scenes, meshes | 556 / 484 / 1,971 | |
 | 0x1a, 0x1d, 0x20, 0x21, 0x28, 0x30, 0x32, 0x39, 0x42, 0x51 | day descriptions, keymaps, appearance tables, UI scenes, input mappers, material modifiers, motion interpolation, particle systems, fonts, action maps | | Identified only |
 | 0x2b, 0x2d | render materials and shaders (compiled HLSL) | 375 / 4 | Identified only |
-| 0x66 | unknown, 8,255 records of floats with no id header | | |
+| 0x66 | collision meshes: u8 vertex count, f32 x/y/z vertices, u16 triangle indices, then a Havok MOPP tree (byte code) for fast hit tests | 8,255 | Vertices and triangles; MOPP code not decoded (the server uses room floors and placed-object boxes instead) |
+| 0x33 | UI layouts: rows of image pairs (0x41 icons, normal / highlighted) with x, y offsets and property ids | 39 | Identified |
+| 0x0e200000 | character-name rules: allowed characters, accented letters and their case pairs | 1 | Identified |
 
 The places table gives positions for content we haven't captured: 3,987 random-encounter points,
 555 points of interest, 258 waypoints and hundreds of named objects across 540 areas.

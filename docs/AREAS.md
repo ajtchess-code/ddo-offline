@@ -37,6 +37,11 @@ NPC templates also carry what the NPC does: `Shop_Array` and `Creation_Array` (a
 with quantities), `Inventory_MaxShopSlots` (bankers), `Quest_BestowList` / `Quest_AdvanceList`,
 `Title`, `Usage@Usable.m_didAction` (0x7000351C, the talk action).
 
+`vendors.py` turns a vendor's template into its stock and prices: item value times the shop
+table's `Shop_Sell_Modifier` (311 vendors, 17,653 stock entries). Until the shop window's messages
+are recorded, `!shop` lists the selected vendor's stock and `!buy <number or name>` buys one item,
+paid in gold and delivered to the backpack like store items.
+
 Still server data: monsters, chests, and NPCs without a map note (ambient townsfolk, quest NPCs
 inside dungeons); conversation trees for most NPCs (their lines are in the string tables, the order
 isn't); the vendor buy/sell protocol (needs a recording of a purchase).

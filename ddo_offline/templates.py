@@ -190,6 +190,29 @@ def template_properties(entity_did: int) -> Optional[dict[str, Any]]:
     return _READER.properties(entity_did)
 
 
+_STRINGS = None
+
+
+def resolve_string(value: Any) -> str:
+    """Text of a StringInfo property ({table_did, token_id[, text]}) from the player's
+    client_local_English.dat; '' without client files."""
+    global _STRINGS
+    if not isinstance(value, dict):
+        return value if isinstance(value, str) else ""
+    if value.get("text"):
+        return str(value["text"])
+    if _READER is None:
+        return ""
+    try:
+        if _STRINGS is None:
+            from .starter_weapons import _LocalStrings
+
+            _STRINGS = _LocalStrings(_READER.path.parent / "client_local_English.dat").__enter__()
+        return _STRINGS.resolve(int(str(value.get("table_did")), 16), int(str(value.get("token_id")), 16)) or ""
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
 def monster_for(entity_did: int, fallback_name: str = "") -> Optional[MonsterStats]:
     props = template_properties(entity_did)
     return monster_stats(props, fallback_name) if props else None
