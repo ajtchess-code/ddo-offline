@@ -220,11 +220,40 @@ class TestJeetsWeapon(unittest.TestCase):
         self.assertIn(struct.pack("<I", 0x70011111), blob)
         self.assertNotIn(struct.pack("<I", CAPTURED_CROSSBOW_DID), blob)
         self.assertNotIn(JEETS_GRANT_AMMO_IID, blob)
+        # Melee pick: Jeets says his melee line, not the crossbow one.
+        self.assertIn(struct.pack("<I", 0x0AE40153), blob)
+        self.assertNotIn(struct.pack("<II", 0x0AE40152, 0x25007FFC), blob)
+
+    def test_ranged_grant_keeps_shoot_line(self) -> None:
+        st = LiveZoneCombatState.create_for_zone("the_grotto", "Fatecraft", class_did=0x7000000B)
+        s = TurbineSession(channel="zone", endpoint=ADDR, session_id=2)
+        s.seq_server = 2
+        tr = PendingZoneTransfer(
+            handoff_token=b"\x01" * 8,
+            char_iid=bytes.fromhex("e114080000002a02"),
+            char_name="Fatecraft",
+            entity_did=0x7002DFBA,
+            gender_enum=0x1000,
+            subscription="DDO_OFFLINE_SUB",
+            created_at=time.time(),
+        )
+        pkts, _ = build_jeets_dialogue_step_packets(
+            s, tr, step=JEETS_WEAPON_GRANT_STEP, combat_state=st, weapon_did=0x70018C06, ammo_did=0x700033FA
+        )
+        blob = b"".join(pkts)
+        self.assertIn(struct.pack("<II", 0x0AE40152, 0x25007FFC), blob)
 
     def test_choice_resolution_defaults(self) -> None:
         name, did, ammo = resolve_jeets_weapon_choice(4)
         self.assertEqual(name, "Light Crossbow and Bolts")
         self.assertEqual((did, ammo), (CAPTURED_CROSSBOW_DID, CAPTURED_BOLTS_DID))
+
+    def test_menu_click_positions(self) -> None:
+        # Click payload carries the option position; the menu's exit-type option (-1) is the Rapier.
+        self.assertEqual(resolve_jeets_weapon_choice(0)[0], "Great Axe")
+        self.assertEqual(resolve_jeets_weapon_choice(5)[0], "Longbow and Arrows")
+        name, did, ammo = resolve_jeets_weapon_choice(-1)
+        self.assertEqual((name, did, ammo), ("Rapier", 0x7000B8F4, None))
 
 
 class TestSpawnFlags(unittest.TestCase):

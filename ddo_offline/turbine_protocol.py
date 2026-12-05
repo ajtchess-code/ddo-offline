@@ -1859,6 +1859,10 @@ class TurbineHandshakeHandler:
                                     session.jeets_weapon_choice = choice_idx
                                     if not self.quiet:
                                         print(
+                                            f"  [ZONE:DIALOG] Weapon menu raw click "
+                                            f"{sub_body[dlg_idx:dlg_idx + 17].hex()} (option {choice_idx}, dialog {dialog_id})"
+                                        )
+                                        print(
                                             f"  [ZONE:DIALOG] Weapon menu choice={choice_idx} -> {w_name!r} "
                                             f"(did={hex(w_did) if w_did else 'unknown'})"
                                         )
