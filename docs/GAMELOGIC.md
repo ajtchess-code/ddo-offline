@@ -173,10 +173,12 @@ graph: the server attaches them. `npc_conversations.py` plays a graph live for N
 by hand (Brother Augustus of the Silver Flame, in the Harbor, uses the healer graph 0x0C00215E):
 the client's own lines and answers, through gotos, labels and `Goto_Root`; side effects (gold,
 healing) aren't run yet. Animation nodes still misread a few fields, and 0x07 records
-wrap graphs in script tables: `u32 version` (1 or 2), `u8 include count` + included table DIDs,
-packed entry count, entries (packed key, u32 event property, node list), trailing tables, then the
-dependency list. `parse_script_table` reads about 11,300 of the 36,044 (31%, counting 1,100 empty version-4 tables); the trailing tables and
-some entry forms aren't worked out yet.
+are script tables. Versions 1 and 2: `u32 version`, `u8 include count` + included table DIDs,
+packed entry count, entries (packed key, u32 event property, node list; an entry at the very end
+may stop after its event), trailing tables, then the dependency list (absent when nothing follows
+the entries). Version 4 holds no graphs: includes, `u32 0`, `u8 flag`, `u8 count`, then
+(`u32 property`, `u32 n`, n DIDs) -- property-to-template/script lists. `parse_script_table`
+reads 32,901 of the 36,044 (91%).
 
 ### Random encounters and crafting devices
 

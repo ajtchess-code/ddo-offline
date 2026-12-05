@@ -304,9 +304,26 @@ class GraphReader:
                         res.append((e, dict(kind=k, cls=pc, fields=v, targets=targets)))
                     if res:
                         break
+                if not res:
+                    # ports of any kind can hold script targets instead of nodes (scalar blends,
+                    # run-script results): u8 count, targets, then optionally u32 + u32 kind
+                    r = _R(b, p + 1, self.defs)
+                    try:
+                        tg = [self._target(r) for _ in range(r.u8())]
+                        base_p = r.p
+                        for tail in (8, 4, 0):
+                            q = base_p + tail
+                            if tail and (q > len(b) or struct.unpack_from("<I", b, q - 4)[0] != k):
+                                continue
+                            res.append((q, dict(kind=k, cls="TargetPort", fields={}, targets=[], script_targets=tg)))
+                    except (Bad, KeyError, struct.error, IndexError, ValueError, TypeError):
+                        pass
+            if not res and p > self._fail[0]:
+                self._fail = (p, cls)
             memo[("P", p, cls)] = res
             return res
 
+        self._fail = (-1, "")
         self._debug = (nodes, node, port)
         for e, roots in nodes(0):
             if e + 4 <= len(b):
@@ -316,12 +333,36 @@ class GraphReader:
         return None
 
 
+def _parse_v4_table(b: bytes) -> Optional[dict]:
+    """Version 4: no graphs, a property table. u8 include count + DIDs, u32 0, u8 flag,
+    u8 count, then (u32 property, u32 n, n x u32 value) -- values are template or script DIDs."""
+    try:
+        p = 4
+        ni = b[p]
+        includes = list(struct.unpack_from(f"<{ni}I", b, p + 1))
+        p += 1 + 4 * ni + 4
+        flag = b[p]
+        n = b[p + 1]
+        p += 2
+        props = {}
+        for _ in range(n):
+            pid, cnt = struct.unpack_from("<II", b, p)
+            p += 8
+            props[pid] = list(struct.unpack_from(f"<{cnt}I", b, p))
+            p += 4 * cnt
+        if p != len(b):
+            return None
+        return {"includes": includes, "entries": [], "flag": flag, "properties": props, "dependencies": []}
+    except (IndexError, struct.error):
+        return None
+
+
 def parse_script_table(reader: GraphReader, b: bytes) -> Optional[dict]:
     """0x07 script table: u32 version (1 or 2), u8 include count, included table DIDs, packed entry
     count, entries (packed key, u32 event property, node list), trailing tables, then the
     dependency list (u32 count + DIDs) at the end. Returns None when it doesn't read cleanly."""
-    if len(b) >= 4 and struct.unpack_from("<I", b, 0)[0] == 4 and not any(b[4:]):
-        return {"includes": [], "entries": [], "dependencies": []}  # version 4: an empty table
+    if len(b) >= 4 and struct.unpack_from("<I", b, 0)[0] == 4:
+        return _parse_v4_table(b)
     if len(b) < 6 or struct.unpack_from("<I", b, 0)[0] not in (1, 2):
         return None
     reader.parse(b)  # primes the memoised node reader for this buffer
@@ -334,26 +375,32 @@ def parse_script_table(reader: GraphReader, b: bytes) -> Optional[dict]:
     includes = list(struct.unpack_from(f"<{ni}I", b, p))
     p += 4 * ni
     n, p = _read_varint(b, p)
-    entries = []
+    states: list[tuple[int, list]] = [(p, [])]
     for _ in range(n):
-        if p >= len(b):
+        nxt = []
+        for q, acc in states:
+            if q >= len(b):
+                continue
+            key, q2 = _read_varint(b, q)
+            if q2 + 4 > len(b):
+                continue
+            event = struct.unpack_from("<I", b, q2)[0]
+            q2 += 4
+            found = nodes(q2) if q2 < len(b) else [(q2, [])]
+            for e, roots in found[:4]:
+                nxt.append((e, acc + [{"key": key, "event": event, "roots": roots}]))
+        states = nxt[:8]
+        if not states:
             return None
-        key, p = _read_varint(b, p)
-        if p + 4 > len(b):
-            return None
-        event = struct.unpack_from("<I", b, p)[0]
-        p += 4
-        found = nodes(p)
-        if not found:
-            return None
-        p, roots = found[0]
-        entries.append({"key": key, "event": event, "roots": roots})
-    for k in range(200):
-        q = len(b) - 4 - 4 * k
-        if q < p:
-            break
-        if struct.unpack_from("<I", b, q)[0] == k:
-            return {"includes": includes, "entries": entries, "dependencies": list(struct.unpack_from(f"<{k}I", b, q + 4))}
+    for q, entries in states:
+        if q == len(b):  # nothing after the entries: no trailing tables, no dependencies
+            return {"includes": includes, "entries": entries, "dependencies": []}
+        for k in range(200):
+            t = len(b) - 4 - 4 * k
+            if t < q:
+                break
+            if struct.unpack_from("<I", b, t)[0] == k:
+                return {"includes": includes, "entries": entries, "dependencies": list(struct.unpack_from(f"<{k}I", b, t + 4))}
     return None
 
 
