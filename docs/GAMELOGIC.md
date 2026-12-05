@@ -160,11 +160,21 @@ Port kinds come from each node's port factory (Conversation: 1 generic, 0x1A res
 callbacks: 1 generic, 2 value, 4 target; when: 6). Target ports (kinds 4 and 0x13) hold
 *script targets* instead of nodes: `u8 type` (enum 0x230000D8: Child, Link, Initiator,
 Property, This, Monitor, Filter, Random, Fit, Sequence, Combination, DistanceFit, ThePlayer,
-Parameter), the target class's fields, `u32 child count`, children. A switch's value port has a
-short form (values, RampOut, Delay) and a long one (values, names, value, operator, RampOut,
-Delay).
+Parameter), the target class's fields, `u32 child count`, children. A switch's value port has
+three layouts after its typed values: RampOut, Delay; names (u8 count + name ids), a u32 value,
+operator, RampOut, Delay; or names (u8), values (u8 count + typed values), operator, RampOut,
+Delay. While nodes hold typed value lists too. Run-script ports may hold script targets alone.
 
-19,331 of the 21,524 0x0c graphs (90%) parse end to end (ports with one 4-byte value -- a
+Field details found in the client: a *waveform* (data type 10) is a u32 wave type (None, Speed,
+Noise, Sine, Square, Bounce, Perlin, Fractal, FrameLoop, Keyframe); None carries only the base
+value, every other type carries ten floats (base, amplitude, phase, frequency and roughness, each
+with its velocity). Data type 13 (cooldown timers and other `*_Time` properties) is an f64 here.
+A typed value whose property id is 0 has no value. `UNIQUEID` is a 16-byte GUID. Fields that the
+client registers without a name (CameraShake's Y and Z offsets, three Beam fields) are still
+serialized; a component of the property before it follows that property. Particle nodes carry
+one more byte (0 or 1) after the node id.
+
+21,451 of the 21,524 0x0c graphs (99.7%) parse end to end (ports with one 4-byte value -- a
 timer's time, a random port's weight, an order -- and run-script result ports included), among them six of the eight with NPC
 lines: the guild account, the Silver Flame healer (cure, restoration, remove blindness /
 disease / curse with prices), and the tutorial and services menus. `tools/conversation_dump.py`
@@ -172,13 +182,13 @@ prints them as NPC lines and player answers. No client record names which NPC us
 graph: the server attaches them. `npc_conversations.py` plays a graph live for NPCs mapped to one
 by hand (Brother Augustus of the Silver Flame, in the Harbor, uses the healer graph 0x0C00215E):
 the client's own lines and answers, through gotos, labels and `Goto_Root`; side effects (gold,
-healing) aren't run yet. Animation nodes still misread a few fields, and 0x07 records
+healing) aren't run yet. 0x07 records
 are script tables. Versions 1 and 2: `u32 version`, `u8 include count` + included table DIDs,
-packed entry count, entries (packed key, u32 event property, node list; an entry at the very end
+packed entry count, one packed key, entries (u32 event property, node list; an entry at the very end
 may stop after its event), trailing tables, then the dependency list (absent when nothing follows
 the entries). Version 4 holds no graphs: includes, `u32 0`, `u8 flag`, `u8 count`, then
 (`u32 property`, `u32 n`, n DIDs) -- property-to-template/script lists. `parse_script_table`
-reads 32,901 of the 36,044 (91%).
+reads 35,791 of the 36,044 (99.3%).
 
 ### Random encounters and crafting devices
 

@@ -359,12 +359,13 @@ class GraphReader:
                             # Names (u8), Value (u8 count + typed values), Operator, ...
                             for long_form in (0, 1, 2):
                                 r.p = save
-                                if long_form:
+                                if long_form == 1:  # Names: u8 count + name ids, then a u32 value
+                                    v["Names"] = [r.u32() for _ in range(r.u8())]
+                                    v["Value"] = r.u32()
+                                    v["Operator"] = r.u32()
+                                elif long_form:  # Names (u8), Value (u8 count + typed values)
                                     v["Names"] = r.u8()
-                                    if long_form == 1:
-                                        v["Value"] = r.u32()
-                                    else:
-                                        v["Value"] = [r.typed() for _ in range(r.u8())]
+                                    v["Value"] = [r.typed() for _ in range(r.u8())]
                                     v["Operator"] = r.u32()
                                 v["RampOut"], v["Delay"] = r.f32(), r.f32()
                                 if r.p + 4 <= len(b) and struct.unpack_from("<I", b, r.p)[0] == k:
