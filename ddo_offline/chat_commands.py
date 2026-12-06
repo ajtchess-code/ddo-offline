@@ -91,7 +91,7 @@ def dispatch_say_command(
         say(f"[Offline] Marked the capture log: {note}")
     elif low == "!shop" or low.startswith("!buy ") or low.startswith("!sell "):
         replies.extend(handler._vendor_command(session, combat_st, say_text))
-    elif low in ("!bank", "/bank") or low.startswith(("!deposit ", "/deposit ", "!withdraw ", "/withdraw ")):
+    elif low in ("!bank", "/bank", "!bank open", "/bank open") or low.startswith(("!deposit ", "/deposit ", "!withdraw ", "/withdraw ")):
         replies.extend(handler._bank_command(session, combat_st, say_text))
     elif low in ("!reward", "/reward") and session.zone_transfer is not None:
         from .ddo_login_flow import load_character_quests
@@ -164,10 +164,27 @@ def dispatch_say_command(
             else f"[Quest] No active scripted quest in {combat_st.zone_slug}."
         )
         say(q_msg)
+    elif low in ("!sneak", "/sneak", "!stealth", "/stealth"):
+        replies.extend(combat_st.toggle_stealth(session))
+    elif low in ("!defensive", "/defensive"):
+        replies.extend(combat_st.toggle_defensive_fighting(session))
+    elif low in ("!search", "/search"):
+        piid = session.zone_transfer.char_iid if session.zone_transfer is not None else b"\x00" * 8
+        replies.extend(combat_st.perform_search(session, piid))
+    elif low in ("!sort", "/sort"):
+        from .world_combat import pack_combat_sub_objects
+
+        sort_subs = combat_st.sort_backpack_items()
+        if sort_subs:
+            replies.append(pack_combat_sub_objects(session, sort_subs))
+            handler._persist_inventory(session, combat_st)
+        say("[Inventory] Backpack sorted alphabetically.")
     elif low in ("!help", "/help"):
         say(
-            "[Offline] Commands: !stats | !saves | !inv | !buffs | !bank | !deposit | !withdraw | "
-            "!shop | !buy | !sell | !quest | !reward | !claim | !levelup | !resetap | !places | !rest | !tp <zone> | !zones"
+            "[Offline] Character: !stats | !saves | !buffs | !sneak | !defensive | !search | !rest | !levelup | !resetap"
+        )
+        say(
+            "[Offline] World & Gear: !inv | !sort | !bank [open] | !deposit | !withdraw | !shop | !buy | !sell | !quest | !reward | !claim | !places | !tp <zone> | !zones"
         )
     elif low in ("!zones", "/zones"):
         say(

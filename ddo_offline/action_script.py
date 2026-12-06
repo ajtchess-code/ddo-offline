@@ -46,12 +46,18 @@ from typing import Optional
 # the client animates for the equipped weapon.
 ATTACK_CHAIN_STAFF = tuple(range(0x70007BBA, 0x70007BC0))
 ATTACK_CHAIN_PUNCH = tuple(range(0x7003B0E8, 0x7003B0EE))
+ATTACK_BOW = 0x700056C5
+ATTACK_CROSSBOW = 0x700056D5
 ATTACK_THROWN = 0x700056DF
 ATTACK_SECONDARY = 0x700056B7
+COMBAT_STYLE_BOW = 0x04
+COMBAT_STYLE_CROSSBOW = 0x05
 COMBAT_STYLE_STAFF = 0x09
 COMBAT_STYLE_THROWN = 0x0B
 COMBAT_STYLE_UNARMED = 0x0C
+COMBAT_STYLE_REPEATING_CROSSBOW = 0x0F
 COMBAT_STYLE_PUNCH = 0x14
+COMBAT_STYLE_DUAL_CROSSBOW = 0x17
 COMBO_RESET_SEC = 2.5  # the chain restarts when you stop swinging
 
 PROP_ACTION_CURRENT = bytes.fromhex("5a74")
@@ -62,7 +68,11 @@ _TAIL = bytes.fromhex("d0009c188c530201")
 
 
 def attack_action_for(combat_style: int, combo_index: int) -> tuple[int, float]:
-    """(action DID, animation speed) for the `combo_index`-th consecutive swing."""
+    """(action DID, animation speed) for the `combo_index`-th consecutive swing or shot."""
+    if combat_style == COMBAT_STYLE_BOW:
+        return ATTACK_BOW, 1.23
+    if combat_style in (COMBAT_STYLE_CROSSBOW, COMBAT_STYLE_REPEATING_CROSSBOW, COMBAT_STYLE_DUAL_CROSSBOW):
+        return ATTACK_CROSSBOW, 0.59
     if combat_style == COMBAT_STYLE_THROWN:
         return ATTACK_THROWN, 1.81
     chain = ATTACK_CHAIN_PUNCH if combat_style in (COMBAT_STYLE_PUNCH, COMBAT_STYLE_UNARMED) else ATTACK_CHAIN_STAFF

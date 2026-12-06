@@ -904,18 +904,20 @@ class TurbineHandshakeHandler:
             )
             return pkts
         elif service == "banker":
+            from .bank_rpc import build_open_bank_packet
             from .ddo_login_flow import load_bank_items
 
             stored = load_bank_items(session.zone_transfer.char_iid) if session.zone_transfer is not None else []
             npc_label = fallback_name or f"Banker 0x{did:08X}"
             return [
+                build_open_bank_packet(session, cs),
                 build_server_chat_packet(
                     session,
-                    f"[Bank] {npc_label}: You have {len(stored)} item(s) in your Kundarak vault. "
-                    f"Say !bank to list, !deposit <#|name> to store, or !withdraw <#|name> to retrieve.",
+                    f"[Bank] {npc_label}: Opened your Kundarak vault ({len(stored)} item(s)). "
+                    f"Use the Bank window or say !bank, !deposit <#|name>, or !withdraw <#|name>.",
                     seq_u16=cs.next_chat_seq(),
                     msg_counter=cs.next_msg_seq(),
-                )
+                ),
             ]
         elif service == "trainer":
             npc_label = fallback_name or f"Trainer 0x{did:08X}"
@@ -1011,6 +1013,13 @@ class TurbineHandshakeHandler:
             return [say("[Bank] Enter the world before using your bank vault.")]
         char_iid = session.zone_transfer.char_iid
         low = text.strip().lower()
+        if low in ("!bank open", "/bank open"):
+            from .bank_rpc import build_open_bank_packet
+
+            return [
+                build_open_bank_packet(session, cs),
+                say("[Bank] Opening native Kundarak Bank window."),
+            ]
         if low in ("!bank", "/bank"):
             items = load_bank_items(char_iid)
             if not items:
@@ -2277,6 +2286,27 @@ class TurbineHandshakeHandler:
                                         mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
                                         replies.append(pack_combat_sub_objects(session, mv_subs))
                                         self._persist_inventory(session, combat_st)
+                                # Live inventory sort (`Container.sort_inventory` 0x8412/0x41)
+                                if (
+                                    rpc is not None
+                                    and combat_st is not None
+                                    and (rpc.interface, rpc.method) == (0x8412, 0x41)
+                                ):
+                                    from .world_combat import pack_combat_sub_objects
+
+                                    sort_subs = combat_st.sort_backpack_items()
+                                    if sort_subs:
+                                        replies.append(pack_combat_sub_objects(session, sort_subs))
+                                        self._persist_inventory(session, combat_st)
+                                # Live healing potion use (`UseItem.use` 0x83A9/0x21)
+                                if (
+                                    rpc is not None
+                                    and combat_st is not None
+                                    and (rpc.interface, rpc.method) == (0x83A9, 0x21)
+                                    and len(rpc.payload) >= 12
+                                ):
+                                    pot_iid = rpc.payload[4:12]
+                                    replies.extend(combat_st.use_healing_potion(session, pot_iid))
                                 # Live item lock / unlock (`TimedUse.set_item_locked` 0x879E/0x01)
                                 if (
                                     rpc is not None
@@ -2461,17 +2491,15 @@ class TurbineHandshakeHandler:
                                         )
                                         replies.extend(cast_pkts)
                             elif b"\x5a\x89" in sub_body and combat_st is not None:
-                                # Inventory / Equipment / Bank RPC (`0x895A`)
-                                if not self.quiet:
-                                    print(f"  [ZONE:INVENTORY] C->S 0x895A inventory/bank action ({len(sub_body)}B)")
-                                replies.append(
-                                    build_server_chat_packet(
-                                        session,
-                                        "[Inventory] Item/Bank action recorded locally.",
-                                        seq_u16=combat_st.next_chat_seq(),
-                                        msg_counter=combat_st.next_msg_seq(),
-                                    )
-                                )
+                                # Native ERS Bank Window RPC (`0x895A`)
+                                from .bank_rpc import handle_bank_rpc
+                                from .client_rpc import find_rpc
+
+                                bank_rpc = find_rpc(sub_body)
+                                if bank_rpc is not None and bank_rpc.interface == 0x895A:
+                                    if not self.quiet:
+                                        print(f"  [ZONE:BANK] C->S {bank_rpc.name} ({len(bank_rpc.payload)}B)")
+                                    replies.extend(handle_bank_rpc(self, session, combat_st, bank_rpc))
                             elif b"\x80\xbd" in sub_body and not self.quiet and b"\x00\x01\x00\x53\x86" not in sub_body:
                                 from .client_rpc import find_rpc
 

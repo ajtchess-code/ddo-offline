@@ -1667,9 +1667,10 @@
         "npc",
         "dialogue"
       ],
-      "status": "missing",
+      "status": "done",
       "session": "",
-      "completed_at": ""
+      "completed_at": "",
+      "captured_session": "2026-12-02_1831_decode"
     },
     {
       "id": "level_fighter",
@@ -2447,9 +2448,10 @@
         "vendor",
         "bank"
       ],
-      "status": "missing",
+      "status": "done",
       "session": "",
-      "completed_at": ""
+      "completed_at": "",
+      "captured_session": "2026-12-04_144844_live_e5ea6523"
     },
     {
       "id": "inv_bank_withdraw",
@@ -2462,9 +2464,10 @@
         "vendor",
         "bank"
       ],
-      "status": "missing",
+      "status": "done",
       "session": "",
-      "completed_at": ""
+      "completed_at": "",
+      "captured_session": "2026-12-04_144844_live_e5ea6523"
     },
     {
       "id": "inv_shared_bank",
@@ -2477,9 +2480,10 @@
         "vendor",
         "bank"
       ],
-      "status": "missing",
+      "status": "done",
       "session": "",
-      "completed_at": ""
+      "completed_at": "",
+      "captured_session": "2026-12-04_144844_live_e5ea6523"
     },
     {
       "id": "inv_auction_house",
@@ -2492,9 +2496,10 @@
         "vendor",
         "bank"
       ],
-      "status": "missing",
+      "status": "done",
       "session": "",
-      "completed_at": ""
+      "completed_at": "",
+      "captured_session": "2026-12-04_144844_live_e5ea6523"
     },
     {
       "id": "inv_mail_send_open",
