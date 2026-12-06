@@ -37,6 +37,8 @@ BLOCK_SIZE_M = 160.0
 # docks, roofs and stairs above the terrain, almost never below it.
 HEIGHT_SCALE = 2000.0 / 65536.0
 HEIGHT_OFFSET_M = 0.06
+# Do not step up terrain faces steeper than 45 degrees on Shipwreck Shore.
+SHORE_WALK_GRADE = 1.0
 REGIONS = (1, 2, 3, 4)
 
 
@@ -574,6 +576,32 @@ class ZoneTerrain:
         if grid is None:
             return None
         return grid.height_at(x - dx * BLOCK_SIZE_M, y - dy * BLOCK_SIZE_M)
+
+    def clip_shore_move(
+        self, cell_id: int, x: float, y: float, z: float, dx: float, dy: float,
+    ) -> tuple[float, float]:
+        """Stop at steep uphill terrain faces, retaining movement along the face."""
+        here = self.height(cell_id, x, y)
+        if here is None:
+            return dx, dy
+
+        def blocked(step_x: float, step_y: float) -> bool:
+            there = self.height(cell_id, x + step_x, y + step_y)
+            return (
+                there is not None
+                and there > z - HEIGHT_OFFSET_M + 0.001
+                and there - here > SHORE_WALK_GRADE * math.hypot(step_x, step_y)
+            )
+
+        if not blocked(dx, dy):
+            return dx, dy
+        if abs(dx) >= abs(dy) and dx and not blocked(dx, 0):
+            return dx, 0.0
+        if dy and not blocked(0, dy):
+            return 0.0, dy
+        if dx and not blocked(dx, 0):
+            return dx, 0.0
+        return 0.0, 0.0
 
 
 def calibrate(reader: TerrainReader, ground_samples: list[tuple[int, float, float, float]]) -> Optional[ZoneTerrain]:

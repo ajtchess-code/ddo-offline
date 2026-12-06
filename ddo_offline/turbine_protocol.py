@@ -402,8 +402,12 @@ class TurbineSession:
     confirm_pending: bool = False
     jeets_weapon_choice: int = -1
     npc_conversation: Optional[object] = None  # npc_conversations.Conversation in progress
+    talbron_escort: Optional[object] = None
+    grotto_key_iid: Optional[bytes] = None
+    grotto_looted: set[bytes] = field(default_factory=set)
     npc_talk_time: float = 0.0
     last_talk_iid: bytes = b""
+    last_quest_dialogue_seq: int = -1
     pending_reward_offer: Optional[object] = None  # quest_rewards.PendingRewardOffer in progress
     isaac_server: IsaacGenerator = field(init=False)
     isaac_client: IsaacGenerator = field(init=False)
@@ -855,6 +859,10 @@ class TurbineHandshakeHandler:
         from . import npc_conversations, templates
         from .vendors import vendor_for
         from .world_combat import _stream_created_dids, build_server_chat_packet
+        from .shore_escort import TALBRON_IID
+
+        if iid == TALBRON_IID and cs.zone_slug in ("the_grotto", "grotto"):
+            return self._talk_to_talbron(session, cs)
 
         did = _stream_created_dids(cs.zone_slug).get(bytes(iid))
         if not did:
@@ -937,12 +945,31 @@ class TurbineHandshakeHandler:
                 return self._handle_quest_giver(session, cs, qspec)
         return []
 
+    def _talk_to_talbron(self, session, cs, *, approach: bool = False) -> list[bytes]:
+        from .ddo_world_flow import DEFAULT_DATA_DIR, build_npc_dialogue_packets
+        from .shore_escort import TalbronEscort
+
+        if session.talbron_escort is None:
+            session.talbron_escort = TalbronEscort(DEFAULT_DATA_DIR)
+        escort = session.talbron_escort
+        if approach and (escort.offered_on_approach or session.npc_conversation is not None):
+            return []
+        body = escort.start((cs.pos_x, cs.pos_y, cs.pos_z))
+        if body is None:
+            return []
+        session.npc_conversation = escort
+        session.last_talk_iid = escort.npc_iid
+        return build_npc_dialogue_packets(session, session.zone_transfer, escort.npc_iid, body, cs)
+
     def _persist_inventory(self, session: "TurbineSession", cs) -> None:
         if session.zone_transfer is None:
             return
         from .ddo_login_flow import save_character_inventory
 
-        save_character_inventory(session.zone_transfer.char_iid, cs.inventory_snapshot())
+        save_character_inventory(
+            session.zone_transfer.char_iid,
+            [item for item in cs.inventory_snapshot() if item["item_iid"] != session.grotto_key_iid],
+        )
 
     def _persist_enhancements(self, session: "TurbineSession", cs) -> None:
         if session.zone_transfer is None:
@@ -961,26 +988,32 @@ class TurbineHandshakeHandler:
             load_character_quests,
         )
         from .quest_rewards import QUEST_BY_DID, build_quest_journal_subs
-        from .store_delivery import build_store_delivery
+        from .store_delivery import build_store_delivery, store_item_iid
         from .world_combat import pack_combat_sub_objects
 
         char_iid = session.zone_transfer.char_iid
         subs: list[bytes] = []
 
-        # 1) Restore saved backpack items (skips any item DID already present in starting gear)
-        existing_dids = {did for did, _ in cs.registered_items.values()}
+        # Restore inventory objects before sending their equipment and appearance updates.
+        existing_items = {did: iid for iid, (did, _) in cs.registered_items.items()}
+        equip_actions: list[tuple[int, bytes]] = []
         for item in load_character_inventory(char_iid):
-            if item["item_did"] in existing_dids and item["equipped_slot"]:
-                continue
-            item_subs = build_store_delivery(
-                cs,
-                item["item_did"],
-                char_iid,
-                turbine_server_time(),
-                item_name=item["name"],
-                price=item["price"],
-            )
-            subs.extend(item_subs)
+            did = item["item_did"]
+            equipped_slot = item["equipped_slot"]
+            item_iid = existing_items.get(did) if equipped_slot else None
+            if item_iid is None:
+                item_iid = store_item_iid(cs.store_items_delivered)
+                item_subs = build_store_delivery(
+                    cs, did, char_iid, turbine_server_time(), item_name=item["name"], price=item["price"],
+                )
+                if not item_subs:
+                    continue
+                subs.extend(item_subs)
+            if equipped_slot == "main_hand":
+                equip_actions.append((0x70002530, item_iid))
+            elif equipped_slot == "ammo":
+                equip_actions.append((0x700056D5, item_iid))
+        subs.extend(cs.apply_equip_actions(char_iid, equip_actions))
 
         # 2) Restore saved trained enhancements & AP spent
         saved_enh = load_character_enhancements(char_iid)
@@ -1119,8 +1152,10 @@ class TurbineHandshakeHandler:
     ) -> list[bytes]:
         """Deliver the chosen quest end-reward, complete the quest (`0x83B5/0x73`), and persist state."""
         from .ddo_login_flow import load_character_quests, save_character_quest
-        from .quest_rewards import QUEST_STATUS_COMPLETED, build_quest_complete_subs
-        from .store_delivery import build_store_delivery
+        from .quest_rewards import (
+            GROTTO_QUEST, QUEST_STATUS_COMPLETED, build_quest_complete_subs, build_quest_journal_subs, build_rpc_sub_object,
+        )
+        from .store_delivery import build_store_delivery, store_item_iid
         from .world_combat import build_server_chat_packet, pack_combat_sub_objects
 
         offer = session.pending_reward_offer
@@ -1134,6 +1169,7 @@ class TurbineHandshakeHandler:
                 )
             ]
         chosen = None
+        is_grotto = offer.quest == GROTTO_QUEST
         if index_1based is not None and 1 <= index_1based <= len(offer.offered_items):
             chosen = offer.offered_items[index_1based - 1][1]
         else:
@@ -1143,39 +1179,50 @@ class TurbineHandshakeHandler:
                     if oiid[:8] == want_iid[:8]:
                         chosen = ch
                         break
-            if chosen is None and offer.offered_items:
+            if chosen is None and offer.offered_items and not is_grotto:
                 chosen = offer.offered_items[0][1]
         if chosen is None:
             return []
 
         char_iid = session.zone_transfer.char_iid
         qrow = load_character_quests(char_iid).get(offer.quest.quest_did)
-        completions = (qrow["completions"] if qrow is not None else 0) + 1
-        save_character_quest(
-            char_iid,
-            offer.quest.quest_did,
-            QUEST_STATUS_COMPLETED,
-            completions=completions,
-            reward_claimed=1,
+        if is_grotto and (session.quest_runner is None or not session.quest_runner.awaiting_grotto_reward
+                          or (qrow is not None and qrow["reward_claimed"])):
+            return []
+        iid = store_item_iid(cs.store_items_delivered)
+        subs = build_store_delivery(
+            cs, chosen.item_did, char_iid, turbine_server_time(), item_name=chosen.name, price=chosen.price,
         )
+        if not subs:
+            return []
+        if is_grotto:
+            from .ddo_login_flow import save_quest_reward_claim
+
+            item = next(item for item in cs.inventory_snapshot() if item["item_iid"] == iid)
+            completions = save_quest_reward_claim(char_iid, offer.quest.quest_did, item)
+            if completions is None:
+                cs.registered_items.pop(iid, None)
+                cs.backpack_slots.pop(item["slot_id"], None)
+                cs.item_prices.pop(iid, None)
+                return []
+        else:
+            completions = (qrow["completions"] if qrow is not None else 0) + 1
+            save_character_quest(
+                char_iid, offer.quest.quest_did, QUEST_STATUS_COMPLETED, completions=completions, reward_claimed=1,
+            )
+            self._persist_inventory(session, cs)
         session.pending_reward_offer = None
 
-        subs: list[bytes] = []
-        subs.extend(
-            build_store_delivery(
-                cs,
-                chosen.item_did,
-                char_iid,
-                turbine_server_time(),
-                item_name=chosen.name,
-                price=chosen.price,
-            )
-        )
-        subs.extend(
-            build_quest_complete_subs(cs, offer.quest, completions=completions, container_iid=offer.container_iid)
-        )
-        self._persist_inventory(session, cs)
+        if is_grotto:
+            subs.append(build_rpc_sub_object(cs.next_chat_seq(), 0x86F6, 0x02, offer.container_iid))
+            subs.extend(build_quest_journal_subs(cs, offer.quest, QUEST_STATUS_COMPLETED, completions))
+        else:
+            subs.extend(build_quest_complete_subs(
+                cs, offer.quest, completions=completions, container_iid=offer.container_iid,
+            ))
         out = [pack_combat_sub_objects(session, subs)]
+        if is_grotto:
+            out.extend(self._quest_emit(session, session.quest_runner.on_grotto_reward_claim(time.time())))
         out.append(
             build_server_chat_packet(
                 session,
@@ -1348,6 +1395,61 @@ class TurbineHandshakeHandler:
 
         cs = session.combat_state
         pkts: list[bytes] = []
+        if "chest" in events.completed and cs.zone_slug == "the_grotto_dungeon":
+            pkts.extend(self._open_grotto_chest(session, include_items=True))
+        if events.dialogue:
+            from .ddo_world_flow import build_npc_dialogue_packets
+
+            npc_iid, body = events.dialogue
+            pkts.extend(build_npc_dialogue_packets(session, session.zone_transfer, npc_iid, body, cs))
+        if events.reward_offer and cs.zone_slug == "the_grotto_dungeon":
+            from .ddo_login_flow import load_character_quests
+            from .quest_rewards import GROTTO_QUEST, build_rpc_sub_object, grotto_reward_offer
+            from .world_combat import pack_combat_sub_objects
+
+            char_iid = session.zone_transfer.char_iid
+            qrow = load_character_quests(char_iid).get(GROTTO_QUEST.quest_did)
+            if qrow is None or not qrow["reward_claimed"]:
+                if session.pending_reward_offer is None:
+                    offer, entries = grotto_reward_offer(char_iid)
+                    session.pending_reward_offer = offer
+                    for entry in entries:
+                        pkt = build_npc_script_entry_packet(session, session.zone_transfer, entry, combat_state=cs)
+                        if pkt is not None:
+                            pkts.append(pkt)
+                offer = session.pending_reward_offer
+                if offer.quest == GROTTO_QUEST:
+                    rpc = build_rpc_sub_object(cs.next_chat_seq(), 0x86F6, 0x01, bytes(4) + offer.container_iid)
+                    pkts.append(pack_combat_sub_objects(session, [rpc]))
+        if "cellimas_intro" in events.completed and cs.zone_slug == "the_grotto_dungeon":
+            from .ddo_login_flow import load_character_quests, save_character_quest
+            from .quest_rewards import GROTTO_QUEST, QUEST_STATUS_UNDERWAY
+
+            char_iid = session.zone_transfer.char_iid
+            if GROTTO_QUEST.quest_did not in load_character_quests(char_iid):
+                save_character_quest(char_iid, GROTTO_QUEST.quest_did, QUEST_STATUS_UNDERWAY)
+        if cs.zone_slug == "the_grotto_dungeon" and events.completed:
+            from .store_delivery import build_store_delivery, remove_item_sub_object, store_item_iid
+            from .water import GROTTO_SILVER_KEY_DID
+            from .world_combat import pack_combat_sub_objects
+
+            item_subs = []
+            if "key" in events.completed:
+                item_iid = store_item_iid(cs.store_items_delivered)
+                item_subs = build_store_delivery(
+                    cs, GROTTO_SILVER_KEY_DID, session.zone_transfer.char_iid, turbine_server_time(),
+                    item_name="Silver Key",
+                )
+                if item_subs:
+                    session.grotto_key_iid = item_iid
+            elif "unlock_exit" in events.completed and session.grotto_key_iid is not None:
+                item_iid = session.grotto_key_iid
+                item_subs = [remove_item_sub_object(cs, item_iid)]
+                cs.registered_items.pop(item_iid, None)
+                cs.backpack_slots = {slot: iid for slot, iid in cs.backpack_slots.items() if iid != item_iid}
+                session.grotto_key_iid = None
+            if item_subs:
+                pkts.append(pack_combat_sub_objects(session, item_subs))
         for entry in events.entries:
             pkt = build_npc_script_entry_packet(session, session.zone_transfer, entry, combat_state=cs)
             if pkt is not None:
@@ -1385,6 +1487,36 @@ class TurbineHandshakeHandler:
         if events.completed and not self.quiet:
             print(f"  [ZONE:QUEST] {', '.join(events.completed)} -> {session.quest_runner.status()}")
         return pkts
+
+    def _open_grotto_chest(self, session: "TurbineSession", *, include_items: bool = False) -> list[bytes]:
+        from .ddo_world_flow import build_npc_script_entry_packet
+        from .grotto_followup import CHEST_IID, loot_offer
+        from .quest_rewards import build_rpc_sub_object
+        from .world_combat import pack_combat_sub_objects
+
+        cs = session.combat_state
+        replies = []
+        if include_items:
+            for entry in loot_offer(session.zone_transfer.char_iid, session.grotto_looted):
+                pkt = build_npc_script_entry_packet(session, session.zone_transfer, entry, combat_state=cs)
+                if pkt is not None:
+                    replies.append(pkt)
+        rpc = build_rpc_sub_object(cs.next_chat_seq(), 0x8412, 0x25, struct.pack("<I", 1) + CHEST_IID)
+        replies.append(pack_combat_sub_objects(session, [rpc]))
+        return replies
+
+    def _take_grotto_chest_item(self, session: "TurbineSession", iid: bytes) -> list[bytes]:
+        from .grotto_followup import take_loot
+        from .world_combat import pack_combat_sub_objects
+
+        if session.quest_runner is None or "chest" not in session.quest_runner.fired:
+            return []
+        cs = session.combat_state
+        subs = take_loot(cs, session.zone_transfer.char_iid, iid, session.grotto_looted)
+        if not subs:
+            return []
+        self._persist_inventory(session, cs)
+        return [pack_combat_sub_objects(session, subs)]
 
     def _build_confirm_seq_raw20(
         self,
@@ -1438,6 +1570,9 @@ class TurbineHandshakeHandler:
                 and session.zone_spawn_done
                 and session.combat_state is not None
             ):
+                if session.talbron_escort is not None:
+                    for packet in self._quest_emit(session, session.talbron_escort.poll(now)):
+                        out.append((session.channel, session.endpoint, packet))
                 stale_ack = session.combat_state.build_pending_physics_ack_if_stale(session, now)
                 if stale_ack is not None:
                     out.append((session.channel, session.endpoint, stale_ack))
@@ -2051,6 +2186,8 @@ class TurbineHandshakeHandler:
                                     phys_pkt = combat_st.handle_movement_packet(session, sub_body)
                                     if phys_pkt is not None:
                                         replies.append(phys_pkt)
+                                        if combat_st.zone_slug in ("the_grotto", "grotto") and session.jeets_dialogue_step > 3:
+                                            replies.extend(self._talk_to_talbron(session, combat_st, approach=True))
                                     if session.quest_runner is not None:
                                         replies.extend(
                                             self._quest_emit(
@@ -2104,9 +2241,22 @@ class TurbineHandshakeHandler:
                             if used_iid:
                                 session.last_talk_iid = used_iid
                                 if session.quest_runner is not None:
-                                    replies.extend(self._quest_emit(session, session.quest_runner.on_use(used_iid.hex(), now_ts)))
+                                    pos = (combat_st.pos_x, combat_st.pos_y, combat_st.pos_z) if combat_st is not None else None
+                                    replies.extend(self._quest_emit(session, session.quest_runner.on_use(used_iid.hex(), now_ts, position=pos)))
                             elif JEETS_SHIMIS_IID in sub_body and (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body:
                                 session.last_talk_iid = JEETS_SHIMIS_IID
+
+                            chest_take = False
+                            if combat_st is not None and combat_st.zone_slug == "the_grotto_dungeon":
+                                from .grotto_followup import capture as grotto_capture
+
+                                for loot_iid_hex in grotto_capture()["chest_items"]:
+                                    loot_iid = bytes.fromhex(loot_iid_hex)
+                                    if b"\x5a\x75\x2f\x25\x00\x70\x5f\xc1" + loot_iid in sub_body:
+                                        chest_take = True
+                                        replies.extend(self._take_grotto_chest_item(session, loot_iid))
+                                    if b"\x00\x33\x00\x12\x84\x08\x00\x00\x00" + loot_iid in sub_body:
+                                        replies.extend(self._take_grotto_chest_item(session, loot_iid))
 
                             # 2b-portal) Interactive Stormreach/Korthos Gate, Tavern Door & Dungeon Portal Lookup!
                             portal_triggered = False
@@ -2188,6 +2338,7 @@ class TurbineHandshakeHandler:
                                 and session.zone_transfer is not None
                                 and b"\x5a\x75" in sub_body
                                 and b"\x5f\xc1" in sub_body
+                                and not chest_take
                             ):
                                 eq_pkts = combat_st.handle_equip_actions(
                                     session,
@@ -2196,6 +2347,7 @@ class TurbineHandshakeHandler:
                                 )
                                 if eq_pkts:
                                     equip_triggered = True
+                                    self._persist_inventory(session, combat_st)
                                     if not self.quiet:
                                         print(
                                             f"  [ZONE:EQUIP] Handled live equip/unequip action "
@@ -2214,7 +2366,7 @@ class TurbineHandshakeHandler:
                                 # An equip action in the same packet owns the first `64 8d` target, so use
                                 # the selected target for the attack instead of dropping the attack.
                                 atk_target = (session.active_target_iid if equip_triggered else used_iid) or session.active_target_iid
-                                if atk_target and atk_target != JEETS_SHIMIS_IID:
+                                if atk_target != JEETS_SHIMIS_IID:
                                     atk_pkts = combat_st.handle_attack(
                                         session,
                                         player_iid=session.zone_transfer.char_iid,
@@ -2268,7 +2420,8 @@ class TurbineHandshakeHandler:
                                 if obj is not None:
                                     session.last_talk_iid = obj
                                     if session.quest_runner is not None:
-                                        replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts)))
+                                        pos = (combat_st.pos_x, combat_st.pos_y, combat_st.pos_z) if combat_st is not None else None
+                                        replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts, position=pos)))
                                     if rpc.interface == 0x879E and combat_st is not None:
                                         replies.extend(combat_st.build_rest_packets(session))
                                 # Live drag-and-drop inventory slot move (`Container.move_item` 0x8412/0x11)
@@ -2328,10 +2481,12 @@ class TurbineHandshakeHandler:
                                     and session.pending_reward_offer is not None
                                 ):
                                     if (rpc.interface, rpc.method) == (0x8412, 0x39) and len(rpc.payload) >= 8:
-                                        session.pending_reward_offer.selected_item_iid = rpc.payload[:8]
+                                        offer = session.pending_reward_offer
+                                        if any(iid == rpc.payload[:8] for iid, _ in offer.offered_items):
+                                            offer.selected_item_iid = rpc.payload[:8]
                                     elif (rpc.interface, rpc.method) == (0x86F6, 0x05) and len(rpc.payload) >= 8:
                                         cid = rpc.payload[:8]
-                                        if cid != b"\x00" * 8:
+                                        if cid == session.pending_reward_offer.container_iid:
                                             replies.extend(self._claim_pending_reward(session, combat_st))
                                 # A request naming enhancement ranks (the enhancement window): train them.
                                 if rpc is not None and rpc.payload and combat_st is not None and obj is None:
@@ -2345,12 +2500,16 @@ class TurbineHandshakeHandler:
                                         self._persist_enhancements(session, combat_st)
 
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
+                            quest_click = sub_body.find(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00")
                             if (
                                 session.quest_runner is not None
                                 and session.quest_runner.has_conversation()
-                                and b"\x00\x01\x00\x73\x85\x08\x00\x00\x00" in sub_body
+                                and quest_click != -1 and quest_click + 17 <= len(sub_body)
                             ):
-                                replies.extend(self._quest_emit(session, session.quest_runner.on_dialogue_click(now_ts)))
+                                if shdr.sequence_number > session.last_quest_dialogue_seq:
+                                    session.last_quest_dialogue_seq = shdr.sequence_number
+                                    value, dialog = struct.unpack_from("<iI", sub_body, quest_click + 9)
+                                    replies.extend(self._quest_emit(session, session.quest_runner.on_dialogue_click(now_ts, value, dialog)))
                                 sub_body = sub_body.replace(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00", b"")
 
                             # 2d-npc) Clicks in a graph-driven conversation
@@ -2364,7 +2523,11 @@ class TurbineHandshakeHandler:
                                 and session.zone_transfer is not None
                             ):
                                 value, _dialog = struct.unpack_from("<iI", sub_body, conv_click + 9)
-                                body = conv.choose(value)
+                                if conv is session.talbron_escort:
+                                    conv.choose(value, now_ts)
+                                    body = None
+                                else:
+                                    body = conv.choose(value)
                                 if not self.quiet:
                                     print(f"  [ZONE:DIALOG] Conversation click {value} -> {'next line' if body else 'end'}")
                                 from .ddo_world_flow import build_npc_dialogue_packets
