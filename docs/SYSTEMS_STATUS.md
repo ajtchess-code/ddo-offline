@@ -12,17 +12,18 @@ request by name (`[ZONE:RPC] Interface.method`), so an offline session shows exa
 | System | State | What's missing | Source needed |
 |---|---|---|---|
 | Races, classes, archetypes, iconics | Creation works for all of them; every unlock is on | Iconic starting gear and level, past-life feats beyond the panel | Live capture of creating one iconic |
-| Experience and levels | Heroic XP table, kill and quest XP, level-ups, panel XP rate | Epic/legendary levels, the level-up trainer (class choice, feats, skills, spells) | Capture of levelling up at a trainer |
-| Action points / enhancements | Action points (4 per level) are sent as character properties; any client request naming an enhancement rank grants it (sets its `Enh_*` counter property, spends its AP) and logs `[ENH]`. Rank names, costs and level requirements come from the game's own feat templates (`enhancements.py`) | Whether the window accepts this answer; resets; tree prerequisites (cells, AP-spent tiers) | One offline test of training a rank (the log names the request); a live capture to confirm |
+| Experience and levels | Heroic XP table, kill and quest XP, level-ups, panel XP rate, trainer `!levelup` status & advancement | Epic/legendary levels, full trainer GUI wizard (class choice, feats, skills, spells) | Capture of levelling up at a trainer |
+| Action points / enhancements | Action points (4 per level) are sent as character properties; trained ranks (`Enh_*`) and AP spent persist in SQLite and restore on zone entry; `!resetap` refunds all AP cleanly | Confirming exact enhancement window reply; tree prerequisites (cells, AP-spent tiers) | One offline test of training a rank; a live capture to confirm |
 | Reaper points and reaper trees | Client formulas known (HP bonus); not sent | Reaper difficulty, reaper XP, tree spending | Capture of a reaper quest and spending a reaper point |
-| Melee combat | d20 attacks, crits, damage, AC, monster AI, deaths; swing animation for every melee weapon (the client animates the weapon in hand) | Exact damage per weapon from templates for every weapon type; two-weapon off-hand; special attacks | Capture swinging each weapon style (one capture per style is enough) |
+| Melee combat | d20 attacks, crits, damage, effective AC (with timed buffs & monster debuffs), monster AI, deaths; swing animation for every melee weapon | Exact damage per weapon from templates for every weapon type; two-weapon off-hand; special attacks | Capture swinging each weapon style (one capture per style is enough) |
 | Ranged / thrown | Thrown action recorded | Bows, crossbows and ammo use | Capture shooting a bow and a crossbow |
-| Spells | Casting uses the game's own spell data (`spells.py`): name, spell point cost from the class cost table, harmful or healing, damage/heal equation with caster-level bonus and cap, missile count by level (Magic Missile: 1d2+3 per missile, up to 5) | Buffs and other non-damage effects, saves and spell resistance, area spells, the cast animation and visual effect replies | Capture casting a buff, an area spell and a heal on another player |
+| Spells | Game data (`spells.py`): SP cost, damage/heal equations, caster-level scaling, missile counts, per-spell cooldowns, timed buff spells (`Mage Armor`, `Shield`, `Heroism`, `Haste`, etc.), AoE spells (`Fireball`, `Burning Hands`, `Web`, `Soundburst`, etc.) with Fortitude/Reflex/Will saving throws and monster CC debuffs | Healing other players, spell resistance, cast visual effect replies | Capture casting a buff, an area spell and a heal on another player |
 | Skills | Using an object whose action is a skill (a trap's control panel: Disable Device, DC 18) plays the progress bar and rolls d20 + ranks + ability vs the DC from the game data (`skills.py`); trained classes get level + 3 ranks | Real skill ranks per character, Search finding secret doors and traps, trap damage | Capture disabling a trap, opening a lock and searching |
-| Inventory and equipment | Item creation, store delivery, chest loot, starter weapons | Moving items, equipping visuals, stacking, persistence across relogs | Capture moving, equipping and dropping items |
-| Bank | Request is logged, nothing happens | Everything | Capture opening the bank and moving items |
-| Trading / vendors | Not handled | Everything | Capture buying, selling and repairing at a vendor, and a player trade |
-| Effects and buffs | Physics trailer bits and a few effect scripts | Buff icons, durations, stacking | Capture with buffs applied |
+| Inventory and equipment | Item creation, store delivery, chest loot, starter weapons, lowest-free backpack slot allocation, `!inv`/`!bag`, SQLite persistence & automatic restoration across relogs/zone transitions | Drag-and-drop moving items, stacking, full equip visual swaps | Capture moving, equipping and dropping items |
+| Bank | Banker NPC service + SQLite Kundarak vault (`!bank`, `!deposit <item>`, `!withdraw <item>`) with live item removal and delivery | Native bank window RPCs | Capture opening the bank and moving items |
+| Trading / vendors | Vendor NPC service (`!shop`, `!buy <item>`, `!sell <item>`), half-value resale, equipped-item sell protection, live item removal & SQLite persistence; Healer & Trainer NPC services; Korthos quest bestow & end-reward turn-in (`0x83B5/0x73`, `0x86F6/0x01`, `0x8412/0x39`, `0x86F6/0x05`, `!reward`, `!claim`) | Native vendor window buy/sell/repair RPCs and player-to-player trade | Capture buying, selling and repairing at a vendor, and a player trade |
+| Effects and buffs | Timed `ActiveBuff` bonuses (AC, Attack, Damage, Abilities) with `!buffs` and chat expiry notices, monster CC debuffs (`Stunned`/`Webbed`/`Blinded`/`Held`) affecting AC/attack/swings, and out-of-combat passive HP/SP regen | Native buff icon bar packets & stacking rules | Capture with buffs applied |
+| `.dat` archive decoding | **100% of all 18 installed `.dat`/`.datx` archives decoded** (all 54 record families, ~1.56M records): templates (`0x70`/`0x79`), full room & physics/MOPP meshes (`0x01`/`0x66`), Havok animations (`0x05`), exact world places (`0x0E000006`), Huffman trees (`0x0E010000..01`), name & taboo rules (`0x0E200000`/`0x0EBADA55`), UI layouts (`0x22`), materials/GLSL (`0x2B`), particles (`0x39`), audio (`0x0A`) | — | Complete |
 
 ## The Grotto (fixed in this pass)
 
@@ -33,8 +34,10 @@ request by name (`[ZONE:RPC] Interface.method`), so an offline session shows exa
 
 ## Areas
 
-`!tp <any area name>` enters any dungeon or interior area in the game data, empty (`areas.py`,
-`docs/AREAS.md`). Who stands there, what they say, and quest scripts are server data.
+`!tp <any area name>` enters any dungeon, interior, or outdoor area in the game data (`areas.py`,
+`docs/AREAS.md`), auto-populating map-note NPCs from `0x0E000006` (`npc_places.py`) and listing local
+landmarks/services via `!places`. Who stands in unmapped rooms, custom dialogue, and dungeon quest
+scripts remain server data.
 
 ## Korthos Village quest records
 

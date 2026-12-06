@@ -80,7 +80,9 @@
 | **Character Creation &amp; Unlocks** | All 15 classes, 10 archetypes, 30 races &amp; iconics, 32-point builds, 50 character slots, VIP + all 507 billing unlocks, full 3D head/hair/appearance splicing, character delete, and persistent SQLite roster. |
 | **18 Zones &amp; 19 Live Portals** | The Grotto, Shipwreck Shore, Korthos Village, The Harbor, The Marketplace, Houses Jorasco / Kundarak / Cannith / Deneith / Phiarlan, Inspired Quarter, Gatekeepers Grove, Hall of Heroes, The Leaky Dinghy, Heyton's Rest, The Storehouse's Secret, and more — with live `00000802` zone handoffs. |
 | **Movement &amp; Starter Quest** | Smooth 4-tick ring-buffer movement physics, 16-zone terrain heightmaps, and Jeets Shimis' full 11-step beach-to-camp quest (48-frame paced camp walk + all 7/7 starter weapons with real inventory icons). |
-| **Live Combat &amp; Vitals** | Real `04 40` HP/SP/Ability Score sync, d20 melee &amp; spellcasting, live monster HP/death updates (`04 00`), and real-time in-game combat log chat. |
+| **Live Combat, Spells &amp; Buffs** | Real `04 40` HP/SP/Ability Score sync, d20 melee &amp; spellcasting, spell cooldowns, timed buff spells (`Mage Armor`, `Heroism`, `Haste`, etc.), AoE spells (`Fireball`, `Web`, `Soundburst`, etc.) with Fortitude/Reflex/Will saving throws &amp; monster CC debuffs, out-of-combat passive HP/SP regeneration, and real-time combat log chat. |
+| **Inventory, Bank, Vendors &amp; Quests** | SQLite persistence for backpack items, Kundarak bank vault (`!bank`, `!deposit`, `!withdraw`), trained enhancements (`!resetap`), and quest journal progress; interactive Vendor (`!shop`, `!buy`, `!sell`), Banker, Healer, Trainer (`!levelup`), and Korthos Quest Giver end-reward turn-ins (`!reward`, `!claim`). |
+| **100% `.dat` Archive Decoding** | Pure-Python decoders covering all 18 installed `.dat`/`.datx` archives (54 record families, ~1.56M records): templates, room &amp; physics/MOPP meshes, Havok animations, exact world places, Huffman codebooks, name/taboo rules, UI layouts, materials/GLSL, particles, and audio. |
 | **In-Game Offline DDO Store** | Press **`Ctrl+S`** in-game to open the native CEF Store redirected locally to `127.0.0.1:8080/store/` — every item costs **0 DDO Points**, delivers live in-game, and renders real official **105×105 artwork** decoded directly from your local `client_surface.dat`. |
 | **Web Dashboard &amp; `.dat` Toolkit** | Live browser control panel at `http://127.0.0.1:8080/ui` for zone teleports, active UDP session telemetry, character sheets, rules DB search, `.dat` archive inspection, and `.pcapng` zone importing. |
 
@@ -105,10 +107,16 @@ Type these in local **Say** chat while in-game:
 
 | Command | Effect |
 | --- | --- |
-| `!tp <zone>` | Live Zone Handoff teleport — e.g. `!tp harbor`, `!tp marketplace`, `!tp korthos`, `!tp grotto`, `!tp jorasco`, `!tp cannith`, `!tp hall` |
+| `!tp <zone>` | Live Zone Handoff teleport — recorded zones (`!tp harbor`, `!tp marketplace`, `!tp korthos`, `!tp grotto`, `!tp hall`) or any DAT dungeon/outdoor area |
 | `!rest` / `!heal` | Instantly restore 100% Hit Points and Spell Points |
-| `!stats` | Print your live level, HP/SP, XP, gold, and kill count |
-| `!zones` | List available zones you can teleport to |
+| `!stats` / `!saves` | Print your live level, HP/SP, XP, gold, kills, saving throws (Fort/Ref/Will), Spell DC, and Effective AC |
+| `!inv` / `!buffs` | View your tracked backpack items/sell values or active timed buffs |
+| `!shop` / `!buy <item>` / `!sell <item>` | Browse, buy from, or sell backpack items to a targeted vendor |
+| `!bank` / `!deposit <item>` / `!withdraw <item>` | Store and retrieve items in your persistent SQLite Kundarak bank vault |
+| `!quest` / `!reward` / `!claim <#>` | Check active quest status, open pending quest end-reward offers, or claim a chosen reward |
+| `!levelup` / `!resetap` | Check/apply heroic level advancement or refund all spent Enhancement Action Points |
+| `!places` / `!zones` | List NPCs/services in the current area or quick-teleport zone aliases |
+| `!help` | Print the full in-game offline command summary |
 | `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis (start with `play --capture`) |
 | `Ctrl+S` | Open the local **Offline DDO Store** (0 DP, live delivery) |
 
