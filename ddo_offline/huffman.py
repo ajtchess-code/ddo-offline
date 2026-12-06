@@ -33,12 +33,44 @@ class TurbineHuffmanDecoder:
         dat_path: str | Path,
         guid: bytes = DDO_WORLD_C2S_GUID,
     ) -> Optional["TurbineHuffmanDecoder"]:
-        """Locate the Huffman codebook matching `guid` inside `client_general.dat` and load it."""
+        """Locate the Huffman codebook matching `guid` inside `client_general.dat` and load it.
+
+        Uses indexed DAT lookup (`0x0E010000` / `0x0E010001`) + `parse_huffman_tree` first for
+        near-instant loading, falling back to a streaming GUID scan for raw/stripped fixtures.
+        """
         path = Path(dat_path)
         if not path.exists():
             return None
 
-        # Stream-search in 4MB overlapping chunks to stay fast and low-memory
+        # Fast path: read directly from indexed 0x0E010000 / 0x0E010001 records in client_general.dat
+        try:
+            from .dat_reader import TurbineDatArchive
+            from .graphics_records import parse_compression_table, parse_huffman_tree
+
+            with TurbineDatArchive(path) as arc:
+                for did in (0x0E010000, 0x0E010001):
+                    entry = arc.find_entry(did)
+                    if entry is None:
+                        continue
+                    raw_rec = arc.read_entry_data(entry, decompress=True)
+                    tbl = parse_compression_table(raw_rec)
+                    if tbl is not None and tbl.guid_b == guid and tbl.has_table:
+                        tree = parse_huffman_tree(tbl)
+                        if tree is not None and tree.leaves:
+                            trie: list = [None, None, None]
+                            for leaf in tree.leaves:
+                                node = trie
+                                for bit_i in range(leaf.bit_length):
+                                    bit = (leaf.code >> bit_i) & 1
+                                    if node[bit] is None:
+                                        node[bit] = [None, None, None]
+                                    node = node[bit]
+                                node[2] = leaf.symbol
+                            return cls(trie=trie, leaf_count=len(tree.leaves), guid=guid)
+        except Exception:
+            pass
+
+        # Fallback: stream-search in 4MB overlapping chunks (for non-archive test fixtures)
         chunk_size = 4 * 1024 * 1024
         found_offset = -1
         with open(path, "rb") as fp:

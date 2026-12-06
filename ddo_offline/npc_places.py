@@ -79,12 +79,104 @@ def place_label(tail: bytes, lookup) -> Optional[str]:
     return lookup(tab, tok)
 
 
+@dataclass
+class WorldPlace:
+    area: int
+    template: int
+    name: str
+    region: int
+    block_x: int
+    block_y: int
+    room: int
+    x: float
+    y: float
+    z: float
+    yaw: float
+    place_id: int = 0
+    icon_did: int = 0
+
+    @property
+    def indoors(self) -> bool:
+        return self.room != 0
+
+
+def _resolve_exact_label(label: object, lookup) -> str:
+    if isinstance(label, dict):
+        if label.get("text"):
+            return str(label["text"])
+        try:
+            tab = int(str(label.get("table_did")), 16)
+            tok = int(str(label.get("token_id")), 16)
+            return lookup(tab, tok) or ""
+        except (TypeError, ValueError):
+            return ""
+    return label if isinstance(label, str) else ""
+
+
+def world_places_from_table(data: bytes, lookup) -> list[WorldPlace]:
+    """All entries of 0x0E000006 (NPCs, waypoints, doors, chests, shrines, POIs) via exact decoding."""
+    from .graphics_records import parse_places_table_exact
+
+    exact = parse_places_table_exact(data)
+    if exact is None:
+        return []
+    out: list[WorldPlace] = []
+    for p in exact:
+        name = re.sub(r"\[[^\]]*\]", "", _resolve_exact_label(p.label, lookup)).strip()
+        out.append(
+            WorldPlace(
+                area=p.area,
+                template=p.template,
+                name=name,
+                region=p.region,
+                block_x=p.landblock[0],
+                block_y=p.landblock[1],
+                room=p.room,
+                x=p.position[0],
+                y=p.position[1],
+                z=p.position[2],
+                yaw=yaw_of(p.rotation),
+                place_id=p.place_id,
+                icon_did=p.icon_did,
+            )
+        )
+    return out
+
+
 def npc_places_from_table(data: bytes, is_agent, lookup) -> list[NpcPlace]:
-    """NPC entries of the places table. `is_agent(template)` says whether a template is an NPC."""
-    from .graphics_records import parse_places_table
+    """NPC entries of the places table. `is_agent(template)` says whether a template is an NPC.
+
+    Uses `parse_places_table_exact` (100% of 10,636 entries) when the buffer is a full 0x0E000006
+    record, falling back to `parse_places_table` for partial synthetic test buffers.
+    """
+    from .graphics_records import parse_places_table, parse_places_table_exact
+
+    exact = parse_places_table_exact(data)
+    if exact is not None:
+        out: list[NpcPlace] = []
+        for p in exact:
+            if not is_agent(p.template):
+                continue
+            name = re.sub(r"\[[^\]]*\]", "", _resolve_exact_label(p.label, lookup)).strip()
+            out.append(
+                NpcPlace(
+                    area=p.area,
+                    template=p.template,
+                    name=name,
+                    region=p.region,
+                    block_x=p.landblock[0],
+                    block_y=p.landblock[1],
+                    room=p.room,
+                    x=p.position[0],
+                    y=p.position[1],
+                    z=p.position[2],
+                    yaw=yaw_of(p.rotation),
+                )
+            )
+        return out
 
     places = parse_places_table(data)
-    out: list[NpcPlace] = []
+    out = []
     for k, p in enumerate(places):
         if not is_agent(p.template):
             continue
@@ -113,7 +205,7 @@ def npc_places_from_table(data: bytes, is_agent, lookup) -> list[NpcPlace]:
 def build_npc_catalog(ddo_dir: Path) -> list[NpcPlace]:
     """Read the places table from client_general.dat and keep the NPCs (takes a few seconds)."""
     from .dat_reader import TurbineDatArchive
-    from .gamelogic_records import parse_template_header
+    from .gamelogic_records import parse_template_header, parse_template_header_full
     from .starter_weapons import _LocalStrings
 
     ddo_dir = Path(ddo_dir)
@@ -133,7 +225,8 @@ def build_npc_catalog(ddo_dir: Path) -> list[NpcPlace]:
                 e = logic.find_entry(tmpl)
                 if e is not None:
                     try:
-                        h = parse_template_header(logic.read_entry_data(e))
+                        raw_hdr = logic.read_entry_data(e)
+                        h = parse_template_header_full(raw_hdr) or parse_template_header(raw_hdr)
                         ok = h is not None and h.package == AGENT_PACKAGE
                     except Exception:
                         ok = False

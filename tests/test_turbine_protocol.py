@@ -81,6 +81,16 @@ class TestTurbineProtocol(unittest.TestCase):
             self.assertEqual(got, hdr.checksum)
 
     def test_syn_synack_ack_and_login_sequence(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            empty_db = Path(tmpdir) / "empty.db"
+            with patch("ddo_offline.ddo_login_flow.DEFAULT_DB_PATH", empty_db):
+                self._run_syn_synack_ack_and_login_sequence()
+
+    def _run_syn_synack_ack_and_login_sequence(self) -> None:
         handler = TurbineHandshakeHandler(server_id=0x00F1, quiet=True)
         syn_raw = bytes.fromhex(LIVE_WORLD_SYN_HEX)
         rec = inspect_turbine_datagram(syn_raw, channel="world", remote_addr=("127.0.0.1", 10547))
