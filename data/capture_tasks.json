@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-06T20:14:33Z",
+  "updated_at": "2026-12-06T22:10:38Z",
   "target_repo": "ajtchess-code/ddo-captures",
   "tasks": [
     {
@@ -535,9 +535,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_greatsword",
@@ -591,9 +591,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_quarterstaff",
@@ -605,9 +605,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_battleaxe",
@@ -633,9 +633,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_warhammer",
@@ -689,9 +689,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_scimitar",
@@ -731,9 +731,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_shortbow",
@@ -759,9 +759,9 @@
         "weapon",
         "combat"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "weapon_repeating_crossbow",
@@ -1111,9 +1111,9 @@
         "trap",
         "object"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "puzzle_heytons_shrine_levers",
@@ -1216,9 +1216,9 @@
         "trap",
         "object"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "puzzle_rest_and_res_shrine",
@@ -1231,9 +1231,9 @@
         "trap",
         "object"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "puzzle_collectible_node",
@@ -1541,9 +1541,9 @@
         "npc",
         "dialogue"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "npc_jacoby_wavecrest",
@@ -2057,9 +2057,9 @@
         "ap",
         "feats"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "enh_toggle_metamagic",
@@ -2116,9 +2116,9 @@
         "skill",
         "action"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "skill_search_trap",
@@ -2144,9 +2144,9 @@
         "skill",
         "action"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "skill_open_lock",
@@ -2172,9 +2172,9 @@
         "skill",
         "action"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "skill_tumble",
@@ -2298,9 +2298,9 @@
         "skill",
         "action"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "skill_climb_ladder",
@@ -2312,9 +2312,9 @@
         "skill",
         "action"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "inv_move_item_slot",
@@ -2327,9 +2327,9 @@
         "vendor",
         "bank"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "inv_split_merge_stack",
@@ -2357,9 +2357,9 @@
         "vendor",
         "bank"
       ],
-      "status": "missing",
-      "session": "",
-      "completed_at": ""
+      "status": "done",
+      "session": "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f",
+      "completed_at": "2026-12-06T21:05:22Z"
     },
     {
       "id": "inv_drop_destroy_item",

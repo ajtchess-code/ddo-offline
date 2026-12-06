@@ -795,6 +795,7 @@ class LiveZoneCombatState:
     backpack_slots: dict[int, bytes] = field(default_factory=dict)
     backpack_capacity: int = 20
     item_prices: dict[bytes, int] = field(default_factory=dict)
+    locked_items: set[bytes] = field(default_factory=set)
     active_buffs: dict[str, ActiveBuff] = field(default_factory=dict)
     spell_cooldowns: dict[int, float] = field(default_factory=dict)
     last_regen_ts: float = 0.0
@@ -988,7 +989,7 @@ class LiveZoneCombatState:
         if chosen is None:
             return None
         iid, (did, name) = chosen
-        if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]):
+        if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]) or iid in self.locked_items:
             return None
         self.registered_items.pop(iid, None)
         for slot, siid in list(self.backpack_slots.items()):
@@ -996,6 +997,86 @@ class LiveZoneCombatState:
                 self.backpack_slots.pop(slot, None)
         base_price = self.item_prices.pop(iid, 10)
         return iid, did, (name or f"Item 0x{did:08X}"), base_price
+
+    def move_item_slot(self, item_iid: bytes, dest_slot: int) -> list[bytes]:
+        """Move `item_iid` to `dest_slot` (from `Container.move_item` 0x8412/0x11) and emit live S->C updates."""
+        from .quest_rewards import build_rpc_sub_object
+        from .store_delivery import PROP_CONTAINER_SLOT, item_sub_object
+        from .wire_properties import encode_prop_id
+
+        key = item_iid[:8]
+        # Free any previous slot held by this item; swap if another item already sits in dest_slot
+        old_slot: Optional[int] = None
+        for slot, siid in list(self.backpack_slots.items()):
+            if siid == key:
+                old_slot = slot
+                self.backpack_slots.pop(slot, None)
+                break
+        displaced = self.backpack_slots.get(int(dest_slot))
+        self.backpack_slots[int(dest_slot)] = key
+        subs: list[bytes] = [
+            build_rpc_sub_object(self.next_sub_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
+            item_sub_object(
+                self.next_entity_seq(key),
+                key,
+                b"\x5f",
+                b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(dest_slot) & 0xFFFFFFFF),
+            ),
+        ]
+        if displaced is not None and displaced != key and old_slot is not None:
+            self.backpack_slots[old_slot] = displaced
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(displaced),
+                    displaced,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(old_slot) & 0xFFFFFFFF),
+                )
+            )
+        return subs
+
+    def set_item_locked(self, item_iid: bytes, locked: bool) -> list[bytes]:
+        """Lock/unlock `item_iid` (`TimedUse.set_item_locked` 0x879E/0x01) using verified live properties:
+        `Usage_Secured` (0x10002FF1) + `Icon@Target.m_didOverLayer` (0x10001D22 = 0x4100BE77 padlock)."""
+        from .store_delivery import item_sub_object
+        from .wire_properties import encode_prop_id
+
+        PROP_USAGE_SECURED = 0x10002FF1
+        PROP_ICON_OVERLAYER = 0x10001D22
+        PADLOCK_ICON_DID = 0x4100BE77
+
+        key = item_iid[:8]
+        if locked:
+            self.locked_items.add(key)
+        else:
+            self.locked_items.discard(key)
+        subs = [
+            item_sub_object(
+                self.next_entity_seq(key),
+                key,
+                b"\x5f",
+                b"\x00" + encode_prop_id(PROP_USAGE_SECURED) + (b"\x01" if locked else b"\x00"),
+            )
+        ]
+        if locked:
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(key),
+                    key,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", PADLOCK_ICON_DID),
+                )
+            )
+        else:
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(key),
+                    key,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", 0),
+                )
+            )
+        return subs
 
     def sell_item(self, query: str) -> Optional[tuple[bytes, str, int]]:
         """Sell a non-equipped registered item by 1-based index or name substring.

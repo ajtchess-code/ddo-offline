@@ -1162,7 +1162,9 @@ class TurbineHandshakeHandler:
                 price=chosen.price,
             )
         )
-        subs.extend(build_quest_complete_subs(cs, offer.quest, completions=completions))
+        subs.extend(
+            build_quest_complete_subs(cs, offer.quest, completions=completions, container_iid=offer.container_iid)
+        )
         self._persist_inventory(session, cs)
         out = [pack_combat_sub_objects(session, subs)]
         out.append(
@@ -2260,6 +2262,35 @@ class TurbineHandshakeHandler:
                                         replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts)))
                                     if rpc.interface == 0x879E and combat_st is not None:
                                         replies.extend(combat_st.build_rest_packets(session))
+                                # Live drag-and-drop inventory slot move (`Container.move_item` 0x8412/0x11)
+                                if (
+                                    rpc is not None
+                                    and combat_st is not None
+                                    and (rpc.interface, rpc.method) == (0x8412, 0x11)
+                                    and len(rpc.payload) >= 263
+                                ):
+                                    from .world_combat import pack_combat_sub_objects
+
+                                    mv_iid = rpc.payload[43:47] + rpc.payload[51:55]
+                                    dest_slot = struct.unpack_from("<I", rpc.payload, 259)[0]
+                                    if mv_iid != b"\x00" * 8 and (dest_slot & 0x80000000):
+                                        mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
+                                        replies.append(pack_combat_sub_objects(session, mv_subs))
+                                        self._persist_inventory(session, combat_st)
+                                # Live item lock / unlock (`TimedUse.set_item_locked` 0x879E/0x01)
+                                if (
+                                    rpc is not None
+                                    and combat_st is not None
+                                    and (rpc.interface, rpc.method) == (0x879E, 0x01)
+                                    and len(rpc.payload) >= 12
+                                ):
+                                    from .world_combat import pack_combat_sub_objects
+
+                                    locked_flag = struct.unpack_from("<I", rpc.payload, 0)[0] != 0
+                                    lock_iid = rpc.payload[4:12]
+                                    if lock_iid != b"\x00" * 8:
+                                        lock_subs = combat_st.set_item_locked(lock_iid, locked_flag)
+                                        replies.append(pack_combat_sub_objects(session, lock_subs))
                                 # Quest end-reward selection (`0x8412/0x39`) & submission (`0x86F6/0x05`)
                                 if (
                                     rpc is not None

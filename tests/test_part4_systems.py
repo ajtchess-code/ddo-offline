@@ -211,6 +211,11 @@ class TestPart4OfflineSystems(unittest.TestCase):
                     qspec.bestower_did,
                 )
                 self.assertIn(expected_complete_rpc, raw_claim)
+                # Also closes the native quest reward window via 0x86F6/0x02 (container_iid)
+                expected_close_rpc = (
+                    struct.pack("<BHHI", 0, 0x02, IFACE_QUEST_REWARD, 8) + offer.container_iid[:8]
+                )
+                self.assertIn(expected_close_rpc, raw_claim)
                 self.assertIn("Claimed Bracers of Assistance", _decode_utf16le_strings(raw_claim))
                 self.assertIsNone(session.pending_reward_offer)
                 self.assertTrue(any(nm == "Bracers of Assistance" for _d, nm in cs.registered_items.values()))
@@ -324,6 +329,41 @@ class TestPart4OfflineSystems(unittest.TestCase):
             summary = areas.area_places_summary(area.did)
             self.assertEqual(len(summary), 1)
             self.assertIn("Roderick the Merchant", summary[0])
+
+    def test_live_move_item_slot_and_item_lock_unlock(self) -> None:
+        _, cs = _make_session_and_state()
+        item_a = b"\xc5\xdf\xed\x2b\x04\x00\x29\x03"
+        item_b = b"\xaa\xbb\xcc\xdd\x04\x00\x29\x03"
+        cs.register_item(item_a, 0x7000B8F4, "Rusty Rapier", slot_id=SLOT_BACKPACK_BASE | 4, price=40)
+        cs.register_item(item_b, 0x70002222, "Healing Potion", slot_id=SLOT_BACKPACK_BASE | 8, price=20)
+
+        # Move item_a to empty slot 0x80000029 (Tab 3)
+        mv_subs = cs.move_item_slot(item_a, 0x80000029)
+        self.assertEqual(cs.backpack_slots[0x80000029], item_a)
+        self.assertNotIn(SLOT_BACKPACK_BASE | 4, cs.backpack_slots)
+        raw_mv = b"".join(mv_subs)
+        self.assertIn(struct.pack("<I", 0x80000029), raw_mv)
+        self.assertIn(struct.pack("<BHHI", 0, 0x04, 0x8B9C, 4), raw_mv)
+
+        # Move item_a onto occupied slot 8 -> swaps item_b back to 0x80000029
+        cs.move_item_slot(item_a, SLOT_BACKPACK_BASE | 8)
+        self.assertEqual(cs.backpack_slots[SLOT_BACKPACK_BASE | 8], item_a)
+        self.assertEqual(cs.backpack_slots[0x80000029], item_b)
+
+        # Lock item_a -> sets padlock overlay 0x4100BE77 and blocks selling
+        lock_subs = cs.set_item_locked(item_a, True)
+        self.assertIn(item_a, cs.locked_items)
+        self.assertIn(struct.pack("<I", 0x4100BE77), b"".join(lock_subs))
+        self.assertIsNone(cs.sell_item("Rusty Rapier"))
+
+        # Unlock item_a -> clears padlock and allows selling
+        unlock_subs = cs.set_item_locked(item_a, False)
+        self.assertNotIn(item_a, cs.locked_items)
+        self.assertIn(struct.pack("<I", 0), b"".join(unlock_subs))
+        sold = cs.sell_item("Rusty Rapier")
+        self.assertIsNotNone(sold)
+        assert sold is not None
+        self.assertEqual(sold[2], 20)
 
 
 if __name__ == "__main__":

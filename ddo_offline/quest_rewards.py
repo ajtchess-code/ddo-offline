@@ -28,6 +28,7 @@ IFACE_QUEST_STATE = 0x83B5
 METHOD_QUEST_STATE = 0x73
 IFACE_QUEST_REWARD = 0x86F6
 METHOD_OFFER_REWARD = 0x01
+METHOD_CLOSE_REWARD = 0x02
 METHOD_CHOOSE_REWARD = 0x05
 IFACE_CONTAINER = 0x8412
 METHOD_SELECT_ITEM = 0x39
@@ -263,9 +264,14 @@ def build_reward_offer(
     return offer, subs
 
 
-def build_quest_complete_subs(cs, quest: QuestSpec, completions: int) -> list[bytes]:
-    """Build S->C completion RPC (`0x83B5/0x73`) + completed journal props."""
-    return [
+def build_quest_complete_subs(
+    cs, quest: QuestSpec, completions: int, container_iid: bytes = b""
+) -> list[bytes]:
+    """Build S->C completion RPC (`0x83B5/0x73`), optional reward modal close (`0x86F6/0x02`), + journal props."""
+    subs = [
         build_quest_state_rpc(cs.next_sub_seq(), quest, completed=True),
         *build_quest_journal_subs(cs, quest, QUEST_STATUS_COMPLETED, completions),
     ]
+    if container_iid and len(container_iid) >= 8:
+        subs.append(build_rpc_sub_object(cs.next_sub_seq(), IFACE_QUEST_REWARD, METHOD_CLOSE_REWARD, container_iid[:8]))
+    return subs
