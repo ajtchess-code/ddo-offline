@@ -74,7 +74,14 @@ def item_sub_object(seq: int, item_iid: bytes, op: bytes, body: bytes) -> bytes:
 
 
 def build_store_delivery(
-    cs, item_did: int, owner_iid: bytes, game_time: float, effect: Optional[tuple[str, int, str]] = None
+    cs,
+    item_did: int,
+    owner_iid: bytes,
+    game_time: float,
+    effect: Optional[tuple[str, int, str]] = None,
+    *,
+    item_name: str = "",
+    price: int = 0,
 ) -> list[bytes]:
     """Sub-objects that put a new `item_did` in `cs`'s backpack (cs: LiveZoneCombatState).
 
@@ -89,7 +96,11 @@ def build_store_delivery(
     if body is None:
         return []
     slot = STORE_SLOT_FIRST + (n % (STORE_SLOT_LAST - STORE_SLOT_FIRST + 1))
-    cs.registered_items[iid] = (item_did, "")
+    display_name = item_name or (effect[2] if effect is not None else "")
+    if hasattr(cs, "register_item"):
+        cs.register_item(iid, item_did, display_name, slot_id=SLOT_BACKPACK | slot, price=price)
+    else:
+        cs.registered_items[iid] = (item_did, display_name)
     if effect is not None:
         if not hasattr(cs, "item_effects"):
             cs.item_effects = {}
@@ -100,13 +111,24 @@ def build_store_delivery(
     return subs
 
 
+def remove_item_sub_object(cs, item_iid: bytes) -> bytes:
+    """Build the live `04 04 02 00 <seq> <iid> 6c 01 00` inventory removal sub-object."""
+    return b"\x04\x04\x02\x00" + struct.pack("<H", cs.next_entity_seq(item_iid[:8]) & 0xFFFF) + item_iid[:8] + b"\x6c\x01\x00"
+
+
 def use_store_item(cs, item_iid: bytes) -> Optional[tuple[tuple[str, int, str], list[bytes]]]:
     """Use a delivered consumable: returns its (effect, value, name) and the sub-objects removing it."""
     effects = getattr(cs, "item_effects", {})
     effect = effects.pop(item_iid[:8], None)
     if effect is None:
         return None
-    cs.registered_items.pop(item_iid[:8], None)
+    key = item_iid[:8]
+    cs.registered_items.pop(key, None)
+    if hasattr(cs, "item_prices"):
+        cs.item_prices.pop(key, None)
+    if hasattr(cs, "backpack_slots"):
+        for slot, siid in list(cs.backpack_slots.items()):
+            if siid == key:
+                cs.backpack_slots.pop(slot, None)
     # live: `04 04 <channel> <seq> <iid> 6c 01 00` removes an object; items use channel 2
-    remove = b"\x04\x04\x02\x00" + struct.pack("<H", cs.next_entity_seq(item_iid[:8]) & 0xFFFF) + item_iid[:8] + b"\x6c\x01\x00"
-    return effect, [remove]
+    return effect, [remove_item_sub_object(cs, key)]
