@@ -2094,3 +2094,1110 @@ def parse_places_table(data: bytes) -> list[Place]:
                         continue
         i += 1
     return places
+
+
+# --- Camera presets (client_general.dat 0x08xxxxxx) ----------------------------------------
+
+
+@dataclass(frozen=True)
+class CameraPreset:
+    entity_did: int
+    min_distance: float
+    near_clip: float
+    far_clip: float
+    flags: tuple[int, int, int, int]
+    camera_mode: int
+    body: bytes
+
+
+_CAMERA_MODE_BODY_SIZES = {2: 65, 3: 129, 4: 70}
+
+
+def parse_camera_preset(data: bytes) -> Optional[CameraPreset]:
+    """Decode a 0x08 camera preset record (24-byte header + mode-specific body)."""
+    if len(data) < 24:
+        return None
+    entity_did, min_dist, near_clip, far_clip = struct.unpack_from("<I3f", data, 0)
+    fl0, fl1, fl2, fl3, mode = struct.unpack_from("<4BI", data, 16)
+    expected = _CAMERA_MODE_BODY_SIZES.get(mode)
+    if expected is None or len(data) != 24 + expected:
+        return None
+    return CameraPreset(
+        entity_did=entity_did,
+        min_distance=min_dist,
+        near_clip=near_clip,
+        far_clip=far_clip,
+        flags=(fl0, fl1, fl2, fl3),
+        camera_mode=mode,
+        body=data[24:],
+    )
+
+
+# --- Particle systems (client_general.dat 0x39xxxxxx) --------------------------------------
+
+
+@dataclass(frozen=True)
+class ParticleWaveform:
+    wave_type: int
+    params: tuple[float, ...]
+    extra_flag: int = 0
+    curve_points: tuple[tuple[float, float], ...] = ()
+
+
+@dataclass(frozen=True)
+class ParticleKeyframe:
+    flags: int
+    scale_x: float
+    scale_y: float
+    color: int
+    rotation: float
+    unk: int
+    shape_type: int
+    points: tuple[tuple[float, float, float], ...]
+    waveforms: tuple[ParticleWaveform, ...]
+    time: float
+
+
+@dataclass(frozen=True)
+class ParticleEmitter:
+    name: str
+    max_particles: int
+    keyframes: tuple[ParticleKeyframe, ...]
+    waveforms: tuple[ParticleWaveform, ...]
+
+
+@dataclass(frozen=True)
+class ParticleSystem:
+    tick_rate: float
+    fade_start: float
+    fade_end: float
+    header_flags: int
+    emitters: tuple[ParticleEmitter, ...]
+    has_bounds: bool
+    bounds: tuple[float, float, float, float, float, float]
+    render_type: int
+    render_flag: int
+    material_did: int
+
+
+def _read_particle_waveform(data: bytes, offset: int) -> Optional[tuple[ParticleWaveform, int]]:
+    if offset + 4 > len(data):
+        return None
+    (wt,) = struct.unpack_from("<I", data, offset)
+    offset += 4
+    if wt == 1:
+        if offset + 4 > len(data):
+            return None
+        (val,) = struct.unpack_from("<f", data, offset)
+        return ParticleWaveform(wt, (val,)), offset + 4
+    if 2 <= wt <= 9:
+        if offset + 40 > len(data):
+            return None
+        params = struct.unpack_from("<10f", data, offset)
+        return ParticleWaveform(wt, params), offset + 40
+    if wt == 10:
+        if offset + 49 > len(data):
+            return None
+        params = struct.unpack_from("<11f", data, offset)
+        extra_flag = data[offset + 44]
+        (n_pts,) = struct.unpack_from("<I", data, offset + 45)
+        offset += 49
+        end = offset + n_pts * 8
+        if end > len(data):
+            return None
+        pts = tuple(struct.iter_unpack("<ff", data[offset:end]))
+        return ParticleWaveform(wt, params, extra_flag, pts), end
+    return None
+
+
+def parse_particle_system(data: bytes) -> Optional[ParticleSystem]:
+    """Decode a 0x39 particle system record (header, multi-emitter waveforms/keyframes, bounds, material)."""
+    if len(data) < 31:
+        return None
+    tick_rate = struct.unpack_from("<f", data, 0)[0]
+    fade_start, fade_end, header_flags = struct.unpack_from("<ffI", data, 0x12)
+    n_emit = data[0x1E]
+    offset = 0x1F
+    emitters: list[ParticleEmitter] = []
+    for _ in range(n_emit):
+        wfs: list[ParticleWaveform] = []
+        for count, skip_bytes in ((9, 12), (4, 4), (8, 0)):
+            for _ in range(count):
+                res = _read_particle_waveform(data, offset)
+                if res is None:
+                    return None
+                wf, offset = res
+                wfs.append(wf)
+            if skip_bytes:
+                if offset + skip_bytes > len(data):
+                    return None
+                offset += skip_bytes
+        if offset + 6 > len(data):
+            return None
+        (max_particles,) = struct.unpack_from("<I", data, offset)
+        offset += 6
+        for _ in range(7):
+            res = _read_particle_waveform(data, offset)
+            if res is None:
+                return None
+            wf, offset = res
+            wfs.append(wf)
+        if offset + 16 > len(data):
+            return None
+        offset += 16
+        res = _read_particle_waveform(data, offset)
+        if res is None:
+            return None
+        wf, offset = res
+        wfs.append(wf)
+        if offset + 31 > len(data):
+            return None
+        offset += 26
+        (n_kf,) = struct.unpack_from("<I", data, offset)
+        offset += 5  # u32 n_kf + u8 pad
+        keyframes: list[ParticleKeyframe] = []
+        for _ in range(n_kf):
+            if offset + 32 > len(data):
+                return None
+            kf_flags, sx, sy, color, rot, unk, shape_type, n_pts = struct.unpack_from(
+                "<IffIfIII", data, offset
+            )
+            offset += 32
+            pts_end = offset + n_pts * 12
+            if pts_end > len(data):
+                return None
+            pts = tuple(struct.iter_unpack("<fff", data[offset:pts_end]))
+            offset = pts_end
+            kf_wfs: list[ParticleWaveform] = []
+            for _ in range(3):
+                res = _read_particle_waveform(data, offset)
+                if res is None:
+                    return None
+                kwf, offset = res
+                kf_wfs.append(kwf)
+            if offset + 4 > len(data):
+                return None
+            (kf_time,) = struct.unpack_from("<f", data, offset)
+            offset += 4
+            keyframes.append(
+                ParticleKeyframe(
+                    kf_flags, sx, sy, color, rot, unk, shape_type, pts, tuple(kf_wfs), kf_time
+                )
+            )
+        if offset + 7 > len(data):
+            return None
+        offset += 6
+        name_len = data[offset]
+        offset += 1
+        if offset + name_len > len(data):
+            return None
+        try:
+            name = data[offset : offset + name_len].decode("ascii")
+        except UnicodeDecodeError:
+            name = data[offset : offset + name_len].decode("latin1")
+        offset += name_len
+        emitters.append(ParticleEmitter(name, max_particles, tuple(keyframes), tuple(wfs)))
+    if offset + 38 != len(data):
+        return None
+    has_bounds = bool(data[offset])
+    bounds = struct.unpack_from("<6f", data, offset + 1)
+    render_type, render_flag, material_did, _tail0 = struct.unpack_from("<IBII", data, offset + 25)
+    return ParticleSystem(
+        tick_rate=tick_rate,
+        fade_start=fade_start,
+        fade_end=fade_end,
+        header_flags=header_flags,
+        emitters=tuple(emitters),
+        has_bounds=has_bounds,
+        bounds=bounds,
+        render_type=render_type,
+        render_flag=render_flag,
+        material_did=material_did,
+    )
+
+
+# --- Render materials (client_general.dat 0x2bxxxxxx) --------------------------------------
+
+
+SHADER_API_NAMES: dict[int, str] = {
+    0: "D3D9_SM1",
+    1: "D3D9_SM2",
+    2: "D3D9_SM3",
+    3: "OpenGL_GLSL",
+    4: "D3D10_DXBC",
+}
+
+_UV_MODIFIER_WAVEFORM_COUNTS: dict[int, int] = {1: 2, 2: 1, 3: 2, 5: 7}
+
+
+@dataclass(frozen=True)
+class GlslConstantVar:
+    name: str
+    offset: int
+    size: int
+    flag: int
+
+
+@dataclass(frozen=True)
+class GlslConstantBuffer:
+    name: str
+    byte_size: int
+    register_count: int
+    variables: tuple[GlslConstantVar, ...]
+
+
+@dataclass(frozen=True)
+class GlslShaderBlob:
+    version: int
+    attributes: tuple[int, ...]
+    constant_buffers: tuple[GlslConstantBuffer, ...]
+    samplers: tuple[str, ...]
+    source: str
+
+
+def parse_glsl_shader_blob(blob: bytes) -> Optional[GlslShaderBlob]:
+    """Decode an OpenGL GLSL reflection + source shader blob (API 3 inside 0x2B)."""
+    if len(blob) < 20:
+        return None
+    version, n_attr = struct.unpack_from("<II", blob, 0)
+    offset = 8
+    if offset + n_attr + 4 > len(blob):
+        return None
+    attrs = tuple(blob[offset : offset + n_attr])
+    offset += n_attr
+    (n_cb,) = struct.unpack_from("<I", blob, offset)
+    offset += 4
+    cbufs: list[GlslConstantBuffer] = []
+    for _ in range(n_cb):
+        res = _read_packed_u16(blob, offset)
+        if res is None:
+            return None
+        nlen, offset = res
+        if offset + nlen + 12 > len(blob):
+            return None
+        try:
+            cname = blob[offset : offset + nlen].decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        offset += nlen
+        csize, n_regs, n_vars = struct.unpack_from("<III", blob, offset)
+        offset += 12
+        vars_: list[GlslConstantVar] = []
+        for _ in range(n_vars):
+            res = _read_packed_u16(blob, offset)
+            if res is None:
+                return None
+            vlen, offset = res
+            if offset + vlen + 9 > len(blob):
+                return None
+            try:
+                vname = blob[offset : offset + vlen].decode("ascii")
+            except UnicodeDecodeError:
+                return None
+            offset += vlen
+            voff, vsz = struct.unpack_from("<II", blob, offset)
+            vfl = blob[offset + 8]
+            offset += 9
+            vars_.append(GlslConstantVar(vname, voff, vsz, vfl))
+        cbufs.append(GlslConstantBuffer(cname, csize, n_regs, tuple(vars_)))
+    if offset + 4 > len(blob):
+        return None
+    (n_samp,) = struct.unpack_from("<I", blob, offset)
+    offset += 4
+    samplers: list[str] = []
+    for _ in range(n_samp):
+        res = _read_packed_u16(blob, offset)
+        if res is None:
+            return None
+        slen, offset = res
+        if offset + slen > len(blob):
+            return None
+        try:
+            samplers.append(blob[offset : offset + slen].decode("ascii"))
+        except UnicodeDecodeError:
+            return None
+        offset += slen
+    if offset + 4 > len(blob):
+        return None
+    (src_len,) = struct.unpack_from("<I", blob, offset)
+    offset += 4
+    if offset + src_len != len(blob):
+        return None
+    source = blob[offset:].decode("ascii", errors="replace")
+    return GlslShaderBlob(version, attrs, tuple(cbufs), tuple(samplers), source)
+
+
+@dataclass(frozen=True)
+class RenderMaterialProperty:
+    key: int
+    family: int
+    value_type: int
+    value: int | tuple[float, ...] | ParticleWaveform
+    bindings: tuple[tuple[int, int, int, int], ...]
+    flag: int
+
+
+@dataclass(frozen=True)
+class RenderMaterialShaderPass:
+    api: int
+    vertex_shader: bytes
+    pixel_shader: bytes
+
+
+@dataclass(frozen=True)
+class RenderMaterialTextureStage:
+    name: str
+    texture_did: int
+    state: bytes
+
+
+@dataclass(frozen=True)
+class RenderMaterialUvModifier:
+    mod_type: int
+    stage: int
+    waveforms: tuple[ParticleWaveform, ...]
+
+
+@dataclass(frozen=True)
+class RenderMaterialTechnique:
+    flags: int
+    caps_lo: int
+    caps_hi: int
+    unk: int
+    passes: tuple[RenderMaterialShaderPass, ...]
+    texture_stages: tuple[RenderMaterialTextureStage, ...]
+    uv_modifiers: tuple[RenderMaterialUvModifier, ...]
+    render_state: bytes
+
+
+@dataclass(frozen=True)
+class RenderMaterial:
+    did: int
+    version: int
+    properties: tuple[RenderMaterialProperty, ...]
+    techniques: tuple[RenderMaterialTechnique, ...]
+
+
+def parse_render_material(data: bytes) -> Optional[RenderMaterial]:
+    """Decode a 0x2B render material record (properties, techniques, multi-API shaders, texture stages, UV modifiers)."""
+    if len(data) < 16:
+        return None
+    did, version, n_props = struct.unpack_from("<III", data, 0)
+    if (did >> 24) != 0x2B:
+        return None
+    offset = 12
+    props: list[RenderMaterialProperty] = []
+    for _ in range(n_props):
+        if offset + 10 > len(data):
+            return None
+        key, family, vtype = struct.unpack_from("<IHI", data, offset)
+        offset += 10
+        value: int | tuple[float, ...] | ParticleWaveform
+        if vtype == 4:
+            if offset + 4 > len(data):
+                return None
+            (value,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+        elif vtype == 16:
+            if offset + 16 > len(data):
+                return None
+            value = struct.unpack_from("<4f", data, offset)
+            offset += 16
+        elif vtype == 64:
+            res = _read_particle_waveform(data, offset)
+            if res is None:
+                return None
+            value, offset = res
+        else:
+            return None
+        if offset + 4 > len(data):
+            return None
+        (n_bind,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        bind_end = offset + n_bind * 12
+        if bind_end + 1 > len(data):
+            return None
+        bindings = tuple(struct.iter_unpack("<HHII", data[offset:bind_end]))
+        flag = data[bind_end]
+        offset = bind_end + 1
+        props.append(RenderMaterialProperty(key, family, vtype, value, bindings, flag))
+
+    if offset + 4 > len(data):
+        return None
+    (n_tech,) = struct.unpack_from("<I", data, offset)
+    offset += 4
+    techniques: list[RenderMaterialTechnique] = []
+    for _ in range(n_tech):
+        if offset + 20 > len(data):
+            return None
+        tflags, caps_lo, caps_hi, unk, n_passes = struct.unpack_from("<5I", data, offset)
+        offset += 20
+        passes: list[RenderMaterialShaderPass] = []
+        for _ in range(n_passes):
+            if offset + 8 > len(data):
+                return None
+            api, vs_len = struct.unpack_from("<II", data, offset)
+            offset += 8
+            if api not in SHADER_API_NAMES or offset + vs_len + 4 > len(data):
+                return None
+            vs = data[offset : offset + vs_len]
+            offset += vs_len
+            (ps_len,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            if offset + ps_len > len(data):
+                return None
+            ps = data[offset : offset + ps_len]
+            offset += ps_len
+            passes.append(RenderMaterialShaderPass(api, vs, ps))
+        if offset + 4 > len(data):
+            return None
+        (n_stages,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        stages: list[RenderMaterialTextureStage] = []
+        for _ in range(n_stages):
+            res = _read_packed_u16(data, offset)
+            if res is None:
+                return None
+            slen, offset = res
+            if offset + slen + 40 > len(data):
+                return None
+            try:
+                sname = data[offset : offset + slen].decode("ascii")
+            except UnicodeDecodeError:
+                sname = data[offset : offset + slen].decode("latin1")
+            offset += slen
+            (tex_did,) = struct.unpack_from("<I", data, offset)
+            st_bytes = data[offset + 4 : offset + 40]
+            offset += 40
+            stages.append(RenderMaterialTextureStage(sname, tex_did, st_bytes))
+        if offset + 4 > len(data):
+            return None
+        (n_uv,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        uv_mods: list[RenderMaterialUvModifier] = []
+        for _ in range(n_uv):
+            if offset + 5 > len(data):
+                return None
+            mtype = data[offset]
+            (mstage,) = struct.unpack_from("<I", data, offset + 1)
+            offset += 5
+            n_wf = _UV_MODIFIER_WAVEFORM_COUNTS.get(mtype)
+            if n_wf is None:
+                return None
+            mwfs: list[ParticleWaveform] = []
+            for _ in range(n_wf):
+                res = _read_particle_waveform(data, offset)
+                if res is None:
+                    return None
+                mwf, offset = res
+                mwfs.append(mwf)
+            uv_mods.append(RenderMaterialUvModifier(mtype, mstage, tuple(mwfs)))
+        if offset + 47 > len(data):
+            return None
+        render_state = data[offset : offset + 47]
+        offset += 47
+        techniques.append(
+            RenderMaterialTechnique(
+                tflags, caps_lo, caps_hi, unk, tuple(passes), tuple(stages), tuple(uv_mods), render_state
+            )
+        )
+    if offset != len(data):
+        return None
+    return RenderMaterial(did, version, tuple(props), tuple(techniques))
+
+
+# --- UI window / panel layouts (client_local_*.dat 0x22xxxxxx) -----------------------------
+
+
+@dataclass(frozen=True)
+class UiWindowSubItem:
+    tag: int
+    payload: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class UiWindowState:
+    state_id: int
+    header: bytes
+    properties: tuple[tuple[int, Any], ...]
+    sub_items: tuple[UiWindowSubItem, ...]
+
+
+@dataclass(frozen=True)
+class UiWindowElement:
+    element_id: int
+    base_element_id: int
+    flag: int
+    x: int
+    y: int
+    width: int
+    height: int
+    z_order: int
+    properties: tuple[tuple[int, Any], ...]
+    sub_items: tuple[UiWindowSubItem, ...]
+    flags: int
+    ref_element_id: int
+    ref_layout_did: int
+    anchors: tuple[int, int, int, int]
+    states: tuple[UiWindowState, ...]
+    children: tuple["UiWindowElement", ...]
+
+
+@dataclass(frozen=True)
+class UiWindowLayout:
+    did: int
+    canvas_width: int
+    canvas_height: int
+    version: int
+    roots: tuple[UiWindowElement, ...]
+
+
+def _read_ui_window_sub_item(
+    data: bytes, offset: int, *, tag5_has_path: bool
+) -> Optional[tuple[UiWindowSubItem, int]]:
+    if offset + 8 > len(data):
+        return None
+    t1, t2 = struct.unpack_from("<II", data, offset)
+    if t1 != t2:
+        return None
+    offset += 8
+    if t1 == 2:
+        if offset + 4 > len(data):
+            return None
+        (did,) = struct.unpack_from("<I", data, offset)
+        return UiWindowSubItem(t1, (did,)), offset + 4
+    if t1 == 3:
+        if offset + 13 > len(data):
+            return None
+        dur, mode, loop, nf = struct.unpack_from("<fIBI", data, offset)
+        offset += 13
+        end = offset + nf * 4
+        if end > len(data):
+            return None
+        frames = struct.unpack_from(f"<{nf}I", data, offset)
+        return UiWindowSubItem(t1, (dur, mode, loop, frames)), end
+    if t1 == 4:
+        if offset + 12 > len(data):
+            return None
+        did, w, h = struct.unpack_from("<III", data, offset)
+        return UiWindowSubItem(t1, (did, w, h)), offset + 12
+    if t1 == 5:
+        if offset + 8 > len(data):
+            return None
+        did, mode = struct.unpack_from("<II", data, offset)
+        offset += 8
+        path = ""
+        if tag5_has_path:
+            res = _read_packed_u16(data, offset)
+            if res is None:
+                return None
+            slen, offset = res
+            if offset + slen > len(data):
+                return None
+            path = data[offset : offset + slen].decode("latin1")
+            offset += slen
+        return UiWindowSubItem(t1, (did, mode, path)), offset
+    if t1 in (6, 7, 10):
+        if offset + 8 > len(data):
+            return None
+        a, b = struct.unpack_from("<If", data, offset)
+        return UiWindowSubItem(t1, (a, b)), offset + 8
+    if t1 == 8:
+        if offset + 8 > len(data):
+            return None
+        a, b = struct.unpack_from("<ff", data, offset)
+        return UiWindowSubItem(t1, (a, b)), offset + 8
+    if t1 == 9:
+        if offset + 4 > len(data):
+            return None
+        (did,) = struct.unpack_from("<I", data, offset)
+        return UiWindowSubItem(t1, (did,)), offset + 4
+    if t1 == 11:
+        if offset + 12 > len(data):
+            return None
+        vals = struct.unpack_from("<3f", data, offset)
+        return UiWindowSubItem(t1, vals), offset + 12
+    if t1 == 12:
+        if offset + 4 > len(data):
+            return None
+        (u0,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        res = _read_packed_u16(data, offset)
+        if res is None:
+            return None
+        slen, offset = res
+        if offset + slen + 1 > len(data):
+            return None
+        path = data[offset : offset + slen].decode("latin1")
+        flag = data[offset + slen]
+        return UiWindowSubItem(t1, (u0, path, flag)), offset + slen + 1
+    if t1 == 14:
+        if offset + 12 > len(data):
+            return None
+        vals = struct.unpack_from("<3I", data, offset)
+        return UiWindowSubItem(t1, vals), offset + 12
+    return None
+
+
+def _read_ui_window_props_and_subs(
+    data: bytes,
+    offset: int,
+    prop_defs: dict[int, Any],
+    *,
+    tag5_has_path: bool,
+) -> Optional[tuple[tuple[tuple[int, Any], ...], tuple[UiWindowSubItem, ...], int]]:
+    from .weenie_reader import decode_property_value
+
+    res = _read_packed_u16(data, offset)
+    if res is None:
+        return None
+    n_props, offset = res
+    props: list[tuple[int, Any]] = []
+    for _ in range(n_props):
+        if offset + 8 > len(data):
+            return None
+        p1, p2 = struct.unpack_from("<II", data, offset)
+        if p1 != p2:
+            return None
+        offset += 8
+        pdef = prop_defs.get(p1)
+        if pdef is None:
+            return None
+        val, new_offset = decode_property_value(data, offset, pdef, prop_defs)
+        if new_offset <= offset and pdef.data_type not in (6, 16, 17):
+            return None
+        offset = new_offset
+        props.append((p1, val))
+    res = _read_packed_u16(data, offset)
+    if res is None:
+        return None
+    n_subs, offset = res
+    subs: list[UiWindowSubItem] = []
+    for _ in range(n_subs):
+        sres = _read_ui_window_sub_item(data, offset, tag5_has_path=tag5_has_path)
+        if sres is None:
+            return None
+        item, offset = sres
+        subs.append(item)
+    return tuple(props), tuple(subs), offset
+
+
+def _parse_ui_window_element(
+    data: bytes,
+    offset: int,
+    prop_defs: dict[int, Any],
+    *,
+    tag5_has_path: bool,
+    depth: int = 0,
+) -> Optional[tuple[UiWindowElement, int]]:
+    if depth > 64 or offset + 31 > len(data):
+        return None
+    elem_id, base_id = struct.unpack_from("<II", data, offset)
+    flag = data[offset + 8]
+    x, y, w, h, z = struct.unpack_from("<iiiiI", data, offset + 9)
+    offset += 31  # 8 + 1 + 20 + 2 (ua, ub)
+    ps = _read_ui_window_props_and_subs(data, offset, prop_defs, tag5_has_path=tag5_has_path)
+    if ps is None:
+        return None
+    props, subs, offset = ps
+    if offset + 40 > len(data):
+        return None
+    _unk_after, elem_id2, eflags, ref_elem, ref_layout, _unk2 = struct.unpack_from(
+        "<6I", data, offset
+    )
+    if elem_id2 != elem_id:
+        return None
+    anchors = struct.unpack_from("<4I", data, offset + 24)
+    offset += 40
+    if offset + 1 > len(data):
+        return None
+    offset += 1  # state table version byte
+    res = _read_packed_u16(data, offset)
+    if res is None:
+        return None
+    n_states, offset = res
+    states: list[UiWindowState] = []
+    for _ in range(n_states):
+        if offset + 31 > len(data):
+            return None
+        s1, s2 = struct.unpack_from("<II", data, offset)
+        if s1 != s2:
+            return None
+        st_hdr = data[offset + 8 : offset + 31]
+        offset += 31
+        sps = _read_ui_window_props_and_subs(data, offset, prop_defs, tag5_has_path=tag5_has_path)
+        if sps is None:
+            return None
+        st_props, st_subs, offset = sps
+        states.append(UiWindowState(s1, st_hdr, st_props, st_subs))
+    if offset + 1 > len(data):
+        return None
+    offset += 1  # child list version byte
+    res = _read_packed_u16(data, offset)
+    if res is None:
+        return None
+    n_children, offset = res
+    children: list[UiWindowElement] = []
+    for _ in range(n_children):
+        cres = _parse_ui_window_element(
+            data, offset, prop_defs, tag5_has_path=tag5_has_path, depth=depth + 1
+        )
+        if cres is None:
+            return None
+        child, offset = cres
+        children.append(child)
+    return (
+        UiWindowElement(
+            element_id=elem_id,
+            base_element_id=base_id,
+            flag=flag,
+            x=x,
+            y=y,
+            width=w,
+            height=h,
+            z_order=z,
+            properties=props,
+            sub_items=subs,
+            flags=eflags,
+            ref_element_id=ref_elem,
+            ref_layout_did=ref_layout,
+            anchors=anchors,
+            states=tuple(states),
+            children=tuple(children),
+        ),
+        offset,
+    )
+
+
+def parse_ui_window_layout(
+    data: bytes, prop_defs: dict[int, Any]
+) -> Optional[UiWindowLayout]:
+    """Decode a 0x22 UI window/panel layout record (recursive widgets, properties, states, and sub-items).
+
+    `prop_defs` is the Master PropertyList dict from `property_schema.load_ddo_property_definitions`.
+    """
+    if len(data) < 14:
+        return None
+    did, canvas_w, canvas_h = struct.unpack_from("<III", data, 0)
+    if (did >> 24) != 0x22:
+        return None
+    version = data[12]
+    for tag5_has_path in (True, False):
+        res = _read_packed_u16(data, 13)
+        if res is None:
+            return None
+        n_roots, offset = res
+        roots: list[UiWindowElement] = []
+        ok = True
+        for _ in range(n_roots):
+            eres = _parse_ui_window_element(
+                data, offset, prop_defs, tag5_has_path=tag5_has_path
+            )
+            if eres is None:
+                ok = False
+                break
+            elem, offset = eres
+            roots.append(elem)
+        if ok and offset == len(data):
+            return UiWindowLayout(did, canvas_w, canvas_h, version, tuple(roots))
+    return None
+
+
+# --- Localization, taboo filter, name rules, and Huffman tables ----------------------------
+
+
+@dataclass(frozen=True)
+class TabooListMeta:
+    name: str
+    mode: int
+    flags: int
+
+
+@dataclass(frozen=True)
+class TabooFilter:
+    did: int
+    lists: tuple[TabooListMeta, ...]
+    sections: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def parse_taboo_filter(data: bytes) -> Optional[TabooFilter]:
+    """Decode the 0x0EBADA55 profanity / taboo word filter in client_local_*.dat."""
+    if len(data) < 10:
+        return None
+    did, n_lists = struct.unpack_from("<II", data, 0)
+    if did != 0x0EBADA55:
+        return None
+    offset = 8
+    lists: list[TabooListMeta] = []
+    for _ in range(n_lists):
+        if offset >= len(data):
+            return None
+        slen = data[offset]
+        offset += 1
+        if offset + slen + 8 > len(data):
+            return None
+        try:
+            name = data[offset : offset + slen].decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        offset += slen
+        mode, flags = struct.unpack_from("<II", data, offset)
+        offset += 8
+        lists.append(TabooListMeta(name, mode, flags))
+    if offset + 2 > len(data):
+        return None
+    _tag, n_sections = data[offset], data[offset + 1]
+    offset += 2
+    sections: list[tuple[str, tuple[str, ...]]] = []
+    for _ in range(n_sections):
+        if offset >= len(data):
+            return None
+        slen = data[offset]
+        offset += 1
+        if offset + slen + 4 > len(data):
+            return None
+        try:
+            sec_name = data[offset : offset + slen].decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        offset += slen
+        (word_count,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        words: list[str] = []
+        for _ in range(word_count):
+            res = _read_packed_u16(data, offset)
+            if res is None:
+                return None
+            wlen, offset = res
+            end = offset + wlen * 2
+            if end > len(data):
+                return None
+            try:
+                words.append(data[offset:end].decode("utf-16-le"))
+            except UnicodeDecodeError:
+                return None
+            offset = end
+        sections.append((sec_name, tuple(words)))
+    if offset != len(data):
+        return None
+    return TabooFilter(did, tuple(lists), tuple(sections))
+
+
+@dataclass(frozen=True)
+class LocaleRules:
+    version: int
+    radix: int
+    u2: int
+    grouping_size: int
+    digits: str
+    decimal_separator: str
+    thousands_separator: str
+    negative_format: str
+    empty_tag: str
+    grammar_flag: int
+    grammar_tags: tuple[str, ...]
+    font_did: int
+
+
+def _read_utf16_packed(data: bytes, offset: int) -> Optional[tuple[str, int]]:
+    res = _read_packed_u16(data, offset)
+    if res is None:
+        return None
+    clen, offset = res
+    end = offset + clen * 2
+    if end > len(data):
+        return None
+    try:
+        return data[offset:end].decode("utf-16-le"), end
+    except UnicodeDecodeError:
+        return None
+
+
+def parse_locale_rules(data: bytes) -> Optional[LocaleRules]:
+    """Decode the 0x58000000 locale number/grammar formatting record in client_local_*.dat."""
+    if len(data) < 23:
+        return None
+    version, radix, u2, _b8, grouping_size, _b10 = struct.unpack_from("<IHHBBB", data, 0)
+    offset = 11
+    lead: list[str] = []
+    for _ in range(5):
+        res = _read_utf16_packed(data, offset)
+        if res is None:
+            return None
+        s, offset = res
+        lead.append(s)
+    if offset + 4 > len(data):
+        return None
+    (grammar_flag,) = struct.unpack_from("<I", data, offset)
+    offset += 4
+    grammar_tags: list[str] = []
+    for _ in range(5):
+        res = _read_utf16_packed(data, offset)
+        if res is None:
+            return None
+        s, offset = res
+        grammar_tags.append(s)
+    if offset + 12 != len(data):
+        return None
+    font_did, _z0, _z1 = struct.unpack_from("<III", data, offset)
+    return LocaleRules(
+        version=version,
+        radix=radix,
+        u2=u2,
+        grouping_size=grouping_size,
+        digits=lead[0],
+        decimal_separator=lead[1],
+        thousands_separator=lead[2],
+        negative_format=lead[3],
+        empty_tag=lead[4],
+        grammar_flag=grammar_flag,
+        grammar_tags=tuple(grammar_tags),
+        font_did=font_did,
+    )
+
+
+@dataclass(frozen=True)
+class NameCharRule:
+    mask: int
+    allowed_chars: str
+    ranges: tuple[tuple[int, ...], ...]
+
+
+@dataclass(frozen=True)
+class NameRuleSection:
+    language_id: int
+    params: tuple[int, ...]
+    digraphs: tuple[str, ...]
+    extra_chars_a: str
+    extra_chars_b: str
+    rules: tuple[NameCharRule, ...]
+    property_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class NameRules:
+    did: int
+    version: int
+    sections: tuple[NameRuleSection, ...]
+
+
+def parse_name_rules(data: bytes) -> Optional[NameRules]:
+    """Decode the 0x0E200000 character-name validation rules record in client_general.dat."""
+    if len(data) < 6:
+        return None
+    did, version, n_sections = struct.unpack_from("<IBB", data, 0)
+    if did != 0x0E200000:
+        return None
+    offset = 6
+    sections: list[NameRuleSection] = []
+    for _ in range(n_sections):
+        if offset + 36 > len(data):
+            return None
+        vals = struct.unpack_from("<9I", data, offset)
+        offset += 36
+        n_digraphs = vals[8]
+        digraphs: list[str] = []
+        for _ in range(n_digraphs):
+            res = _read_utf16_packed(data, offset)
+            if res is None:
+                return None
+            s, offset = res
+            digraphs.append(s)
+        res = _read_utf16_packed(data, offset)
+        if res is None:
+            return None
+        extra_a, offset = res
+        res = _read_utf16_packed(data, offset)
+        if res is None:
+            return None
+        extra_b, offset = res
+        if offset + 2 > len(data):
+            return None
+        _tbl_ver, n_rules = data[offset], data[offset + 1]
+        offset += 2
+        rules: list[NameCharRule] = []
+        for _ in range(n_rules):
+            if offset + 4 > len(data):
+                return None
+            (mask,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            res = _read_utf16_packed(data, offset)
+            if res is None:
+                return None
+            allowed, offset = res
+            if offset + 4 > len(data):
+                return None
+            (n_ranges,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            ranges: list[tuple[int, ...]] = []
+            for _ in range(n_ranges):
+                rres = _read_packed_u16(data, offset)
+                if rres is None:
+                    return None
+                rlen, offset = rres
+                end = offset + rlen * 2
+                if end > len(data):
+                    return None
+                ranges.append(struct.unpack_from(f"<{rlen}H", data, offset))
+                offset = end
+            rules.append(NameCharRule(mask, allowed, tuple(ranges)))
+        if offset + 5 > len(data):
+            return None
+        offset += 1  # tail version byte
+        (n_props,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        props_end = offset + n_props * 4
+        if props_end + 1 > len(data):
+            return None
+        prop_ids = struct.unpack_from(f"<{n_props}I", data, offset)
+        offset = props_end + 1  # trailing byte
+        sections.append(
+            NameRuleSection(
+                language_id=vals[0],
+                params=vals[1:8],
+                digraphs=tuple(digraphs),
+                extra_chars_a=extra_a,
+                extra_chars_b=extra_b,
+                rules=tuple(rules),
+                property_ids=prop_ids,
+            )
+        )
+    if offset != len(data):
+        return None
+    return NameRules(did, version, tuple(sections))
+
+
+@dataclass(frozen=True)
+class CompressionTable:
+    guid_a: bytes
+    guid_b: bytes
+    target_did: int
+    has_table: bool
+    node_count: int
+    payload: bytes
+
+
+def parse_compression_table(data: bytes) -> Optional[CompressionTable]:
+    """Decode a 0x0E010000..02 static packet compression table or descriptor in client_general.dat."""
+    if len(data) < 44:
+        return None
+    guid_a = data[0:16]
+    guid_b = data[16:32]
+    target_did, has_table, table_bytes = struct.unpack_from("<III", data, 32)
+    if has_table not in (0, 1):
+        return None
+    if 44 + table_bytes != len(data):
+        return None
+    node_count = 0
+    if has_table:
+        if table_bytes < 4:
+            return None
+        (node_count,) = struct.unpack_from("<I", data, 44)
+    return CompressionTable(
+        guid_a=guid_a,
+        guid_b=guid_b,
+        target_did=target_did,
+        has_table=bool(has_table),
+        node_count=node_count,
+        payload=data[44:],
+    )

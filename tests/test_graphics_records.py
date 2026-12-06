@@ -323,3 +323,117 @@ def test_appearance_table_ui_layout_font_keymap_action_map_and_ui_scene():
     assert parsed_sc.nodes[0].properties == ((2, 35.0),)
     assert parsed_sc.nodes[1].link_id == 2 and parsed_sc.nodes[1].entity_did == 0x470003E6
     assert G.parse_ui_scene(scene_bytes[:-1], schema=mini_schema) is None
+
+
+def test_camera_particles_materials_ui_and_locale():
+    # 0x08 CameraPreset (mode 2 = 24 + 65B)
+    cam_data = struct.pack("<I3f4BI", 0x47000376, 1.0, 0.1, 2000.0, 0, 0, 1, 0, 2) + bytes(65)
+    cam = G.parse_camera_preset(cam_data)
+    assert cam is not None and cam.camera_mode == 2 and cam.entity_did == 0x47000376
+    assert G.parse_camera_preset(cam_data[:-1]) is None
+
+    # 0x39 ParticleSystem (1 emitter, 1 keyframe with 1 vec3 point + curve waveform wt=10)
+    wf1 = struct.pack("<If", 1, 0.5)
+    wf10 = struct.pack("<I11fBI2f", 10, *([0.0] * 11), 1, 1, 1.5, 100.0)
+    ps = struct.pack("<f14sffIB", 0.1, bytes(14), 40.0, 60.0, 1, 1)
+    ps += wf1 * 9 + bytes(12)
+    ps += wf1 * 4 + bytes(4)
+    ps += wf1 * 8 + struct.pack("<IH", 500, 0)
+    ps += wf1 * 7 + bytes(16)
+    ps += wf10 + bytes(26)
+    ps += struct.pack("<IB", 1, 0)  # 1 keyframe
+    ps += struct.pack("<IffIfIII3f", 0x770, 1.0, 1.0, 0xFFFFFFFF, 0.0, 2, 1, 1, 1.0, 2.0, 3.0)
+    ps += wf1 * 3 + struct.pack("<f", 0.25)
+    ps += bytes(6) + struct.pack("<B", 4) + b"Fire"
+    ps += struct.pack("<B6fIBII", 1, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 5, 1, 0x3100000F, 0)
+    parsed_ps = G.parse_particle_system(ps)
+    assert parsed_ps is not None and len(parsed_ps.emitters) == 1
+    assert parsed_ps.emitters[0].name == "Fire" and parsed_ps.emitters[0].max_particles == 500
+    assert parsed_ps.emitters[0].keyframes[0].points == ((1.0, 2.0, 3.0),)
+    assert parsed_ps.material_did == 0x3100000F
+    assert G.parse_particle_system(ps[:-1]) is None
+
+    # 0x2B RenderMaterial + GLSL shader blob
+    glsl_src = b"#version 110\nvoid main(){}"
+    glsl_blob = (
+        struct.pack("<II", 2, 1) + b"\x01"
+        + struct.pack("<IB", 1, 11) + b"VSConstants" + struct.pack("<III", 64, 4, 1)
+        + struct.pack("<B", 4) + b"c_M0" + struct.pack("<IIB", 0, 64, 1)
+        + struct.pack("<IB", 1, 6) + b"Samp_0"
+        + struct.pack("<I", len(glsl_src)) + glsl_src
+    )
+    parsed_glsl = G.parse_glsl_shader_blob(glsl_blob)
+    assert parsed_glsl is not None and parsed_glsl.samplers == ("Samp_0",)
+    assert parsed_glsl.constant_buffers[0].variables[0].name == "c_M0"
+    assert parsed_glsl.source == "#version 110\nvoid main(){}"
+    assert G.parse_glsl_shader_blob(glsl_blob[:-1]) is None
+
+    mat = struct.pack("<III", 0x2B000001, 0, 1)
+    mat += struct.pack("<IHII", 0x0BB8, 0x0BB8, 4, 0x4000000F) + struct.pack("<IHHIIB", 1, 0, 0x0BB8, 0, 0, 0)
+    mat += struct.pack("<I", 1)  # 1 technique
+    mat += struct.pack("<5I", 0, 0x20000, 0, 0, 1)  # 1 pass
+    mat += struct.pack("<II", 3, len(glsl_blob)) + glsl_blob + struct.pack("<I", 0)
+    mat += struct.pack("<IB", 1, 4) + b"Diff" + struct.pack("<I", 0x40000049) + bytes(36)
+    mat += struct.pack("<IBI", 1, 2, 0) + wf1  # 1 UV modifier (type 2 = 1 wf)
+    mat += bytes(47)
+    parsed_mat = G.parse_render_material(mat)
+    assert parsed_mat is not None and len(parsed_mat.properties) == 1
+    assert parsed_mat.techniques[0].passes[0].api == 3
+    assert parsed_mat.techniques[0].texture_stages[0].name == "Diff"
+    assert len(parsed_mat.techniques[0].uv_modifiers) == 1
+    assert G.parse_render_material(mat[:-1]) is None
+
+    # 0x22 UiWindowLayout (root with 1 prop, tag-5 sub-item with path, 1 state, 0 children)
+    from ddo_offline.property_schema import PropertyDefinition
+    pdefs = {0x1B4: PropertyDefinition(0x1B4, "UICore_Element_hide", 1, 0, 0, 0, 0, [])}
+    ui = struct.pack("<IIIBB", 0x22000001, 1024, 768, 1, 1)
+    ui += struct.pack("<IIBiiiiIBB", 0x10000100, 0, 0, 10, 20, 300, 200, 5, 1, 0)
+    ui += struct.pack("<BIIB", 1, 0x1B4, 0x1B4, 1)  # 1 Bool prop
+    ui += struct.pack("<BIIIIB", 1, 5, 5, 0x41000001, 3, 4) + b"test"  # 1 sub-item (tag 5)
+    ui += struct.pack("<6I4I", 0, 0x10000100, 3, 0, 0, 0, 1, 1, 1, 1)
+    ui += struct.pack("<BBII", 1, 1, 1, 1) + bytes(23) + b"\x00\x00"  # 1 state
+    ui += b"\x01\x00"  # 0 children
+    parsed_ui = G.parse_ui_window_layout(ui, pdefs)
+    assert parsed_ui is not None and parsed_ui.canvas_width == 1024
+    assert parsed_ui.roots[0].properties == ((0x1B4, True),)
+    assert parsed_ui.roots[0].sub_items[0].payload == (0x41000001, 3, "test")
+    assert len(parsed_ui.roots[0].states) == 1
+    assert G.parse_ui_window_layout(ui[:-1], pdefs) is None
+
+    # 0x0EBADA55 TabooFilter
+    tab = struct.pack("<IIB", 0x0EBADA55, 1, 4) + b"chat" + struct.pack("<IIBB", 1, 2, 1, 1)
+    tab += struct.pack("<B", 5) + b"w.txt" + struct.pack("<IB", 1, 3) + "bad".encode("utf-16-le")
+    parsed_tab = G.parse_taboo_filter(tab)
+    assert parsed_tab is not None and parsed_tab.sections == (("w.txt", ("bad",)),)
+    assert G.parse_taboo_filter(tab[:-1]) is None
+
+    # 0x58000000 LocaleRules
+    def w16(s: str) -> bytes:
+        return struct.pack("<B", len(s)) + s.encode("utf-16-le")
+
+    loc = struct.pack("<IHHBBB", 1, 10, 5, 0, 3, 0)
+    loc += w16("0123456789") + w16(".") + w16(",") + w16("-%s") + w16("")
+    loc += struct.pack("<I", 1) + w16("v") + w16("mfnp") + w16("s") + w16("mn") + w16("fn")
+    loc += struct.pack("<III", 0x42000010, 0, 0)
+    parsed_loc = G.parse_locale_rules(loc)
+    assert parsed_loc is not None and parsed_loc.decimal_separator == "." and parsed_loc.font_did == 0x42000010
+    assert G.parse_locale_rules(loc[:-1]) is None
+
+    # 0x0E200000 NameRules
+    nr = struct.pack("<IBB9I", 0x0E200000, 1, 1, 1, 23, 0, 104, 2, 3, 4, 5, 1)
+    nr += w16("th") + w16("") + w16("") + struct.pack("<BB", 1, 1)
+    nr += struct.pack("<I", 1) + w16("'") + struct.pack("<IBHH", 1, 2, 0x0080, 0xFFFF)
+    nr += struct.pack("<BIIB", 1, 1, 0x10000008, 0)
+    parsed_nr = G.parse_name_rules(nr)
+    assert parsed_nr is not None and parsed_nr.sections[0].digraphs == ("th",)
+    assert parsed_nr.sections[0].rules[0].allowed_chars == "'"
+    assert G.parse_name_rules(nr[:-1]) is None
+
+    # 0x0E010000..02 CompressionTable
+    ct_desc = b"\x01" * 16 + b"\x02" * 16 + struct.pack("<III", 0x0E010001, 0, 0)
+    parsed_ct = G.parse_compression_table(ct_desc)
+    assert parsed_ct is not None and not parsed_ct.has_table and parsed_ct.target_did == 0x0E010001
+    ct_full = b"\x01" * 16 + b"\x02" * 16 + struct.pack("<IIII", 0x0E010001, 1, 8, 65000) + b"\xAA\xBB\xCC\xDD"
+    parsed_ct2 = G.parse_compression_table(ct_full)
+    assert parsed_ct2 is not None and parsed_ct2.has_table and parsed_ct2.node_count == 65000
+    assert G.parse_compression_table(ct_full[:-1]) is None

@@ -206,3 +206,26 @@ def test_dialogue_flow():
     lookup = {(0x25007E5A, 7): "Welcome!", (0x25007E5A, 8): "Goodbye."}
     assert dialogue_flow(label + npc + opt + goto, lookup) == [
         ("label", "hello"), ("npc", "Welcome!"), ("option", "Goodbye."), ("goto", "hello")]
+
+
+def test_property_group_table_and_package_singleton():
+    from ddo_offline.gamelogic_records import parse_package_singleton, parse_property_group_table
+
+    # 0x43001000 PropertyGroupTable
+    pg = struct.pack("<BBIBB", 1, 1, 0x10000001, 1, 1)
+    pg += struct.pack("<IIB", 0x100004AC, 2, 1)
+    pg += struct.pack("<BIIIBB", 1, 0x100004AC, 0, 0x100004AD, 1, 0)
+    parsed_pg = parse_property_group_table(pg)
+    assert parsed_pg is not None and len(parsed_pg.groups) == 1
+    assert parsed_pg.groups[0].entries[0].prop_id == 0x100004AC
+    assert parsed_pg.groups[0].sub_triples == ((0x100004AC, 0, 0x100004AD),)
+    assert parse_property_group_table(pg[:-1]) is None
+
+    # 0x76 PackageSingleton
+    token = b"\x97\x00\x04" + ";loc".encode("utf-16-le")
+    body = struct.pack("<IBII", 2, 0, 6, 7) + token
+    p76 = struct.pack("<II5sI", 0x760000BB, 187, b"\x02\x00\x00\x00\x00", len(body)) + body + b"\x00\x00"
+    parsed_76 = parse_package_singleton(p76)
+    assert parsed_76 is not None and parsed_76.slot_ids == (6, 7)
+    assert parsed_76.strings == (";loc",)
+    assert parse_package_singleton(p76[:-1]) is None

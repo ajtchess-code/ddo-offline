@@ -399,18 +399,22 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x1a | Sky day descriptions (keyframes, colors, waveforms, counted sky objects) | 169 | 100% (`parse_sky_day_description` + `parse_sky_day_objects`) |
 | 0x02 | Recursive scene placement trees (bounds + `0x47` entity & child `0x02` scene nodes) | 484 | 100% (`parse_scene_record`; 8,633 nodes decoded across all 484 records) |
 | 0x01, 0x06 | room meshes (collision decoded, render part not), meshes | 556 / 1,971 | `0x06` 100% decoded; `0x01` collision complete |
-| 0x1d | Keymaps (name, GUID, DirectInput device GUIDs, modifier scancode masks, context action bindings) | 11 | 100% (`parse_keymap`) |
+| 0x1d | Keymaps (name, GUID, DirectInput device GUIDs, modifier scancode masks, context action bindings) | 11 (+1 in English) | 100% (`parse_keymap`) |
 | 0x20 | Appearance tables (slot groups of weighted `0x2B`/`0x30` materials, `0x06` meshes, `0x04` setups, and defaults) | 3,516 | 100% (`parse_appearance_table`; all 3,516 records decode end-to-end) |
 | 0x21 | UI 3D scenes (character-select / chargen cameras, entities, lights, typed property bundles) | 7 | 100% (`parse_ui_scene`) |
+| 0x22 | UI window/panel layouts in `client_local_English.dat` (canvas size, recursive widget trees, rects, `0x34` properties, states, animation/surface sub-items) | 232 | 100% (`parse_ui_window_layout`; 10,670 widgets decoded across all 232 layouts) |
 | 0x33 | UI layouts (grouped `(x, y)` icon slots with normal/highlight `0x41` surfaces and property overrides) | 39 | 100% (`parse_ui_layout`) |
 | 0x42 | Bitmap fonts (height, baseline, 11-byte glyph metrics, primary/secondary `0x41` atlas surfaces) | 55 | 100% (`parse_font_record`) |
 | 0x51 | Input action maps (string table DID, action flags, context scale mappings, label tokens) | 2 | 100% (`parse_action_map`) |
-| 0x0e, 0x28, 0x39 | name/places/taboo tables, named IDs (`0x28` decoded via `did_mapper.py`), particle systems | | `0x0e000006` 99.4%; `0x28` 100%; `0x39` identified |
-| 0x2b, 0x2d | render materials and shaders (DXBC SM5 decoded via `parse_shader_record`) | 375 / 4 | `0x2d` 100%; `0x2b` identified |
+| 0x08 | Camera presets (`entity_did`, clip planes, flags, mode 2/3/4 bodies) | 6 | 100% (`parse_camera_preset`) |
+| 0x39 | Particle systems (multi-emitter waveforms including curve `wt=10`, keyframes + point clouds, bounds, `0x31` material DID) | 6,599 | 100% (`parse_particle_system`; all 6,599 records decode end-to-end) |
+| 0x2b, 0x2d | Render materials (properties, 23,830 techniques, D3D9 SM1–3 / OpenGL GLSL + reflection / DXBC passes, texture stages, UV modifiers, 47B render state) and SM5 shaders | 375 / 4 | 100% (`parse_render_material` + `parse_glsl_shader_blob`: all 375 materials and 10,602 GLSL shaders; `parse_shader_record` for `0x2d`) |
+| 0x0e, 0x28 | Places (`0x0e000006`), static Huffman tables (`0x0e010000..02`), name rules (`0x0e200000`), taboo filter (`0x0ebada55`), named IDs (`0x28`) | | `0x0e000006` 99.4%; `0x0e010000..02` 100% (`parse_compression_table`); `0x0e200000` 100% (`parse_name_rules`); `0x0ebada55` 100% (`parse_taboo_filter`, 4,456 words); `0x28` 100% |
+| 0x58000000 | Locale formatting rules in `client_local_English.dat` (digits, separators, grammar tags, default font `0x42000010`) | 1 | 100% (`parse_locale_rules`) |
+| 0x43001000, 0x76 | Property group table (`0x43001000`) and WLIB package singletons (`0x7600009B`, `0x760000BB` chat macro tokens `;target`, `;loc`) in `client_gamelogic.dat` | 1 / 2 | 100% (`parse_property_group_table`, `parse_package_singleton` in `gamelogic_records.py`) |
 | 0x66 | collision meshes: u8 vertex count, f32 x/y/z vertices, u16 triangle indices, then a Havok MOPP tree (byte code) for fast hit tests | 8,255 | Vertices and triangles; MOPP code not decoded (the server uses room floors and placed-object boxes instead) |
 | 0x30 | Material modifier fields with numeric keys and typed payloads | 12,535 | All 12,535 records parse to the end, yielding 50,619 fields. The numeric keys and footer semantics need verification. |
 | 0x32 | Render LOD class table keyed by enum 0x23000032 | 1 | All 22 rows decode. The eight values per row retain their stored order. |
-| 0x0e200000 | character-name rules: allowed characters, accented letters and their case pairs | 1 | Identified |
 
 The places table gives positions for content we haven't captured: 3,987 random-encounter points,
 555 points of interest, 258 waypoints and hundreds of named objects across 540 areas.

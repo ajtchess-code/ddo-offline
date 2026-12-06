@@ -508,3 +508,126 @@ SCRIPT_NODE_TYPES = {
     63: "SetResult", 64: "RemoveProperty", 65: "WhileResident", 66: "Math", 67: "MeshDeformer",
     69: "CustomLightingAfterEffect", 72: "TestCrash",
 }
+
+
+# --- Property group table (client_gamelogic.dat 0x43001000) --------------------------------
+
+
+@dataclass(frozen=True)
+class PropertyGroupEntry:
+    prop_id: int
+    value: int
+    flag: int
+
+
+@dataclass(frozen=True)
+class PropertyGroup:
+    group_id: int
+    group_flag: int
+    entries: tuple[PropertyGroupEntry, ...]
+    sub_triples: tuple[tuple[int, int, int], ...]
+    tail_flag: int
+
+
+@dataclass(frozen=True)
+class PropertyGroupTable:
+    version: int
+    groups: tuple[PropertyGroup, ...]
+    trailing_byte: int
+
+
+def parse_property_group_table(data: bytes) -> Optional[PropertyGroupTable]:
+    """Decode the 0x43001000 property group table in client_gamelogic.dat."""
+    if len(data) < 3:
+        return None
+    version, n_groups = data[0], data[1]
+    offset = 2
+    groups: list[PropertyGroup] = []
+    for _ in range(n_groups):
+        if offset + 6 > len(data):
+            return None
+        (gid,) = struct.unpack_from("<I", data, offset)
+        gflag = data[offset + 4]
+        offset += 5
+        if offset >= len(data) or (data[offset] & 0x80 and offset + 1 >= len(data)):
+            return None
+        cnt, offset = _read_varint(data, offset)
+        entries_end = offset + cnt * 9
+        if entries_end + 1 > len(data):
+            return None
+        entries = tuple(
+            PropertyGroupEntry(pid, val, efl)
+            for pid, val, efl in struct.iter_unpack("<IIB", data[offset:entries_end])
+        )
+        offset = entries_end
+        if offset >= len(data) or (data[offset] & 0x80 and offset + 1 >= len(data)):
+            return None
+        sub_cnt, offset = _read_varint(data, offset)
+        sub_end = offset + sub_cnt * 12
+        if sub_end + 1 > len(data):
+            return None
+        sub_triples = tuple(struct.iter_unpack("<III", data[offset:sub_end]))
+        tail_flag = data[sub_end]
+        offset = sub_end + 1
+        groups.append(PropertyGroup(gid, gflag, entries, sub_triples, tail_flag))
+    if offset + 1 != len(data):
+        return None
+    return PropertyGroupTable(version, tuple(groups), data[offset])
+
+
+# --- WLIB package singleton records (client_gamelogic.dat 0x76xxxxxx) ----------------------
+
+
+@dataclass(frozen=True)
+class PackageSingleton:
+    did: int
+    package_id: int
+    slot_ids: tuple[int, ...]
+    payload: bytes
+    strings: tuple[str, ...]
+
+
+def parse_package_singleton(data: bytes) -> Optional[PackageSingleton]:
+    """Decode a 0x76 WLIB package singleton record (`0x7600009B`, `0x760000BB`).
+
+    Shares the `02 00 00 00 00 <u32 size> <payload> 00 00` container framing with package-359
+    quest headers, plus UTF-16LE `0x0097`-tagged strings (e.g. `;target`, `;loc` macro tokens).
+    """
+    if len(data) < 20 or data[8:13] != b"\x02\x00\x00\x00\x00":
+        return None
+    did, package_id = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x76:
+        return None
+    (size,) = struct.unpack_from("<I", data, 13)
+    end = 17 + size
+    if end != len(data) - 2 or data[end:] != b"\x00\x00":
+        return None
+    if size < 5:
+        return None
+    (slot_count,) = struct.unpack_from("<I", data, 17)
+    # Followed by u8 0 then slot_count * u32
+    slots_start = 22
+    slots_end = slots_start + slot_count * 4
+    if slots_end > end or data[21] != 0:
+        return None
+    slot_ids = struct.unpack_from(f"<{slot_count}I", data, slots_start)
+    payload = data[slots_end:end]
+
+    # Extract 0x0097-tagged UTF-16LE strings (e.g. chat macro tokens in 0x760000BB)
+    strings: list[str] = []
+    i = 0
+    plen = len(payload)
+    while i + 3 <= plen:
+        if payload[i] == 0x97 and payload[i + 1] == 0x00:
+            clen = payload[i + 2]
+            if 1 <= clen <= 128 and i + 3 + clen * 2 <= plen:
+                try:
+                    txt = payload[i + 3 : i + 3 + clen * 2].decode("utf-16-le")
+                except UnicodeDecodeError:
+                    txt = ""
+                if txt and txt.isprintable():
+                    strings.append(txt)
+                    i += 3 + clen * 2
+                    continue
+        i += 1
+    return PackageSingleton(did, package_id, slot_ids, payload, tuple(strings))
