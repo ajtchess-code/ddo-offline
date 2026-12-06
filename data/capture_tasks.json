@@ -1,0 +1,2726 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-06T20:14:33Z",
+  "target_repo": "ajtchess-code/ddo-captures",
+  "tasks": [
+    {
+      "id": "spell_buff_mage_armor",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Mage Armor",
+      "instructions": "Cast Mage Armor on yourself, wait 5 seconds for the buff icon to appear, then stop.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_shield",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Shield",
+      "instructions": "Cast Shield on yourself and wait 5 seconds so the buff icon and duration update.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_shield_of_faith",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Shield of Faith",
+      "instructions": "Cast Shield of Faith on yourself (or an ally) and wait 5 seconds.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_barkskin",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Barkskin",
+      "instructions": "Cast Barkskin on yourself and wait 5 seconds.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_blur",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Blur",
+      "instructions": "Cast Blur on yourself so the visual concealment effect and buff icon are captured.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_displacement",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Displacement",
+      "instructions": "Cast Displacement on yourself and wait 5 seconds.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_haste",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Haste",
+      "instructions": "Cast Haste, run forward for 5 seconds to capture the speed boost, then stand still.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_heroism",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Heroism",
+      "instructions": "Cast Heroism (or Greater Heroism) on yourself and wait 5 seconds.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_bless",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Bless",
+      "instructions": "Cast Bless on yourself / party and wait 5 seconds.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_bulls_strength",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Bull's Strength",
+      "instructions": "Cast Bull's Strength on yourself so the STR stat increase packet is recorded.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_jump",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Jump",
+      "instructions": "Cast Jump on yourself and jump twice to capture the Jump skill & physics change.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_feather_fall",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Feather Fall",
+      "instructions": "Cast Feather Fall and jump off a ledge to record slow-fall physics.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_resist_energy",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Resist Energy (choose element)",
+      "instructions": "Cast Resist Energy, pick Fire (or any element) from the radial menu, and wait 5 seconds.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_protection_from_energy",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Protection from Energy",
+      "instructions": "Cast Protection from Energy on yourself and take 1 hit of that element if possible.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_cure_light_self",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Cure Light Wounds on self",
+      "instructions": "Take a bit of damage, then cast Cure Light Wounds on yourself.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_cure_light_ally",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Cure Light Wounds on another player/hireling",
+      "instructions": "Target a hurt hireling or party member and cast Cure Light Wounds on them.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_remove_curse",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Remove Curse or Lesser Restoration",
+      "instructions": "Cast Lesser Restoration or Remove Curse on yourself.",
+      "priority": "low",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_buff_raise_dead",
+      "category": "Spells - Cast & Buffs",
+      "title": "Cast Raise Dead / Resurrection on dead ally",
+      "instructions": "Target a dead party member/hireling and cast Raise Dead or Resurrection.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "buff"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_magic_missile",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Magic Missile",
+      "instructions": "Target a monster and cast Magic Missile. Drop a marker right before casting.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_burning_hands",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Burning Hands (AoE)",
+      "instructions": "Stand near 1-3 monsters and cast Burning Hands to record cone AoE + Reflex saves.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_fireball",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage NPCs with Fireball (AoE)",
+      "instructions": "Cast Fireball into a group of monsters to capture AoE projectile + Reflex saves.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_acid_splash",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Acid Splash",
+      "instructions": "Target a monster and cast Acid Splash.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_acid_blast",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage NPCs with Acid Blast (AoE)",
+      "instructions": "Cast Acid Blast into 2+ monsters.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_shocking_grasp",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Shocking Grasp (touch)",
+      "instructions": "Walk up to a monster and cast Shocking Grasp.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_lightning_bolt",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage NPCs with Lightning Bolt (line)",
+      "instructions": "Line up 1-2 monsters and cast Lightning Bolt.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_ray_of_frost",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Ray of Frost",
+      "instructions": "Target a monster and cast Ray of Frost.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_scorching_ray",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Scorching Ray",
+      "instructions": "Target a monster and cast Scorching Ray.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_cone_of_cold",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage NPCs with Cone of Cold",
+      "instructions": "Cast Cone of Cold at a group of monsters.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_nimbus_of_light",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Nimbus of Light",
+      "instructions": "Target a monster and cast Nimbus of Light (Cleric/FvS).",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_searing_light",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Searing Light",
+      "instructions": "Target a monster (ideally undead) and cast Searing Light.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_inflict_light",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Damage an NPC with Inflict Light Wounds",
+      "instructions": "Target a monster and cast Inflict Light Wounds.",
+      "priority": "low",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_soundburst",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Stun NPCs with Soundburst",
+      "instructions": "Cast Soundburst on 1-3 monsters to capture Fortitude save + Stunned status.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_web",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Immobilize NPCs with Web",
+      "instructions": "Cast Web under 1-3 monsters to capture ground AoE + Webbed status.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_hold_person",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Paralyze an NPC with Hold Person",
+      "instructions": "Target a humanoid monster and cast Hold Person to capture Will save + Held state.",
+      "priority": "high",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_glitterdust",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "Blind NPCs with Glitterdust",
+      "instructions": "Cast Glitterdust on monsters to capture Blinded status effect.",
+      "priority": "medium",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "spell_dmg_color_spray",
+      "category": "Spells - Damage & CC NPCs",
+      "title": "CC NPCs with Color Spray",
+      "instructions": "Cast Color Spray on nearby monsters.",
+      "priority": "low",
+      "tags": [
+        "spell",
+        "damage",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_longsword",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Longsword",
+      "instructions": "Equip a Longsword, swing at empty air 3 times, then attack and damage a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_greatsword",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Greatsword (2H)",
+      "instructions": "Equip a Greatsword, swing 3 times, then attack and damage a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_shortsword",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Shortsword",
+      "instructions": "Equip a Shortsword and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_dagger",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Dagger",
+      "instructions": "Equip a Dagger and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_rapier",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Rapier",
+      "instructions": "Equip a Rapier and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_quarterstaff",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Quarterstaff",
+      "instructions": "Equip a Quarterstaff and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_battleaxe",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Battleaxe",
+      "instructions": "Equip a Battleaxe and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_greataxe",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Greataxe (2H)",
+      "instructions": "Equip a Greataxe and attack/damage a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_warhammer",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Warhammer",
+      "instructions": "Equip a Warhammer and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_maul",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Maul (2H)",
+      "instructions": "Equip a Maul and attack/damage a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_club",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Club / Sceptre",
+      "instructions": "Equip a Club or Sceptre and attack/damage a monster.",
+      "priority": "low",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_mace",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Light/Heavy Mace",
+      "instructions": "Equip a Mace and attack/damage a monster.",
+      "priority": "low",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_scimitar",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Scimitar / Falchion",
+      "instructions": "Equip a Scimitar or Falchion and attack/damage a monster.",
+      "priority": "low",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_khopesh",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Khopesh / Bastard Sword",
+      "instructions": "Equip a Khopesh or Bastard Sword and attack/damage a monster.",
+      "priority": "low",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_longbow",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Shoot & damage an NPC with Longbow",
+      "instructions": "Equip a Longbow + Arrows, fire 3 shots at a monster to capture bow animation & ammo use.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_shortbow",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Shoot & damage an NPC with Shortbow",
+      "instructions": "Equip a Shortbow + Arrows and shoot/damage a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_crossbow",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Shoot & damage an NPC with Light/Heavy Crossbow",
+      "instructions": "Equip a Crossbow + Bolts and shoot/damage a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_repeating_crossbow",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Shoot & damage an NPC with Repeating Crossbow",
+      "instructions": "Equip a Repeating Crossbow + Bolts and fire 3 bursts at a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_throwing_weapon",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Throw & damage an NPC with Throwing Axe/Dagger",
+      "instructions": "Equip a Throwing Dagger or Axe and throw it at a monster.",
+      "priority": "medium",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_unarmed_handwraps",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC Unarmed / with Handwraps",
+      "instructions": "Equip Handwraps (or unequip weapons) and punch/damage a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_two_weapon_fighting",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Attack & damage an NPC with Two-Weapon Fighting",
+      "instructions": "Equip a weapon in both Main Hand and Off Hand and attack a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "weapon_tactical_feats",
+      "category": "Weapons - Attacks & Damage NPCs",
+      "title": "Use Shield Bash, Cleave, Trip & Sunder on an NPC",
+      "instructions": "Activate Trip, Sunder, Cleave, or Shield Bash against a monster.",
+      "priority": "high",
+      "tags": [
+        "weapon",
+        "combat"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_the_grotto",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete The Grotto",
+      "instructions": "Full walkthrough of The Grotto tutorial dungeon with Jeets and Cellimas.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "done",
+      "session": "2026-12-03_1510_live",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_heytons_rest",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Heyton's Rest",
+      "instructions": "Full walkthrough of Heyton's Rest including shrine, levers, and end chest.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_storehouses_secret",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete The Storehouse's Secret",
+      "instructions": "Full walkthrough of The Storehouse's Secret including the tile puzzle and end fight.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "done",
+      "session": "2026-12-02_1831_decode",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_cannith_crystal",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete The Cannith Crystal",
+      "instructions": "Full walkthrough of The Cannith Crystal defending the crystal and looting chest.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "done",
+      "session": "2026-12-02_1831_decode",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_the_collaborator",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete The Collaborator",
+      "instructions": "Talk to Jacoby Drexelhand in Wavecrest Tavern, defend the tavern, and finish.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_redemption",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Redemption",
+      "instructions": "Enter Abandoned Cannith Manufactury, rescue Heyton, and turn in to Ursa.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_stopping_sahuagin",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Stopping the Sahuagin",
+      "instructions": "Walk through Korthos wilderness to Sahuagin dungeon and complete it.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_necromancers_doom",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Necromancer's Doom",
+      "instructions": "Enter Necromancer's Doom on Korthos Island, explore all rooms, and complete.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_sacrifices",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Sacrifices",
+      "instructions": "Enter Sacrifices on Korthos Island, explore all rooms, and complete.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_miserys_peak",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Misery's Peak",
+      "instructions": "Full walkthrough of Misery's Peak (all rooms, levers, dragon encounter, end chest).",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_information_is_key",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Information is Key (Harbor)",
+      "instructions": "Accept in The Harbor, walk every room, solve levers, and complete.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_haverdasher",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Haverdasher (Harbor)",
+      "instructions": "Accept from Haverdasher in The Harbor, clear scorpions, loot chest, turn in.",
+      "priority": "high",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_bringing_the_light",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Bringing the Light (Harbor)",
+      "instructions": "Enter from Leaky Dinghy tavern, explore every room, and complete.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_durks_got_a_secret",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Durk's Got a Secret (Harbor)",
+      "instructions": "Explore sewers, kill Muck if spawned, defeat brothers, complete.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_garrisons_missing_pack",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Garrison's Missing Pack (Harbor)",
+      "instructions": "Explore kobold caves, find pack, defeat boss, complete.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_baudry_chain",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Baudry Cartamon chain (Harbor)",
+      "instructions": "Run Protect Baudry's Interests / Stop Hazadill's Shipment / Retrieve the Stolen Goods.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_waterworks_part1",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete Waterworks Part 1 (Venn's Trail)",
+      "instructions": "Enter Waterworks from Harbor, explore all corridors, rescue Arlos.",
+      "priority": "medium",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "quest_walk_swiped_signet",
+      "category": "Quests - Walkthroughs",
+      "title": "Walk & complete The Swiped Signet (Marketplace)",
+      "instructions": "Enter from Marketplace, complete traps/puzzles and boss.",
+      "priority": "low",
+      "tags": [
+        "quest",
+        "walkthrough"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_storehouse_tile_puzzle",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Solve the floor-tile puzzle in The Storehouse's Secret",
+      "instructions": "Start capture before the floor puzzle in The Storehouse's Secret, step/click tiles until solved.",
+      "priority": "high",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_grotto_secret_door_lever",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Open secret door & pull levers in The Grotto",
+      "instructions": "Search the secret door, pull the bridge/gate levers, and open the locked door.",
+      "priority": "medium",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_heytons_shrine_levers",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Use levers & Rest Shrine in Heyton's Rest",
+      "instructions": "Pull levers, rest at the Rest Shrine (wait for full rest bar), and open the end chest.",
+      "priority": "medium",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_miserys_peak_puzzle",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Do the levers & crystal room in Misery's Peak",
+      "instructions": "Use every rune/lever in Misery's Peak and capture the barrier opening.",
+      "priority": "high",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_info_is_key_levers",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Solve the lever puzzle in Information is Key",
+      "instructions": "Pull each lever in Information is Key and drop a marker before each pull.",
+      "priority": "high",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_swiped_signet_puzzle",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Solve the floor puzzle in The Swiped Signet",
+      "instructions": "Click/rotate each puzzle tile in The Swiped Signet until the door unlocks.",
+      "priority": "medium",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_waterworks_trap_disarm",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Trigger & disarm a trap in Waterworks (or Grotto)",
+      "instructions": "Walk into a trap once to capture trap damage, then Search & Disable Device the control box.",
+      "priority": "high",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_chest_unlock_and_loot",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Pick a locked chest & loot all items",
+      "instructions": "Use Open Lock on a locked chest, open it, and take items one by one.",
+      "priority": "high",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_breakables_barrels",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Smash breakable barrels & crates",
+      "instructions": "Break 5 crates/barrels in a dungeon to capture breakable death & loot drop packets.",
+      "priority": "medium",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_rest_and_res_shrine",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Use a Rest Shrine and a Resurrection Shrine",
+      "instructions": "Rest at a Rest Shrine; if dead, use a Resurrection Shrine to capture revive packets.",
+      "priority": "medium",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_collectible_node",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Harvest a Mushroom / Bookshelf / Adventurer's Pack",
+      "instructions": "Click 2-3 collectible nodes in a quest to record collectible creation & pickup.",
+      "priority": "medium",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "puzzle_underwater_lever",
+      "category": "Quests - Puzzles, Traps & Objects",
+      "title": "Swim underwater and pull a submerged lever",
+      "instructions": "Dive underwater, pull a submerged lever or swim through a tunnel, then surface.",
+      "priority": "low",
+      "tags": [
+        "puzzle",
+        "trap",
+        "object"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_heytons_casual",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Enter & complete Heyton's Rest on Casual",
+      "instructions": "Open quest entrance UI, select Casual difficulty, enter, kill 1+ mob, and complete.",
+      "priority": "medium",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_heytons_normal",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Enter & complete Heyton's Rest on Normal",
+      "instructions": "Open quest entrance UI, select Normal difficulty, enter, and complete.",
+      "priority": "medium",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_heytons_hard",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Enter & complete Heyton's Rest on Hard",
+      "instructions": "Open quest entrance UI, select Hard difficulty, enter, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_heytons_elite",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Enter & complete Heyton's Rest on Elite",
+      "instructions": "Open quest entrance UI, select Elite difficulty, enter, kill mobs, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_heytons_r1",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do Heyton's Rest on Reaper Difficulty 1 (R1)",
+      "instructions": "Select Reaper 1 skull at Heyton's Rest entrance, enter, fight a Reaper if spawned, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_cannith_elite",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do The Cannith Crystal on Elite difficulty",
+      "instructions": "Select Elite at The Cannith Crystal entrance, enter, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_cannith_r1",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do The Cannith Crystal on Reaper Difficulty 1 (R1)",
+      "instructions": "Select Reaper 1 skull at The Cannith Crystal entrance, enter, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_storehouse_elite",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do The Storehouse's Secret on Elite difficulty",
+      "instructions": "Select Elite at The Storehouse's Secret entrance, enter, and complete.",
+      "priority": "medium",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_storehouse_r1",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do The Storehouse's Secret on Reaper Difficulty 1 (R1)",
+      "instructions": "Select Reaper 1 skull at The Storehouse's Secret entrance, enter, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_info_key_elite",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do Information is Key on Elite difficulty",
+      "instructions": "Select Elite at Information is Key (Harbor) entrance, enter, and complete.",
+      "priority": "medium",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_info_key_r1",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do Information is Key on Reaper Difficulty 1 (R1)",
+      "instructions": "Select Reaper 1 skull at Information is Key entrance, enter, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_haverdasher_r1",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do Haverdasher on Reaper Difficulty 1 (R1)",
+      "instructions": "Select Reaper 1 skull at Haverdasher entrance, kill scorpions + Reaper, and complete.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_haverdasher_r2_r4",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Do Haverdasher on Reaper 2 or Reaper 4",
+      "instructions": "Select Reaper 2 (or 4) skulls at Haverdasher to compare skull-count RPC payload.",
+      "priority": "medium",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "diff_reaper_point_spend",
+      "category": "Quest Difficulties - Elite & Reaper",
+      "title": "Spend a Reaper Point in a Reaper Tree",
+      "instructions": "Talk to the Reaper Enhancement NPC in Hall of Heroes, open Reaper trees, and spend 1 point.",
+      "priority": "high",
+      "tags": [
+        "difficulty",
+        "elite",
+        "reaper"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_jeets_shore",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Select all options with Jeets Shimis (Shipwreck Shore)",
+      "instructions": "Talk through Jeets Shimis' beach dialogue and starter weapon selection.",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "done",
+      "session": "2026-12-03_1510_live",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_baldar_cannith",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Accept & turn in The Cannith Crystal at Baldar the Bold",
+      "instructions": "Talk to Baldar in Korthos Village, accept quest, and claim end-reward.",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "done",
+      "session": "2026-12-02_1831_decode",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_linus_storehouse",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Accept & turn in Storehouse's Secret at Linus Weir",
+      "instructions": "Talk to Linus Weir in Korthos Village, accept quest, and claim end-reward.",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "done",
+      "session": "2026-12-02_1831_decode",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_kaja_heytons",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Accept & turn in Heyton's Rest at Kaja Bauerdatter",
+      "instructions": "Talk to Kaja Bauerdatter in Korthos Village, accept quest, and claim end-reward.",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "done",
+      "session": "2026-12-02_1831_decode",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_cellimas_grotto",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Select alternate dialogue options with Cellimas (The Grotto)",
+      "instructions": "Talk to Cellimas in The Grotto and try lore/question branches before continuing.",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_jacoby_wavecrest",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Talk to Jacoby Drexelhand in Wavecrest Tavern",
+      "instructions": "Select all dialogue options with Jacoby Drexelhand before and after The Collaborator.",
+      "priority": "high",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_sigmund_ursa",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Talk to Sigmund Bauerson & Ursa (Korthos Village)",
+      "instructions": "Accept & turn in Redemption and Stopping the Sahuagin with Sigmund / Ursa.",
+      "priority": "high",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_valen_sail_harbor",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Talk to First Mate Valen to sail Korthos -> Harbor",
+      "instructions": "Click First Mate Valen on Korthos docks and choose to travel to Stormreach Harbor.",
+      "priority": "high",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_spirit_binder",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Bind your soul at a Spirit Binder",
+      "instructions": "Talk to any Spirit Binder (e.g. Wavecrest Tavern or Harbor) and choose 'Bind my soul here'.",
+      "priority": "high",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_tavern_barkeep",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Talk to a Tavern Barkeep & buy food/drink",
+      "instructions": "Talk to a tavern bartender, browse food/drink, buy one, and eat/drink it.",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_fred_feat_swap",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Talk to Fred (Mind Flayer) in House Jorasco",
+      "instructions": "Talk to Fred in House Jorasco and open the feat exchange dialog (even without swapping).",
+      "priority": "medium",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_airship_captain",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Use Guild Airship Captain / Teleporter",
+      "instructions": "Talk to an Airship Captain or Guild teleporter to board/leave an airship.",
+      "priority": "low",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_harbor_quest_givers",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Talk to 3 Harbor quest givers (accept & decline)",
+      "instructions": "Talk to Haverdasher, Baudry Cartamon, and Guard Jung; test both Decline and Accept options.",
+      "priority": "high",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "npc_hireling_vendor",
+      "category": "NPC Dialogue & Area Options",
+      "title": "Buy & summon a Hireling Contract",
+      "instructions": "Buy a level 1-3 Hireling contract from a vendor, summon them in a quest, and use hotbar commands.",
+      "priority": "high",
+      "tags": [
+        "npc",
+        "dialogue"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_fighter",
+      "category": "Classes & Leveling Up",
+      "title": "Level Fighter from Level 1 to Level 2",
+      "instructions": "Speak to a Fighter Trainer with enough XP, pick skills + bonus feat, and complete Level 2.",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_wizard",
+      "category": "Classes & Leveling Up",
+      "title": "Level Wizard from Level 1 to Level 2",
+      "instructions": "Speak to a Wizard Trainer, pick skills + spells, and complete Level 2.",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_cleric",
+      "category": "Classes & Leveling Up",
+      "title": "Level Cleric from Level 1 to Level 2",
+      "instructions": "Speak to a Cleric Trainer, pick skills/domain if applicable, and complete Level 2.",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_rogue",
+      "category": "Classes & Leveling Up",
+      "title": "Level Rogue from Level 1 to Level 2",
+      "instructions": "Speak to a Rogue Trainer, allocate skill points, and complete Level 2.",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_ranger",
+      "category": "Classes & Leveling Up",
+      "title": "Level Ranger from Level 1 to Level 2",
+      "instructions": "Speak to a Ranger Trainer, allocate skill points, and complete Level 2.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_paladin",
+      "category": "Classes & Leveling Up",
+      "title": "Level Paladin from Level 1 to Level 2",
+      "instructions": "Speak to a Paladin Trainer and complete Level 2.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_barbarian",
+      "category": "Classes & Leveling Up",
+      "title": "Level Barbarian from Level 1 to Level 2",
+      "instructions": "Speak to a Barbarian Trainer and complete Level 2.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_bard",
+      "category": "Classes & Leveling Up",
+      "title": "Level Bard from Level 1 to Level 2",
+      "instructions": "Speak to a Bard Trainer, pick spells + skills, and complete Level 2.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_sorcerer",
+      "category": "Classes & Leveling Up",
+      "title": "Level Sorcerer from Level 1 to Level 2",
+      "instructions": "Speak to a Sorcerer Trainer, pick spells, and complete Level 2.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_monk",
+      "category": "Classes & Leveling Up",
+      "title": "Level Monk from Level 1 to Level 2",
+      "instructions": "Speak to a Monk Trainer, pick martial arts feat, and complete Level 2.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_favored_soul",
+      "category": "Classes & Leveling Up",
+      "title": "Level Favored Soul from Level 1 to Level 2",
+      "instructions": "Speak to a Favored Soul Trainer, pick spells, and complete Level 2.",
+      "priority": "low",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_artificer",
+      "category": "Classes & Leveling Up",
+      "title": "Level Artificer from Level 1 to Level 2",
+      "instructions": "Speak to an Artificer Trainer, pick spells/skills, and complete Level 2.",
+      "priority": "low",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_druid",
+      "category": "Classes & Leveling Up",
+      "title": "Level Druid from Level 1 to Level 2",
+      "instructions": "Speak to a Druid Trainer and complete Level 2.",
+      "priority": "low",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_warlock",
+      "category": "Classes & Leveling Up",
+      "title": "Level Warlock from Level 1 to Level 2",
+      "instructions": "Speak to a Warlock Trainer, pick spells/pact, and complete Level 2.",
+      "priority": "low",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_alchemist",
+      "category": "Classes & Leveling Up",
+      "title": "Level Alchemist from Level 1 to Level 2",
+      "instructions": "Speak to an Alchemist Trainer, pick spells, and complete Level 2.",
+      "priority": "low",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_multiclass",
+      "category": "Classes & Leveling Up",
+      "title": "Multiclass into a second class at a Trainer",
+      "instructions": "Take a level in a different class at a trainer (e.g. Fighter 1 -> Rogue 1).",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_ability_level4",
+      "category": "Classes & Leveling Up",
+      "title": "Level any class from Level 3 to Level 4 (+1 Ability)",
+      "instructions": "Advance to Level 4 at a trainer and pick a +1 Ability Score increase.",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_epic_20_21",
+      "category": "Classes & Leveling Up",
+      "title": "Level a character from Level 20 to Level 21 (Epic)",
+      "instructions": "Speak to the Fatespinner / Epic trainer to advance from 20 to 21.",
+      "priority": "medium",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "level_create_iconic",
+      "category": "Classes & Leveling Up",
+      "title": "Create an Iconic Hero (starts Level 15)",
+      "instructions": "Start capture at Character Select, create any Iconic character, and enter the world.",
+      "priority": "high",
+      "tags": [
+        "levelup",
+        "class",
+        "trainer"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_spend_1ap",
+      "category": "Enhancements & Feats",
+      "title": "Spend 1 Enhancement Point (Tier 1 Core)",
+      "instructions": "Open Enhancements (Ctrl+R), click 1 Core or Tier 1 enhancement, and press Accept.",
+      "priority": "high",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_spend_multi_ap",
+      "category": "Enhancements & Feats",
+      "title": "Spend 4+ Enhancement Points in one Accept",
+      "instructions": "Select 3-4 ranks across a tree, then press Accept once to capture batch AP spending.",
+      "priority": "high",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_unlock_tier2",
+      "category": "Enhancements & Feats",
+      "title": "Spend enough AP to unlock Tier 2/3 rows",
+      "instructions": "Spend AP to cross the 5 AP / 10 AP tree threshold and pick a Tier 2/3 rank.",
+      "priority": "medium",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_reset_tree",
+      "category": "Enhancements & Feats",
+      "title": "Reset an Enhancement Tree with platinum",
+      "instructions": "Open Enhancements, click Reset Tree, and confirm the platinum reset.",
+      "priority": "high",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_spend_racial_ap",
+      "category": "Enhancements & Feats",
+      "title": "Spend an Action Point in your Racial Tree",
+      "instructions": "Open Enhancements, spend 1+ AP in your race tree, and click Accept.",
+      "priority": "medium",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_spend_universal_ap",
+      "category": "Enhancements & Feats",
+      "title": "Spend an Action Point in a Universal Tree",
+      "instructions": "Select a Universal Tree (e.g. Harper / Inquisitive / Feydark) and spend 1 AP.",
+      "priority": "low",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_toggle_stance",
+      "category": "Enhancements & Feats",
+      "title": "Toggle Power Attack / Combat Expertise / Defensive Stance",
+      "instructions": "Turn a combat stance ON, wait 3 seconds, then turn it OFF.",
+      "priority": "high",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_toggle_metamagic",
+      "category": "Enhancements & Feats",
+      "title": "Toggle Metamagic feat (Maximize / Empower / Quicken)",
+      "instructions": "Toggle a Metamagic feat ON, cast 1 spell, then toggle it OFF.",
+      "priority": "medium",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_swap_feat_fred",
+      "category": "Enhancements & Feats",
+      "title": "Swap a feat at Fred (House Jorasco)",
+      "instructions": "Use a Siberys Dragonshard at Fred to exchange one feat for another.",
+      "priority": "low",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "enh_epic_destiny_ap",
+      "category": "Enhancements & Feats",
+      "title": "Spend 1 Destiny Point in an Epic Destiny tree",
+      "instructions": "Open Epic Destinies (Ctrl+E), spend 1 point, and press Accept.",
+      "priority": "medium",
+      "tags": [
+        "enhancements",
+        "ap",
+        "feats"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_search_secret_door",
+      "category": "Skills & Special Actions",
+      "title": "Use Search to discover a secret door",
+      "instructions": "Stand in front of a secret door (e.g. The Grotto) and activate Search.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_search_trap",
+      "category": "Skills & Special Actions",
+      "title": "Use Search to discover a trap control box",
+      "instructions": "Stand near a trap box and activate Search until it appears.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_disable_device",
+      "category": "Skills & Special Actions",
+      "title": "Use Disable Device on a trap control box",
+      "instructions": "Target a found trap box and activate Disable Device through the full progress bar.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_open_lock",
+      "category": "Skills & Special Actions",
+      "title": "Use Open Lock on a locked door or chest",
+      "instructions": "Target a locked door/chest and activate Open Lock through the full progress bar.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_sneak_hide",
+      "category": "Skills & Special Actions",
+      "title": "Toggle Sneak (Hide / Move Silently) and walk",
+      "instructions": "Activate Sneak, walk 10 steps near an enemy, then exit Sneak.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_tumble",
+      "category": "Skills & Special Actions",
+      "title": "Use Tumble (block + directional roll)",
+      "instructions": "Hold Block and press forward/sideways to Tumble 3 times.",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_intimidate",
+      "category": "Skills & Special Actions",
+      "title": "Use Intimidate on an NPC monster",
+      "instructions": "Target a hostile monster and activate Intimidate.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_bluff",
+      "category": "Skills & Special Actions",
+      "title": "Use Bluff on an NPC monster",
+      "instructions": "Target a hostile monster and activate Bluff.",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_diplomacy",
+      "category": "Skills & Special Actions",
+      "title": "Use Diplomacy during combat",
+      "instructions": "While fighting a monster, activate Diplomacy.",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_umd_scroll_wand",
+      "category": "Skills & Special Actions",
+      "title": "Use a Scroll or Wand (with Use Magic Device)",
+      "instructions": "Activate a Cure/Buff scroll or wand from your hotbar.",
+      "priority": "high",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_heal_repair_kit",
+      "category": "Skills & Special Actions",
+      "title": "Use Heal or Repair skill on an incapacitated ally",
+      "instructions": "Target an incapacitated/warforged ally and use Heal or Repair.",
+      "priority": "low",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_bard_song",
+      "category": "Skills & Special Actions",
+      "title": "Perform a Bard Song (Bardic Inspiration)",
+      "instructions": "Activate Bardic Inspiration / Fascinate on a Bard.",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_turn_undead",
+      "category": "Skills & Special Actions",
+      "title": "Use Turn Undead against skeletons/zombies",
+      "instructions": "Stand near undead (e.g. Heyton's Rest) and activate Turn Undead.",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_swim_underwater",
+      "category": "Skills & Special Actions",
+      "title": "Swim on surface, dive underwater, and resurface",
+      "instructions": "Jump into Harbor or Korthos water, swim forward, dive under 5 seconds, then climb out.",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "skill_climb_ladder",
+      "category": "Skills & Special Actions",
+      "title": "Climb up and down a ladder",
+      "instructions": "Climb a full ladder up and back down (e.g. Korthos or Harbor).",
+      "priority": "medium",
+      "tags": [
+        "skill",
+        "action"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_move_item_slot",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Move an item between two backpack slots",
+      "instructions": "Open Inventory (I) and drag one item from slot A to an empty slot B, then back.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_split_merge_stack",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Split and merge a stack of potions/arrows",
+      "instructions": "Shift-drag a stack of potions/arrows to split it, then drag them back together.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_equip_unequip_armor",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Equip and unequip armor, helm, cloak & ring",
+      "instructions": "Unequip your armor/ring/helm into backpack, wait 2 seconds, then re-equip each.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_drop_destroy_item",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Destroy / drop an unwanted junk item",
+      "instructions": "Drag a junk item out of your backpack and confirm Destroy.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_vendor_buy",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Open a Vendor & buy 1 item",
+      "instructions": "Talk to any vendor (e.g. Korthos general vendor), open the shop window, and buy 1 item.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_vendor_sell",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Sell 1 item to a Vendor",
+      "instructions": "Open a vendor window, switch to Sell, and sell 1 backpack item.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_vendor_repair",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Repair damaged gear at a Vendor",
+      "instructions": "Open a vendor window, click Repair All (or repair 1 damaged item).",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_vendor_buyback",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Buyback a recently sold item from a Vendor",
+      "instructions": "After selling an item, switch to Buyback tab and buy it back.",
+      "priority": "medium",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_bank_deposit",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Open Kundarak Bank & deposit 1 item",
+      "instructions": "Talk to a Bank Teller, open your character bank, and move 1 item from backpack to bank.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_bank_withdraw",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Withdraw 1 item from Kundarak Bank",
+      "instructions": "Open your character bank and move 1 item back into your backpack.",
+      "priority": "high",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_shared_bank",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Open Shared Bank & deposit/withdraw 1 item",
+      "instructions": "Open Shared Bank tab, deposit 1 unbound item, then withdraw it.",
+      "priority": "medium",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_auction_house",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Open Auction House & search/browse listings",
+      "instructions": "Talk to an Auctioneer, run 1 search query, and inspect a listing.",
+      "priority": "low",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_mail_send_open",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Send and open an in-game Mail",
+      "instructions": "Open a Mailbox, send a short mail to your own character/alt, and open it.",
+      "priority": "low",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "inv_player_trade",
+      "category": "Inventory, Vendors & Bank",
+      "title": "Complete a Player-to-Player Trade",
+      "instructions": "Initiate trade with another player, place 1 item or gold, accept & confirm.",
+      "priority": "medium",
+      "tags": [
+        "inventory",
+        "vendor",
+        "bank"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_korthos_village",
+      "category": "Public Areas & Movement",
+      "title": "Walk around Korthos Village & enter doors",
+      "instructions": "Walk around Korthos Village crossing landblocks and entering the tavern/bank.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "area_korthos_wilderness",
+      "category": "Public Areas & Movement",
+      "title": "Explore Korthos Island Wilderness",
+      "instructions": "Walk through Korthos Island wilderness paths and cross landblocks.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "area_harbor",
+      "category": "Public Areas & Movement",
+      "title": "Walk around Stormreach Harbor",
+      "instructions": "Walk through The Harbor docks, lighthouse, and gates.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "area_marketplace",
+      "category": "Public Areas & Movement",
+      "title": "Walk around The Marketplace",
+      "instructions": "Walk through The Marketplace tent, bazaar, and house gates.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "area_house_kundarak",
+      "category": "Public Areas & Movement",
+      "title": "Walk around House Kundarak",
+      "instructions": "Explore House Kundarak plaza and bank.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "area_house_cannith",
+      "category": "Public Areas & Movement",
+      "title": "Walk around House Cannith",
+      "instructions": "Explore House Cannith enclave.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "done",
+      "session": "2026-12-04_144844_live_e5ea6523",
+      "completed_at": ""
+    },
+    {
+      "id": "area_house_jorasco",
+      "category": "Public Areas & Movement",
+      "title": "Walk around House Jorasco",
+      "instructions": "Enter House Jorasco from Marketplace, walk around gardens & Fred.",
+      "priority": "high",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_house_deneith",
+      "category": "Public Areas & Movement",
+      "title": "Walk around House Deneith",
+      "instructions": "Enter House Deneith from Marketplace, walk around enclave & trainers.",
+      "priority": "high",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_house_phiarlan",
+      "category": "Public Areas & Movement",
+      "title": "Walk around House Phiarlan",
+      "instructions": "Enter House Phiarlan from Marketplace, walk around theater & enclave.",
+      "priority": "high",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_hall_of_heroes",
+      "category": "Public Areas & Movement",
+      "title": "Walk around Hall of Heroes",
+      "instructions": "Enter Hall of Heroes, walk both floors and interact with portals.",
+      "priority": "high",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_the_twelve",
+      "category": "Public Areas & Movement",
+      "title": "Walk around The Twelve Enclave",
+      "instructions": "Enter The Twelve from Marketplace and walk around the tower.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_inspired_quarter",
+      "category": "Public Areas & Movement",
+      "title": "Walk around Inspired Quarter",
+      "instructions": "Travel to Inspired Quarter from Harbor docks and explore.",
+      "priority": "medium",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_fall_die_release",
+      "category": "Public Areas & Movement",
+      "title": "Take fall damage, die, release & respawn",
+      "instructions": "Jump from a high ledge to take fall damage; if you die, click Release to respawn.",
+      "priority": "high",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    },
+    {
+      "id": "area_straight_walk_landblock",
+      "category": "Public Areas & Movement",
+      "title": "Stand 20s, walk straight North 10s, East 10s",
+      "instructions": "In an open outdoor zone, stand completely still 20s, walk straight North 10s, then East 10s.",
+      "priority": "high",
+      "tags": [
+        "area",
+        "movement"
+      ],
+      "status": "missing",
+      "session": "",
+      "completed_at": ""
+    }
+  ]
+}
