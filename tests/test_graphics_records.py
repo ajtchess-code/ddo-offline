@@ -205,3 +205,121 @@ def test_sky_day_object_has_counted_modifiers():
     assert obj.modifiers == ((-1.0, 0x40000011, 0.5),)
     assert obj.flags == (1, 1)
     assert G.parse_sky_day_objects(data[:-1]) is None
+
+
+def test_regional_scene_and_terrain_tables():
+    # 0x11 RegionalSceneTable
+    sc_data = struct.pack("<IIIII", 0, 0x11000002, 1, 0x77, 1) + struct.pack("<IfB", 0x02000147, 1.0, 1)
+    sc = G.parse_regional_scene_table(sc_data)
+    assert sc is not None and sc.did == 0x11000002
+    assert sc.groups[0].key == 0x77 and sc.groups[0].scenes[0].scene_did == 0x02000147
+    assert G.parse_regional_scene_table(sc_data[:-1]) is None
+
+    # 0x12 RegionalTerrainTable (default entry with flag=1 + one named biome with flag=0)
+    def_ent = b"\x07Default" + struct.pack("<IIfBIIIII", 1, 0, 0.7071, 1, 1, 0, 1, 1, 0)
+    sharn = b"\x05Sharn" + struct.pack("<IIfBIII", 0x26, 1, 0.9877, 0, 1, 0x77, 0)
+    tr_data = struct.pack("<IIB", 0x12000003, 0, 1) + def_ent + struct.pack("<I", 1) + sharn
+    tr = G.parse_regional_terrain_table(tr_data)
+    assert tr is not None and tr.default_entry.name == "Default"
+    assert tr.entries[0].name == "Sharn" and tr.entries[0].scene_links == ((0x77, 0),)
+    assert G.parse_regional_terrain_table(tr_data[:-1]) is None
+
+
+def test_recursive_scene_record():
+    def _node(children_bytes: bytes, child_count: int) -> bytes:
+        head = struct.pack("<6f", -5.0, -5.0, 0.0, 5.0, 5.0, 0.0) + bytes(183 - 24)
+        return head + struct.pack("<I", child_count) + children_bytes + struct.pack("<f", 0.0002)
+
+    leaf = _node(b"\x01" + struct.pack("<I", 0x470034B6), 1)
+    parent = _node(b"\x02" + leaf, 1)
+    data = struct.pack("<IIBBIII", 0, 0x02000209, 1, 0, 1, 3, 1) + b"\x02" + parent
+    rec = G.parse_scene_record(data)
+    assert rec is not None and rec.did == 0x02000209 and rec.root is None
+    top_kind, top_node = rec.nodes[0]
+    assert top_kind == 2 and top_node.bounds_min == (-5.0, -5.0, 0.0)
+    assert top_node.children[0][0] == 2 and top_node.children[0][1].children == ((1, 0x470034B6),)
+    assert G.parse_scene_record(data[:-1]) is None
+
+
+def test_setup_tail_and_visual_description():
+    # 0x04 SetupTail with 1 bone slot, 1 hook, 1 sphere, collision mesh 0x66000001, bounds, 2 render meshes
+    tail = bytearray()
+    tail += struct.pack("<BBII", 1, 1, 0x10000033, 5)
+    tail += struct.pack("<IBB", 1, 0, 1) + struct.pack("<IIi10f", 0x1000002C, 0x1000002C, -1, *([0.0] * 10))
+    tail += struct.pack("<II", 0, 0)  # no extra transforms, zero word
+    tail += bytes([0, 1]) + struct.pack("<4f", 0.0, 0.0, 0.0, 0.5)  # 0 cboxes, 1 sphere
+    tail += bytes([0]) + struct.pack("<I", 0x66000001) + bytes([0])  # 0 cyls, coll_mesh, 0 obbs
+    tail += struct.pack("<8f", -0.5, -0.5, 0.0, 0.5, 0.5, 2.0, 2.0, 0.5)
+    tail += struct.pack("<BII", 2, 0x0600000C, 0x0600000D)
+    parsed = G.parse_setup_tail(bytes(tail))
+    assert parsed is not None
+    assert parsed.bone_slots == ((0x10000033, 5),)
+    assert len(parsed.hooks) == 1 and parsed.hooks[0].slot_id == 0x1000002C
+    assert parsed.collision_mesh_did == 0x66000001
+    assert parsed.mesh_dids == (0x0600000C, 0x0600000D) and parsed.height == 2.0
+    assert G.parse_setup_tail(bytes(tail[:-1])) is None
+
+    # 0x1F VisualDescription with parent, scale_xyz, appearance table, and setup group
+    vd = struct.pack("<III3f", 0x0323, 0x1F00003C, 0x1F000001, 1.2, 1.2, 1.2)
+    vd += struct.pack("<IIIIBBIf", 0x21, 2, 1, 0x2000000C, 1, 1, 0x10000012, 1.0)
+    vd += struct.pack("<BBIIII", 1, 1, 1, 9, 1, 0x04000034)
+    vis = G.parse_visual_description(vd)
+    assert vis is not None and vis.parent_did == 0x1F000001
+    assert vis.appearance.appearance_dids == (0x2000000C,)
+    assert G.visual_desc_setups(vd) == [0x04000034]
+    assert G.parse_visual_description(vd[:-1]) is None
+
+
+def test_appearance_table_ui_layout_font_keymap_action_map_and_ui_scene():
+    # 0x20 AppearanceTable
+    app = struct.pack("<IIBBII", 0x20000006, 0, 0, 1, 0x10000007, 1)
+    app += struct.pack("<fIfIIII", 1.0, 1, 1.0, 0x2B000325, 0x3000005F, 1, 0x1000001C)
+    app += struct.pack("<IIfII", 0, 1, 1.0, 0x1000000C, 0x06000036)
+    app += struct.pack("<IIBBII", 0, 0, 1, 1, 0x10000007, 0)
+    parsed_app = G.parse_appearance_table(app)
+    assert parsed_app is not None and parsed_app.groups[0].variants[0].meshes[0].mesh_did == 0x06000036
+    assert G.parse_appearance_table(app[:-1]) is None
+
+    # 0x33 UiLayout
+    ui = struct.pack("<IIIIIIIIIIIIII", 0x33000001, 1, 0x10000004, 1, 1, 0x4100367D, 0x41005412,
+                     166, 103, 1, 0x10000005, 0x410037EF, 0x41005413, 0)[:52] + b"\x00"
+    parsed_ui = G.parse_ui_layout(ui)
+    assert parsed_ui is not None and parsed_ui.groups[0].items[0].x == 166
+    assert G.parse_ui_layout(ui[:-1]) is None
+
+    # 0x42 FontRecord
+    fnt = struct.pack("<IIII5s", 0x42000000, 12, 10, 1, b"\x03\x0c\x00\x01\x00")
+    fnt += struct.pack("<HHHBBbbB", 0x41, 10, 2, 7, 9, 0, 1, 8)
+    fnt += bytes(7) + struct.pack("<II", 0x41003AA5, 0x4100A12B)
+    parsed_fnt = G.parse_font_record(fnt)
+    assert parsed_fnt is not None and parsed_fnt.glyphs[0].codepoint == ord("A")
+    assert parsed_fnt.primary_surface_did == 0x41003AA5
+    assert G.parse_font_record(fnt[:-1]) is None
+
+    # 0x1D KeymapRecord
+    km = struct.pack("<IB", 0x1D000010, 4) + b"Test" + bytes(16) + struct.pack("<I", 1) + b"\x01" + bytes(16)
+    km += struct.pack("<BBHIH", 0x0B, 1, 0, 0x2A, 0x8000)
+    km += struct.pack("<BBIBBHIHII", 0x0B, 1, 0x10000004, 0x0B, 1, 1, 0x0C, 0, 3, 0x10000144)
+    parsed_km = G.parse_keymap(km)
+    assert parsed_km is not None and parsed_km.name == "Test"
+    assert parsed_km.contexts[0].bindings[0].action_id == 0x10000144
+    assert G.parse_keymap(km[:-1]) is None
+
+    # 0x51 ActionMapRecord
+    am = struct.pack("<IIBBIIBBIIIfBBIII", 0x51000000, 0x250000BA, 5, 1, 0x100001B3, 1,
+                     5, 1, 0x100001B3, 6, 0x100001B3, 1.0, 2, 1, 0xBE, 0x077A2DA9, 0x0A2DBB64)
+    parsed_am = G.parse_action_map(am)
+    assert parsed_am is not None and parsed_am.string_table_did == 0x250000BA
+    assert len(parsed_am.actions) == 1 and len(parsed_am.labels) == 1
+    assert G.parse_action_map(am[:-1]) is None
+
+    # 0x21 UiScene
+    mini_schema = {2: ("CameraFOV", "Float"), 0x0A: ("LightDiffuseIntensity", "Waveform")}
+    cam = struct.pack("<II7fBBIIfB", 0x192, 5, *([0.0] * 7), 0, 1, 2, 2, 35.0, 3) + b"Cam"
+    lgt = struct.pack("<IIQI7fBBIIIfB", 0x19E, 6, 2, 0x470003E6, *([0.0] * 7), 0, 1, 0x0A, 0x0A, 1, 0.7, 5) + b"Light"
+    scene_bytes = struct.pack("<II", 0x21000014, 2) + cam + lgt + bytes(13)
+    parsed_sc = G.parse_ui_scene(scene_bytes, schema=mini_schema)
+    assert parsed_sc is not None and [n.name for n in parsed_sc.nodes] == ["Cam", "Light"]
+    assert parsed_sc.nodes[0].properties == ((2, 35.0),)
+    assert parsed_sc.nodes[1].link_id == 2 and parsed_sc.nodes[1].entity_did == 0x470003E6
+    assert G.parse_ui_scene(scene_bytes[:-1], schema=mini_schema) is None

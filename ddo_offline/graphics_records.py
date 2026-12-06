@@ -1037,7 +1037,15 @@ def parse_animation(data: bytes, did: int = 0) -> Optional[Animation]:
 
 
 def visual_desc_setups(data: bytes) -> list[int]:
-    """Setup ids (0x04XXXXXX) a 0x1f visual description refers to (layout not decoded)."""
+    """Setup ids (0x04XXXXXX) a 0x1f visual description refers to."""
+    parsed = parse_visual_description(data)
+    if parsed is not None:
+        out: list[int] = []
+        for grp in parsed.setup_groups:
+            for did in grp.dids:
+                if (did >> 24) == 0x04 and did not in out:
+                    out.append(did)
+        return out
     out = []
     for i in range(0, len(data) - 3):
         if data[i + 3] == 0x04 and data[i + 2] == 0x00:
@@ -1045,6 +1053,1005 @@ def visual_desc_setups(data: bytes) -> list[int]:
             if v & 0xFFFFFF and v not in out:
                 out.append(v)
     return out
+
+
+def _read_packed_u16(data: bytes, offset: int) -> Optional[tuple[int, int]]:
+    if offset >= len(data):
+        return None
+    b = data[offset]
+    offset += 1
+    if b & 0x80:
+        if offset >= len(data):
+            return None
+        return ((b & 0x7F) << 8) | data[offset], offset + 1
+    return b, offset
+
+
+# --- Regional scene (0x11), terrain (0x12) and recursive scene trees (0x02) ----------------
+
+
+@dataclass(frozen=True)
+class RegionalSceneEntry:
+    scene_did: int
+    weight: float
+    flag: int
+
+
+@dataclass(frozen=True)
+class RegionalSceneGroup:
+    key: int
+    scenes: tuple[RegionalSceneEntry, ...]
+
+
+@dataclass(frozen=True)
+class RegionalSceneTable:
+    did: int
+    header_word: int
+    groups: tuple[RegionalSceneGroup, ...]
+
+
+def parse_regional_scene_table(data: bytes) -> Optional[RegionalSceneTable]:
+    """Read a 0x11 regional scene lookup table mapping scene keys to weighted 0x02 scene DIDs."""
+    if len(data) < 12:
+        return None
+    header_word, did, count = struct.unpack_from("<III", data, 0)
+    if (did >> 24) != 0x11:
+        return None
+    offset = 12
+    groups: list[RegionalSceneGroup] = []
+    for _ in range(count):
+        if offset + 8 > len(data):
+            return None
+        key, n_scenes = struct.unpack_from("<II", data, offset)
+        offset += 8
+        end = offset + n_scenes * 9
+        if end > len(data):
+            return None
+        entries = tuple(
+            RegionalSceneEntry(sdid, weight, flag)
+            for sdid, weight, flag in struct.iter_unpack("<IfB", data[offset:end])
+        )
+        groups.append(RegionalSceneGroup(key, entries))
+        offset = end
+    return RegionalSceneTable(did, header_word, tuple(groups)) if offset == len(data) else None
+
+
+@dataclass(frozen=True)
+class RegionalTerrainEntry:
+    name: str
+    key: int
+    terrain_index: int
+    slope_threshold: float
+    flag: int
+    extra_words: tuple[int, ...]
+    scene_links: tuple[tuple[int, int], ...]  # (scene_key in 0x11, sub_index)
+
+
+@dataclass(frozen=True)
+class RegionalTerrainTable:
+    did: int
+    header_word: int
+    default_entry: Optional[RegionalTerrainEntry]
+    entries: tuple[RegionalTerrainEntry, ...]
+
+
+def _parse_regional_terrain_entry(data: bytes, offset: int) -> Optional[tuple[RegionalTerrainEntry, int]]:
+    if offset >= len(data):
+        return None
+    name_len = data[offset]
+    offset += 1
+    if offset + name_len + 13 > len(data):
+        return None
+    try:
+        name = data[offset : offset + name_len].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    offset += name_len
+    key, terrain_index, slope_threshold, flag = struct.unpack_from("<IIfB", data, offset)
+    offset += 13
+    extra_words: tuple[int, ...] = ()
+    if flag:
+        if offset + 8 > len(data):
+            return None
+        extra_words = struct.unpack_from("<II", data, offset)
+        offset += 8
+    if offset + 4 > len(data):
+        return None
+    (link_count,) = struct.unpack_from("<I", data, offset)
+    offset += 4
+    end = offset + link_count * 8
+    if end > len(data):
+        return None
+    links = tuple(struct.iter_unpack("<II", data[offset:end]))
+    return RegionalTerrainEntry(name, key, terrain_index, slope_threshold, flag, extra_words, links), end
+
+
+def parse_regional_terrain_table(data: bytes) -> Optional[RegionalTerrainTable]:
+    """Read a 0x12 regional terrain biome table linking named terrain types to 0x11 scene keys."""
+    if len(data) < 9:
+        return None
+    did, header_word, has_default = struct.unpack_from("<IIB", data, 0)
+    if (did >> 24) != 0x12 or has_default not in (0, 1):
+        return None
+    offset = 9
+    default_entry = None
+    if has_default:
+        parsed = _parse_regional_terrain_entry(data, offset)
+        if parsed is None:
+            return None
+        default_entry, offset = parsed
+    if offset + 4 > len(data):
+        return None
+    (count,) = struct.unpack_from("<I", data, offset)
+    offset += 4
+    entries: list[RegionalTerrainEntry] = []
+    for _ in range(count):
+        parsed = _parse_regional_terrain_entry(data, offset)
+        if parsed is None:
+            return None
+        entry, offset = parsed
+        entries.append(entry)
+    return RegionalTerrainTable(did, header_word, default_entry, tuple(entries)) if offset == len(data) else None
+
+
+@dataclass(frozen=True)
+class SceneNode:
+    bounds_min: tuple[float, float, float]
+    bounds_max: tuple[float, float, float]
+    raw_head: bytes  # full 183-byte placement/parameter block
+    children: tuple[tuple[int, int | "SceneNode"], ...]  # (1, 0x47 did) | (3, 0x02 did) | (2, SceneNode)
+    tail_value: float
+
+
+@dataclass(frozen=True)
+class SceneRecord:
+    did: int
+    header_word: int
+    version: int
+    root: Optional[SceneNode]
+    section_header: tuple[int, int]
+    nodes: tuple[tuple[int, int | SceneNode], ...]
+
+
+def _parse_scene_node(data: bytes, offset: int) -> Optional[tuple[SceneNode, int]]:
+    if offset + 187 > len(data):
+        return None
+    head = data[offset : offset + 183]
+    bmin = struct.unpack_from("<3f", head, 0)
+    bmax = struct.unpack_from("<3f", head, 12)
+    (child_count,) = struct.unpack_from("<I", data, offset + 183)
+    offset += 187
+    children: list[tuple[int, int | SceneNode]] = []
+    for _ in range(child_count):
+        if offset >= len(data):
+            return None
+        rtype = data[offset]
+        offset += 1
+        if rtype in (1, 3):
+            if offset + 4 > len(data):
+                return None
+            (ref_did,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            children.append((rtype, ref_did))
+        elif rtype == 2:
+            sub = _parse_scene_node(data, offset)
+            if sub is None:
+                return None
+            child_node, offset = sub
+            children.append((2, child_node))
+        else:
+            return None
+    if offset + 4 > len(data):
+        return None
+    (tail_val,) = struct.unpack_from("<f", data, offset)
+    return SceneNode(bmin, bmax, head, tuple(children), tail_val), offset + 4
+
+
+def parse_scene_record(data: bytes) -> Optional[SceneRecord]:
+    """Read a 0x02 scene tree linking terrain scenes to 0x47 entity descriptions and child 0x02 scenes."""
+    if len(data) < 22:
+        return None
+    header_word, did, version, has_root = struct.unpack_from("<IIBB", data, 0)
+    if (did >> 24) != 0x02 or has_root not in (0, 1):
+        return None
+    offset = 10
+    root = None
+    if has_root:
+        parsed_root = _parse_scene_node(data, offset)
+        if parsed_root is None:
+            return None
+        root, offset = parsed_root
+    if offset + 12 > len(data):
+        return None
+    u1, u2, count = struct.unpack_from("<III", data, offset)
+    offset += 12
+    nodes: list[tuple[int, int | SceneNode]] = []
+    for _ in range(count):
+        if offset >= len(data):
+            return None
+        rtype = data[offset]
+        offset += 1
+        if rtype == 2:
+            parsed_node = _parse_scene_node(data, offset)
+            if parsed_node is None:
+                return None
+            node, offset = parsed_node
+            nodes.append((2, node))
+        elif rtype in (1, 3):
+            if offset + 4 > len(data):
+                return None
+            (ref_did,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            nodes.append((rtype, ref_did))
+        else:
+            return None
+    return SceneRecord(did, header_word, version, root, (u1, u2), tuple(nodes)) if offset == len(data) else None
+
+
+# --- Setup tails (0x04), Visual descriptions (0x1F) & Appearance tables (0x20) -------------
+
+
+@dataclass(frozen=True)
+class SetupHook:
+    slot_id: int
+    secondary_id: int
+    parent_bone: int
+    transform: tuple[float, ...]  # 10 floats (pos3, quat4, scale3)
+
+
+@dataclass(frozen=True)
+class SetupTail:
+    flag: int
+    bone_slots: tuple[tuple[int, int], ...]  # (slot_enum, bone_index)
+    hooks: tuple[SetupHook, ...]
+    extra_transforms: tuple[tuple[int, tuple[float, ...]], ...]  # (index, 10f)
+    collision_boxes: tuple[tuple[float, ...], ...]  # 16f each
+    spheres: tuple[tuple[float, float, float, float], ...]  # (x, y, z, r)
+    cylinders: tuple[tuple[float, float, float, float, float], ...]  # (x, y, z, h, r)
+    collision_mesh_did: int  # 0 or 0x66xxxxxx
+    oriented_boxes: tuple[tuple[float, ...], ...]  # 14f each
+    bounds_min: tuple[float, float, float]
+    bounds_max: tuple[float, float, float]
+    height: float
+    radius: float
+    mesh_dids: tuple[int, ...]  # 0x06xxxxxx render meshes
+
+
+def parse_setup_tail(tail: bytes) -> Optional[SetupTail]:
+    """Decode the DDO tail following the Havok skeleton in a 0x04 setup record."""
+    if len(tail) < 47:
+        return None
+    flag, n_slots = struct.unpack_from("<BB", tail, 0)
+    offset = 2
+    end_slots = offset + n_slots * 8
+    if end_slots + 4 > len(tail):
+        return None
+    bone_slots = tuple(struct.iter_unpack("<II", tail[offset:end_slots]))
+    offset = end_slots
+
+    (n_hooks,) = struct.unpack_from("<I", tail, offset)
+    offset += 4
+    hooks: list[SetupHook] = []
+    if n_hooks > 0:
+        if offset + 2 > len(tail):
+            return None
+        _h_pad, h_cnt = struct.unpack_from("<BB", tail, offset)
+        offset += 2
+        end_hooks = offset + h_cnt * 52
+        if end_hooks > len(tail):
+            return None
+        for sid, sid2, bone, *xf in struct.iter_unpack("<IIi10f", tail[offset:end_hooks]):
+            hooks.append(SetupHook(sid, sid2, bone, tuple(xf)))
+        offset = end_hooks
+
+    if offset + 4 > len(tail):
+        return None
+    (n_extra_flag,) = struct.unpack_from("<I", tail, offset)
+    offset += 4
+    extra_transforms: list[tuple[int, tuple[float, ...]]] = []
+    if n_extra_flag > 0:
+        if offset + 4 > len(tail):
+            return None
+        (n_extra,) = struct.unpack_from("<I", tail, offset)
+        offset += 4
+        end_extra = offset + n_extra * 44
+        if end_extra > len(tail):
+            return None
+        for idx, *xf in struct.iter_unpack("<I10f", tail[offset:end_extra]):
+            extra_transforms.append((idx, tuple(xf)))
+        offset = end_extra
+
+    if offset + 5 > len(tail):
+        return None
+    (_zero_word,) = struct.unpack_from("<I", tail, offset)
+    offset += 4
+
+    n_cboxes = tail[offset]
+    offset += 1
+    end_cb = offset + n_cboxes * 64
+    if end_cb + 1 > len(tail):
+        return None
+    cboxes = tuple(struct.iter_unpack("<16f", tail[offset:end_cb]))
+    offset = end_cb
+
+    n_spheres = tail[offset]
+    offset += 1
+    end_sp = offset + n_spheres * 16
+    if end_sp + 1 > len(tail):
+        return None
+    spheres = tuple(struct.iter_unpack("<4f", tail[offset:end_sp]))
+    offset = end_sp
+
+    n_cyls = tail[offset]
+    offset += 1
+    end_cy = offset + n_cyls * 20
+    if end_cy + 5 > len(tail):
+        return None
+    cyls = tuple(struct.iter_unpack("<5f", tail[offset:end_cy]))
+    offset = end_cy
+
+    (collision_mesh_did,) = struct.unpack_from("<I", tail, offset)
+    offset += 4
+    if collision_mesh_did != 0 and (collision_mesh_did >> 24) != 0x66:
+        return None
+
+    n_obbs = tail[offset]
+    offset += 1
+    end_ob = offset + n_obbs * 56
+    if end_ob + 33 > len(tail):
+        return None
+    obbs = tuple(struct.iter_unpack("<14f", tail[offset:end_ob]))
+    offset = end_ob
+
+    bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z, height, radius = struct.unpack_from("<8f", tail, offset)
+    offset += 32
+
+    n_meshes = tail[offset]
+    offset += 1
+    end_m = offset + n_meshes * 4
+    if end_m != len(tail):
+        return None
+    meshes = struct.unpack_from(f"<{n_meshes}I", tail, offset)
+    return SetupTail(
+        flag=flag,
+        bone_slots=bone_slots,
+        hooks=tuple(hooks),
+        extra_transforms=tuple(extra_transforms),
+        collision_boxes=cboxes,
+        spheres=spheres,
+        cylinders=cyls,
+        collision_mesh_did=collision_mesh_did,
+        oriented_boxes=obbs,
+        bounds_min=(bmin_x, bmin_y, bmin_z),
+        bounds_max=(bmax_x, bmax_y, bmax_z),
+        height=height,
+        radius=radius,
+        mesh_dids=meshes,
+    )
+
+
+@dataclass(frozen=True)
+class VisualSetupGroup:
+    key: int
+    kind: int
+    dids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class VisualAppearanceBlock:
+    property_key: int
+    value_type: int
+    appearance_dids: tuple[int, ...]  # 0x20xxxxxx
+    modifier_flag: int
+    modifiers: tuple[tuple[int, float], ...]  # (slot_key, float_value)
+
+
+@dataclass(frozen=True)
+class VisualDescription:
+    did: int
+    flags: int
+    parent_did: Optional[int] = None
+    scale_xyz: Optional[tuple[float, float, float]] = None
+    scale_a: Optional[float] = None
+    scale_b: Optional[float] = None
+    appearance: Optional[VisualAppearanceBlock] = None
+    setup_groups: tuple[VisualSetupGroup, ...] = ()
+
+
+def parse_visual_description(data: bytes) -> Optional[VisualDescription]:
+    """Decode a 0x1F visual description linking entity descriptions to 0x20 appearance tables and 0x04 setups."""
+    if len(data) < 8:
+        return None
+    flags, did = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x1F:
+        return None
+    offset = 8
+    parent_did = None
+    if flags & 0x0002:
+        if offset + 4 > len(data):
+            return None
+        (parent_did,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+    scale_xyz = None
+    if flags & 0x0020:
+        if offset + 12 > len(data):
+            return None
+        scale_xyz = struct.unpack_from("<3f", data, offset)
+        offset += 12
+    scale_a = None
+    if flags & 0x0040:
+        if offset + 4 > len(data):
+            return None
+        (scale_a,) = struct.unpack_from("<f", data, offset)
+        offset += 4
+    scale_b = None
+    if flags & 0x0400:
+        if offset + 4 > len(data):
+            return None
+        (scale_b,) = struct.unpack_from("<f", data, offset)
+        offset += 4
+    appearance = None
+    if flags & 0x0100:
+        if offset + 12 > len(data):
+            return None
+        p_key, p_type, n_app = struct.unpack_from("<III", data, offset)
+        offset += 12
+        if offset + n_app * 4 + 2 > len(data):
+            return None
+        app_dids = struct.unpack_from(f"<{n_app}I", data, offset)
+        offset += n_app * 4
+        m_flag, n_mod = struct.unpack_from("<BB", data, offset)
+        offset += 2
+        end_m = offset + n_mod * 8
+        if end_m > len(data):
+            return None
+        mods = tuple(struct.iter_unpack("<If", data[offset:end_m]))
+        offset = end_m
+        appearance = VisualAppearanceBlock(p_key, p_type, app_dids, m_flag, mods)
+    groups: list[VisualSetupGroup] = []
+    if flags & 0x0200:
+        if offset + 2 > len(data):
+            return None
+        _s_flag, n_grp = struct.unpack_from("<BB", data, offset)
+        offset += 2
+        for _ in range(n_grp):
+            if offset + 12 > len(data):
+                return None
+            g_key, g_kind, n_did = struct.unpack_from("<III", data, offset)
+            offset += 12
+            if offset + n_did * 4 > len(data):
+                return None
+            dids = struct.unpack_from(f"<{n_did}I", data, offset)
+            offset += n_did * 4
+            groups.append(VisualSetupGroup(g_key, g_kind, dids))
+    if offset != len(data):
+        return None
+    return VisualDescription(did, flags, parent_did, scale_xyz, scale_a, scale_b, appearance, tuple(groups))
+
+
+@dataclass(frozen=True)
+class AppearanceMaterialOverride:
+    weight: float
+    material_did: int  # 0 or 0x2Bxxxxxx
+    modifier_did: int  # 0 or 0x30xxxxxx
+    part_id: int
+    slot_id: int
+
+
+@dataclass(frozen=True)
+class AppearanceMeshOverride:
+    weight: float
+    part_key: int
+    mesh_did: int  # 0x06xxxxxx
+
+
+@dataclass(frozen=True)
+class AppearanceVariant:
+    weight: float
+    materials: tuple[AppearanceMaterialOverride, ...]
+    meshes: tuple[AppearanceMeshOverride, ...]
+    setups: tuple[tuple[int, tuple[int, ...]], ...]  # (kind, (0x04 dids...))
+
+
+@dataclass(frozen=True)
+class AppearanceSlotGroup:
+    slot_id: int
+    variants: tuple[AppearanceVariant, ...]
+
+
+@dataclass(frozen=True)
+class AppearanceTable:
+    did: int
+    flags: int
+    groups: tuple[AppearanceSlotGroup, ...]
+    defaults: tuple[tuple[int, int], ...]  # (slot_id, default_index)
+
+
+def parse_appearance_table(data: bytes) -> Optional[AppearanceTable]:
+    """Decode a 0x20 appearance table defining per-slot material, mesh, and setup overrides."""
+    if len(data) < 12:
+        return None
+    did, flags = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x20:
+        return None
+    offset = 9  # skip u8 group table tag at offset 8
+    packed = _read_packed_u16(data, offset)
+    if packed is None:
+        return None
+    n_groups, offset = packed
+    groups: list[AppearanceSlotGroup] = []
+    for _ in range(n_groups):
+        if offset + 8 > len(data):
+            return None
+        slot_id, n_variants = struct.unpack_from("<II", data, offset)
+        offset += 8
+        variants: list[AppearanceVariant] = []
+        for _ in range(n_variants):
+            if offset + 8 > len(data):
+                return None
+            weight, n_mat = struct.unpack_from("<fI", data, offset)
+            offset += 8
+            end_mat = offset + n_mat * 20
+            if end_mat + 8 > len(data):
+                return None
+            mats = tuple(
+                AppearanceMaterialOverride(mw, mdid, mod_did, pid, sid)
+                for mw, mdid, mod_did, pid, sid in struct.iter_unpack("<fIIII", data[offset:end_mat])
+            )
+            offset = end_mat
+            (n_unused1, n_mesh) = struct.unpack_from("<II", data, offset)
+            offset += 8
+            if n_unused1 != 0:
+                return None
+            end_mesh = offset + n_mesh * 12
+            if end_mesh + 4 > len(data):
+                return None
+            meshes = tuple(
+                AppearanceMeshOverride(mw, pkey, mdid)
+                for mw, pkey, mdid in struct.iter_unpack("<fII", data[offset:end_mesh])
+            )
+            offset = end_mesh
+            (n_setups,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            setups: list[tuple[int, tuple[int, ...]]] = []
+            for _ in range(n_setups):
+                if offset + 8 > len(data):
+                    return None
+                kind, cnt = struct.unpack_from("<II", data, offset)
+                offset += 8
+                if offset + cnt * 4 > len(data):
+                    return None
+                dids = struct.unpack_from(f"<{cnt}I", data, offset)
+                offset += cnt * 4
+                setups.append((kind, dids))
+            if offset + 4 > len(data):
+                return None
+            (n_unused2,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            if n_unused2 != 0:
+                return None
+            variants.append(AppearanceVariant(weight, mats, meshes, tuple(setups)))
+        groups.append(AppearanceSlotGroup(slot_id, tuple(variants)))
+    if offset >= len(data):
+        return None
+    offset += 1  # u8 default table tag
+    packed = _read_packed_u16(data, offset)
+    if packed is None:
+        return None
+    n_def, offset = packed
+    end_def = offset + n_def * 8
+    if end_def != len(data):
+        return None
+    defaults = tuple(struct.iter_unpack("<II", data[offset:end_def]))
+    return AppearanceTable(did, flags, tuple(groups), defaults)
+
+
+# --- UI layouts (0x33), Bitmap fonts (0x42), Keymaps (0x1D), Action maps (0x51), UI scenes (0x21) ---
+
+
+@dataclass(frozen=True)
+class UiLayoutIconItem:
+    slot_id: int
+    normal_surface_did: int
+    highlight_surface_did: int
+    x: int
+    y: int
+    overrides: tuple[tuple[int, int, int], ...]  # (prop_id, normal_did, highlight_did)
+
+
+@dataclass(frozen=True)
+class UiLayoutGroup:
+    property_id: int
+    items: tuple[UiLayoutIconItem, ...]
+
+
+@dataclass(frozen=True)
+class UiLayout:
+    did: int
+    groups: tuple[UiLayoutGroup, ...]
+    trailing_byte: int
+
+
+def parse_ui_layout(data: bytes) -> Optional[UiLayout]:
+    """Decode a 0x33 UI icon layout record (grouped x/y icon slots with normal/highlight 0x41 surfaces)."""
+    if len(data) < 9:
+        return None
+    did, n_groups = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x33:
+        return None
+    offset = 8
+    groups: list[UiLayoutGroup] = []
+    for _ in range(n_groups):
+        if offset + 8 > len(data):
+            return None
+        prop_id, n_items = struct.unpack_from("<II", data, offset)
+        offset += 8
+        items: list[UiLayoutIconItem] = []
+        for _ in range(n_items):
+            if offset + 24 > len(data):
+                return None
+            slot_id, ico1, ico2, x, y, n_sub = struct.unpack_from("<IIIIII", data, offset)
+            offset += 24
+            end_sub = offset + n_sub * 12
+            if end_sub > len(data):
+                return None
+            overrides = tuple(struct.iter_unpack("<III", data[offset:end_sub]))
+            offset = end_sub
+            items.append(UiLayoutIconItem(slot_id, ico1, ico2, x, y, overrides))
+        groups.append(UiLayoutGroup(prop_id, tuple(items)))
+    if offset + 1 != len(data):
+        return None
+    return UiLayout(did, tuple(groups), data[offset])
+
+
+@dataclass(frozen=True)
+class FontGlyph:
+    codepoint: int
+    x: int
+    y: int
+    width: int
+    height: int
+    x_offset: int
+    y_offset: int
+    advance: int
+
+
+@dataclass(frozen=True)
+class FontRecord:
+    did: int
+    height: int
+    baseline: int
+    header_bytes: bytes  # 5-byte font metrics flags before glyph table
+    glyphs: tuple[FontGlyph, ...]
+    footer_bytes: bytes  # 7-byte footer before surface DIDs
+    primary_surface_did: int  # 0x41xxxxxx
+    secondary_surface_did: int  # 0 or 0x41xxxxxx
+
+
+def parse_font_record(data: bytes) -> Optional[FontRecord]:
+    """Decode a 0x42 bitmap font record (glyph atlas coordinates, metrics, and 0x41 surface DIDs)."""
+    if len(data) < 36:
+        return None
+    did, height, baseline, glyph_count = struct.unpack_from("<IIII", data, 0)
+    if (did >> 24) != 0x42 or len(data) != 36 + glyph_count * 11:
+        return None
+    header_bytes = data[16:21]
+    glyph_end = 21 + glyph_count * 11
+    glyphs = tuple(
+        FontGlyph(cp, x, y, w, h, xo, yo, adv)
+        for cp, x, y, w, h, xo, yo, adv in struct.iter_unpack("<HHHBBbbB", data[21:glyph_end])
+    )
+    footer_bytes = data[glyph_end : glyph_end + 7]
+    surf1, surf2 = struct.unpack_from("<II", data, glyph_end + 7)
+    return FontRecord(did, height, baseline, header_bytes, glyphs, footer_bytes, surf1, surf2)
+
+
+@dataclass(frozen=True)
+class KeymapModifier:
+    device_index: int
+    scancode: int
+    mask: int
+
+
+@dataclass(frozen=True)
+class KeymapBinding:
+    device_index: int
+    scancode: int
+    modifier_mask: int
+    flags: int
+    action_id: int
+
+
+@dataclass(frozen=True)
+class KeymapContext:
+    context_id: int
+    bindings: tuple[KeymapBinding, ...]
+
+
+@dataclass(frozen=True)
+class KeymapRecord:
+    did: int
+    name: str
+    guid: bytes  # 16-byte GUID
+    devices: tuple[tuple[int, bytes], ...]  # (device_type, 16-byte DirectInput GUID)
+    modifiers: tuple[KeymapModifier, ...]
+    contexts: tuple[KeymapContext, ...]
+
+
+def parse_keymap(data: bytes) -> Optional[KeymapRecord]:
+    """Decode a 0x1D keymap record (devices, modifier scancodes, and context action bindings)."""
+    if len(data) < 25:
+        return None
+    (did,) = struct.unpack_from("<I", data, 0)
+    if (did >> 24) != 0x1D:
+        return None
+    name_len = data[4]
+    offset = 5 + name_len
+    if offset + 20 > len(data):
+        return None
+    try:
+        name = data[5:offset].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    guid = data[offset : offset + 16]
+    offset += 16
+    (n_dev,) = struct.unpack_from("<I", data, offset)
+    offset += 4
+    end_dev = offset + n_dev * 17
+    if end_dev + 2 > len(data):
+        return None
+    devices = tuple(
+        (data[p], data[p + 1 : p + 17])
+        for p in range(offset, end_dev, 17)
+    )
+    offset = end_dev + 1  # skip u8 modifier table tag
+    packed = _read_packed_u16(data, offset)
+    if packed is None:
+        return None
+    n_mod, offset = packed
+    end_mod = offset + n_mod * 8
+    if end_mod + 2 > len(data):
+        return None
+    modifiers = tuple(
+        KeymapModifier(dev, scan, mask)
+        for dev, scan, mask in struct.iter_unpack("<HIH", data[offset:end_mod])
+    )
+    offset = end_mod + 1  # skip u8 context table tag
+    packed = _read_packed_u16(data, offset)
+    if packed is None:
+        return None
+    n_ctx, offset = packed
+    contexts: list[KeymapContext] = []
+    for _ in range(n_ctx):
+        if offset + 6 > len(data):
+            return None
+        (ctx_id,) = struct.unpack_from("<I", data, offset)
+        offset += 5  # u32 ctx_id + u8 binding table tag
+        packed = _read_packed_u16(data, offset)
+        if packed is None:
+            return None
+        n_bind, offset = packed
+        end_bind = offset + n_bind * 16
+        if end_bind > len(data):
+            return None
+        bindings = tuple(
+            KeymapBinding(dev, scan, mask, flags, action_id)
+            for dev, scan, mask, flags, action_id in struct.iter_unpack("<HIHII", data[offset:end_bind])
+        )
+        offset = end_bind
+        contexts.append(KeymapContext(ctx_id, bindings))
+    return KeymapRecord(did, name, guid, devices, modifiers, tuple(contexts)) if offset == len(data) else None
+
+
+@dataclass(frozen=True)
+class ActionMapRecord:
+    did: int
+    string_table_did: int
+    actions: tuple[tuple[int, int], ...]  # (action_id, flags)
+    mappings: tuple[tuple[int, int, int, float], ...]  # (action_id, kind, mapped_id, scale)
+    labels: tuple[tuple[int, int, int], ...]  # (action_id, flags_or_token1, token2)
+
+
+def parse_action_map(data: bytes) -> Optional[ActionMapRecord]:
+    """Decode a 0x51 input action map record."""
+    if len(data) < 12:
+        return None
+    did, string_table_did = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x51:
+        return None
+    offset = 9  # skip u8 tag0
+    p0 = _read_packed_u16(data, offset)
+    if p0 is None:
+        return None
+    c0, offset = p0
+    end0 = offset + c0 * 8
+    if end0 + 2 > len(data):
+        return None
+    actions = tuple(struct.iter_unpack("<II", data[offset:end0]))
+    offset = end0 + 1  # skip u8 tag1
+    p1 = _read_packed_u16(data, offset)
+    if p1 is None:
+        return None
+    c1, offset = p1
+    end1 = offset + c1 * 16
+    if end1 + 2 > len(data):
+        return None
+    mappings = tuple(struct.iter_unpack("<IIIf", data[offset:end1]))
+    offset = end1 + 1  # skip u8 tag2
+    p2 = _read_packed_u16(data, offset)
+    if p2 is None:
+        return None
+    c2, offset = p2
+    end2 = offset + c2 * 12
+    if end2 != len(data):
+        return None
+    labels = tuple(struct.iter_unpack("<III", data[offset:end2]))
+    return ActionMapRecord(did, string_table_did, actions, mappings, labels)
+
+
+@dataclass(frozen=True)
+class UiSceneNode:
+    flags: int
+    node_type: int  # 1=Entity, 5=Camera, 6=Light
+    link_id: Optional[int]
+    entity_did: Optional[int]
+    position: Optional[tuple[float, float, float]]
+    rotation: Optional[tuple[float, float, float, float]]
+    properties: tuple[tuple[int, Any], ...]
+    name: str
+
+
+@dataclass(frozen=True)
+class UiScene:
+    did: int
+    nodes: tuple[UiSceneNode, ...]
+    footer: bytes  # 13-byte scene footer
+
+
+def _read_ui_scene_prop_value(data: bytes, offset: int, prop_id: int, schema: dict[int, tuple[str, str]]) -> Optional[tuple[Any, int]]:
+    pinfo = schema.get(prop_id)
+    ptype = pinfo[1] if pinfo else ""
+    if ptype == "Bool":
+        if offset + 1 > len(data):
+            return None
+        return bool(data[offset]), offset + 1
+    if ptype in ("Vector3", "Vector"):
+        if offset + 12 > len(data):
+            return None
+        return struct.unpack_from("<3f", data, offset), offset + 12
+    if ptype in ("Int32", "Float", "Enum", "Color", "DataID", "BitField32"):
+        if offset + 4 > len(data):
+            return None
+        fmt = "<f" if ptype == "Float" else "<I"
+        return struct.unpack_from(fmt, data, offset)[0], offset + 4
+    if ptype == "Waveform":
+        if offset + 4 > len(data):
+            return None
+        (wtype,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        n_f = 1 if wtype == 1 else 10
+        if offset + n_f * 4 > len(data):
+            return None
+        return (wtype, struct.unpack_from(f"<{n_f}f", data, offset)), offset + n_f * 4
+    if ptype == "Array":
+        if offset + 4 > len(data):
+            return None
+        (cnt,) = struct.unpack_from("<I", data, offset)
+        offset += 4
+        items = []
+        for _ in range(cnt):
+            if offset + 4 > len(data):
+                return None
+            (epid,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            sub = _read_ui_scene_prop_value(data, offset, epid, schema)
+            if sub is None:
+                return None
+            val, offset = sub
+            items.append((epid, val))
+        return tuple(items), offset
+    if ptype == "Struct":
+        if offset + 2 > len(data):
+            return None
+        _pad, cnt = struct.unpack_from("<BB", data, offset)
+        offset += 2
+        fields = []
+        for _ in range(cnt):
+            if offset + 8 > len(data):
+                return None
+            p1, _p2 = struct.unpack_from("<II", data, offset)
+            offset += 8
+            sub = _read_ui_scene_prop_value(data, offset, p1, schema)
+            if sub is None:
+                return None
+            val, offset = sub
+            fields.append((p1, val))
+        return tuple(fields), offset
+    if ptype in ("String", "ASCIIString"):
+        if offset >= len(data):
+            return None
+        slen = data[offset]
+        offset += 1
+        if offset + slen > len(data):
+            return None
+        return data[offset : offset + slen].decode("latin1"), offset + slen
+    return None
+
+
+def parse_ui_scene(data: bytes, schema: Optional[dict[int, tuple[str, str]]] = None) -> Optional[UiScene]:
+    """Decode a 0x21 UI 3D scene record (character-select / chargen cameras, entities, and lights)."""
+    if len(data) < 21:
+        return None
+    did, n_nodes = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x21:
+        return None
+    if schema is None:
+        from .wire_properties import PropertySchemaCache
+        schema = PropertySchemaCache.get()
+    offset = 8
+    nodes: list[UiSceneNode] = []
+    for _ in range(n_nodes):
+        if offset + 8 > len(data):
+            return None
+        n_flags, n_type = struct.unpack_from("<II", data, offset)
+        offset += 8
+        link_id = None
+        if n_flags & 0x04:
+            if offset + 8 > len(data):
+                return None
+            (link_id,) = struct.unpack_from("<Q", data, offset)
+            offset += 8
+        entity_did = None
+        if n_flags & 0x08:
+            if offset + 4 > len(data):
+                return None
+            (entity_did,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+        position = None
+        rotation = None
+        if n_flags & 0x10:
+            if offset + 28 > len(data):
+                return None
+            vals = struct.unpack_from("<7f", data, offset)
+            position, rotation = vals[:3], vals[3:]
+            offset += 28
+        if n_flags & 0x20:
+            if offset + 4 > len(data):
+                return None
+            offset += 4
+        props: list[tuple[int, Any]] = []
+        if n_flags & 0x80:
+            if offset + 2 > len(data):
+                return None
+            _pad, cnt = struct.unpack_from("<BB", data, offset)
+            offset += 2
+            for _ in range(cnt):
+                if offset + 8 > len(data):
+                    return None
+                pid1, _pid2 = struct.unpack_from("<II", data, offset)
+                offset += 8
+                sub = _read_ui_scene_prop_value(data, offset, pid1, schema)
+                if sub is None:
+                    return None
+                val, offset = sub
+                props.append((pid1, val))
+        name = ""
+        if n_flags & 0x100:
+            if offset >= len(data):
+                return None
+            slen = data[offset]
+            offset += 1
+            if offset + slen > len(data):
+                return None
+            try:
+                name = data[offset : offset + slen].decode("ascii")
+            except UnicodeDecodeError:
+                return None
+            offset += slen
+        nodes.append(UiSceneNode(n_flags, n_type, link_id, entity_did, position, rotation, tuple(props), name))
+    if offset + 13 != len(data):
+        return None
+    return UiScene(did, tuple(nodes), data[offset:])
 
 
 # --- World places table (client_general.dat 0x0e000006) ------------------------------------

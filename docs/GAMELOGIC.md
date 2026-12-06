@@ -379,27 +379,37 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 
 | Range | What (AC2 name) | Count | Status |
 |---|---|---|---|
-| 0x04 | setups: Havok `hkaSkeleton` (bone names, reference pose) + DDO tail (attachment points, bounds) | 14,734 | Skeleton 100%; tail not decoded |
+| 0x04 | setups: Havok `hkaSkeleton` (bone names, reference pose) + full DDO tail (bone-to-slot table, 52B hooks, optional 44B bone transforms, collision boxes/spheres/cylinders/OBBs, `0x66` collision mesh DID, bounds, and `0x06` render mesh DIDs) | 14,734 | 100% (`parse_setup` + `parse_setup_tail`; all 14,734 tails decode end-to-end) |
 | 0x05 | animations: `f32 duration, u32 tracks, u8, u32 size`, Havok `hkaSplineCompressedAnimation` / `hkaInterleavedUncompressedAnimation`, per-bone tail | 11,093 | Header and Havok fields for 95% of a 1,848 sample; no event markers |
 | 0x2a | sound info (AC2 layout + max distance), pointing at 0x0a Ogg Vorbis files | 28,519 | 100% |
 | 0x31 | material instances | 6,509 | 100% |
 | 0x40 | render textures (mip levels of 0x41 surfaces) | 25,666 | 99% |
-| 0x1f | visual descriptions | 14,700 | Links to setups only; layout differs from AC2 |
+| 0x1f | visual descriptions: bitmask header (`parent_did`, `scale_xyz`, `scale_a`/`scale_b`, `0x20` appearance tables + float modifiers, `0x04` setup groups) | 14,700 | 100% (`parse_visual_description`; all 14,700 records decode end-to-end) |
 | 0x0e000006 | world places: area, object template and position of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece, NPC ... | 10,636 | 99.4% of entries (`parse_places_table`); label StringInfo in the tail decoded; NPC placements used by `npc_places.py` (see AREAS.md) |
-| 0x35000000 | game time: day length 7,347 s, 360-day year | 1 | Partly |
+| 0x35000000 | game time: day length 7,347 s, 360-day year | 1 | 100% (`parse_game_calendar`) |
 | 0x0f | Region descriptors and linked regional tables | 4 | All eight links per descriptor resolve. Region 3 and 4 table suffixes vary by family. |
+| 0x11 | Regional scene lookup tables (`key` → weighted `0x02` scene DIDs) | 4 | 100% (`parse_regional_scene_table`; all 463 scene references resolve) |
+| 0x12 | Regional terrain biome tables (named terrain types + slope cosine threshold → `0x11` scene keys) | 4 | 100% (`parse_regional_terrain_table`) |
 | 0x14 | Encounter descriptions | 4 | All four contain the label `No Encounter`. Remaining fields are preserved. |
-| 0x19 | Named terrain materials and texture links | 4 | 1,417 named entries with resolving primary 0x40 texture DIDs. The optional second texture resolves for all 389 entries that carry it. Other per-entry fields remain open. |
+| 0x15 | Regional sky tables (`local_sky` → `0x1A` day DIDs) | 4 | 100% (`parse_regional_sky_description`) |
 | 0x16 | Regional water descriptions | 4 | All 61 entries resolve their material and entity references. Across this install, the flags and 16-byte parameter block are zero and the trailing float is always 24.0. |
+| 0x17 | Regional fog profiles (default + counted 123B profiles) | 4 | 100% (`parse_fog_profiles`) |
 | 0x18 | Regional property descriptions | 4 | All five value tables parse to the end. All 216 local-sky values resolve against enum `0x230001B8`, including `Korthos` in region 1. The 1,094 `Area_Data` values all resolve in the game-logic archive. Ceiling use, passability and encounter density are stored as additional value tables. The map block selects the Area_Data value through a u16 index at payload offset 9. Water height and key are at offsets 4 and 5. Other selectors and descriptor words remain open. |
-| 0x0e, 0x11, 0x12, 0x15, 0x17 | name/places/taboo tables, scene, terrain, sky and fog descriptions | a few each | Identified only |
-| 0x01, 0x02, 0x06 | room meshes (collision decoded, render part not), scenes, meshes | 556 / 484 / 1,971 | |
-| 0x1a, 0x1d, 0x20, 0x21, 0x28, 0x39, 0x42, 0x51 | day descriptions, keymaps, appearance tables, UI scenes, input mappers, particle systems, fonts, action maps | | Identified only |
-| 0x2b, 0x2d | render materials and shaders (compiled HLSL) | 375 / 4 | Identified only |
+| 0x19 | Named terrain materials and texture links | 4 | 1,417 named entries with resolving primary 0x40 texture DIDs. The optional second texture resolves for all 389 entries that carry it. Other per-entry fields remain open. |
+| 0x1a | Sky day descriptions (keyframes, colors, waveforms, counted sky objects) | 169 | 100% (`parse_sky_day_description` + `parse_sky_day_objects`) |
+| 0x02 | Recursive scene placement trees (bounds + `0x47` entity & child `0x02` scene nodes) | 484 | 100% (`parse_scene_record`; 8,633 nodes decoded across all 484 records) |
+| 0x01, 0x06 | room meshes (collision decoded, render part not), meshes | 556 / 1,971 | `0x06` 100% decoded; `0x01` collision complete |
+| 0x1d | Keymaps (name, GUID, DirectInput device GUIDs, modifier scancode masks, context action bindings) | 11 | 100% (`parse_keymap`) |
+| 0x20 | Appearance tables (slot groups of weighted `0x2B`/`0x30` materials, `0x06` meshes, `0x04` setups, and defaults) | 3,516 | 100% (`parse_appearance_table`; all 3,516 records decode end-to-end) |
+| 0x21 | UI 3D scenes (character-select / chargen cameras, entities, lights, typed property bundles) | 7 | 100% (`parse_ui_scene`) |
+| 0x33 | UI layouts (grouped `(x, y)` icon slots with normal/highlight `0x41` surfaces and property overrides) | 39 | 100% (`parse_ui_layout`) |
+| 0x42 | Bitmap fonts (height, baseline, 11-byte glyph metrics, primary/secondary `0x41` atlas surfaces) | 55 | 100% (`parse_font_record`) |
+| 0x51 | Input action maps (string table DID, action flags, context scale mappings, label tokens) | 2 | 100% (`parse_action_map`) |
+| 0x0e, 0x28, 0x39 | name/places/taboo tables, named IDs (`0x28` decoded via `did_mapper.py`), particle systems | | `0x0e000006` 99.4%; `0x28` 100%; `0x39` identified |
+| 0x2b, 0x2d | render materials and shaders (DXBC SM5 decoded via `parse_shader_record`) | 375 / 4 | `0x2d` 100%; `0x2b` identified |
 | 0x66 | collision meshes: u8 vertex count, f32 x/y/z vertices, u16 triangle indices, then a Havok MOPP tree (byte code) for fast hit tests | 8,255 | Vertices and triangles; MOPP code not decoded (the server uses room floors and placed-object boxes instead) |
 | 0x30 | Material modifier fields with numeric keys and typed payloads | 12,535 | All 12,535 records parse to the end, yielding 50,619 fields. The numeric keys and footer semantics need verification. |
 | 0x32 | Render LOD class table keyed by enum 0x23000032 | 1 | All 22 rows decode. The eight values per row retain their stored order. |
-| 0x33 | UI layouts: rows of image pairs (0x41 icons, normal / highlighted) with x, y offsets and property ids | 39 | Identified |
 | 0x0e200000 | character-name rules: allowed characters, accented letters and their case pairs | 1 | Identified |
 
 The places table gives positions for content we haven't captured: 3,987 random-encounter points,
