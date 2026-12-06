@@ -336,6 +336,31 @@ def default_capture_tasks() -> list[CaptureTask]:
     for slug, title, instr, prio, st, sess in areas_list:
         tasks.append(_t(f"area_{slug}", c, title, instr, prio, ("area", "movement"), st, sess))
 
+    # Tasks cleanly covered by the 0%-loss Grotto playthrough capture (2026-12-06)
+    grotto_sess = "2026-12-06_150522_grotto-quest-playthrough_fcfc1e4f"
+    for tid in (
+        "weapon_greataxe",
+        "weapon_mace",
+        "weapon_longsword",
+        "weapon_quarterstaff",
+        "weapon_rapier",
+        "weapon_crossbow",
+        "weapon_longbow",
+        "inv_move_item_slot",
+        "inv_equip_unequip_armor",
+        "enh_toggle_stance",
+        "skill_sneak_hide",
+        "skill_search_secret_door",
+        "skill_disable_device",
+        "skill_swim_underwater",
+        "skill_climb_ladder",
+        "puzzle_grotto_secret_door_lever",
+        "puzzle_breakables_barrels",
+        "puzzle_rest_and_res_shrine",
+        "npc_cellimas_grotto",
+    ):
+        mark_task_done(tasks, tid, grotto_sess, completed_at="2026-12-06T21:05:22Z")
+
     return tasks
 
 
