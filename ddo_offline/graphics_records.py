@@ -3201,3 +3201,419 @@ def parse_compression_table(data: bytes) -> Optional[CompressionTable]:
         node_count=node_count,
         payload=data[44:],
     )
+
+
+@dataclass(frozen=True)
+class HuffmanLeaf:
+    symbol: bytes
+    bit_length: int
+    code: int
+
+
+@dataclass(frozen=True)
+class HuffmanTree:
+    leaves: tuple[HuffmanLeaf, ...]
+    internal_nodes: tuple[tuple[int, int], ...]
+
+
+def parse_huffman_tree(table: CompressionTable) -> Optional[HuffmanTree]:
+    """Decode all leaf symbols and internal binary-tree nodes from a 0x0E010000..01 table."""
+    if not table.has_table or len(table.payload) < 4:
+        return None
+    raw = table.payload
+    (n_nodes,) = struct.unpack_from("<I", raw, 0)
+    pos = 4
+    leaves: list[HuffmanLeaf] = []
+    internals: list[tuple[int, int]] = []
+    for _ in range(n_nodes):
+        if pos >= len(raw):
+            return None
+        kind = raw[pos]
+        pos += 1
+        if kind == 1:
+            if pos >= len(raw):
+                return None
+            slen = raw[pos]
+            pos += 1
+            if pos + slen + 1 > len(raw):
+                return None
+            sym = raw[pos : pos + slen]
+            pos += slen
+            blen = raw[pos]
+            pos += 1
+            cbytes = (blen // 8) + 1
+            if pos + cbytes > len(raw):
+                return None
+            code = int.from_bytes(raw[pos : pos + cbytes], "little")
+            pos += cbytes
+            leaves.append(HuffmanLeaf(sym, blen, code))
+        elif kind == 0:
+            if pos + 4 > len(raw):
+                return None
+            left, right = struct.unpack_from("<HH", raw, pos)
+            pos += 4
+            internals.append((left, right))
+        else:
+            return None
+    if pos != len(raw):
+        return None
+    return HuffmanTree(tuple(leaves), tuple(internals))
+
+
+# --- Exact sequential world places table (client_general.dat 0x0e000006) -------------------
+
+
+@dataclass(frozen=True)
+class PlaceEntry:
+    flags: int
+    region: int
+    landblock: tuple[int, int]
+    room: int
+    position: tuple[float, float, float]
+    rotation: tuple[float, float, float, float]
+    area: int
+    template: int
+    place_id: int
+    extra_word: int
+    label: Any
+    icon_did: int
+    tail_bytes: bytes
+
+
+def parse_places_table_exact(data: bytes) -> Optional[tuple[PlaceEntry, ...]]:
+    """Sequentially decode all 10,636 entries of 0x0E000006 to exact EOF (977,940/977,940 B)."""
+    from .weenie_reader import _decode_string_info
+
+    if len(data) < 8:
+        return None
+    did, count = struct.unpack_from("<II", data, 0)
+    if did != 0x0E000006:
+        return None
+    pos = 8
+    out: list[PlaceEntry] = []
+    for _ in range(count):
+        if pos + 4 > len(data):
+            return None
+        flags, region, bx, by = data[pos], data[pos + 1], data[pos + 2], data[pos + 3]
+        pos += 4
+        room = 0
+        if flags & 0x01:
+            if pos + 2 > len(data):
+                return None
+            (room,) = struct.unpack_from("<H", data, pos)
+            pos += 2
+        position = (0.0, 0.0, 0.0)
+        if flags & 0x02:
+            if pos + 12 > len(data):
+                return None
+            position = struct.unpack_from("<3f", data, pos)
+            pos += 12
+        rotation = (1.0, 0.0, 0.0, 0.0)
+        if flags & 0x20:
+            if pos + 16 > len(data):
+                return None
+            rotation = struct.unpack_from("<4f", data, pos)
+            pos += 16
+        if pos + 20 > len(data):
+            return None
+        area, _zero, tmpl, place_id, extra_word = struct.unpack_from("<5I", data, pos)
+        pos += 20
+        label, new_pos = _decode_string_info(data, pos)
+        if new_pos <= pos:
+            return None
+        pos = new_pos
+        if pos + 31 > len(data):
+            return None
+        (icon_did,) = struct.unpack_from("<I", data, pos)
+        tail = data[pos + 4 : pos + 31]
+        pos += 31
+        out.append(
+            PlaceEntry(
+                flags=flags,
+                region=region,
+                landblock=(bx, by),
+                room=room,
+                position=position,
+                rotation=rotation,
+                area=area,
+                template=tmpl,
+                place_id=place_id,
+                extra_word=extra_word,
+                label=label,
+                icon_did=icon_did,
+                tail_bytes=tail,
+            )
+        )
+    if pos != len(data):
+        return None
+    return tuple(out)
+
+
+# --- Complete animation container + per-bone weights (client_anim.dat 0x05xxxxxx) ----------
+
+
+@dataclass(frozen=True)
+class AnimationContainer:
+    did: int
+    duration: float
+    tracks: int
+    has_secondary_havok: bool
+    primary_havok: bytes
+    secondary_havok: bytes
+    bone_weights: tuple[float, ...]
+
+
+def parse_animation_container(data: bytes, did: int = 0) -> Optional[AnimationContainer]:
+    """Decode a 0x05 animation record end-to-end (primary Havok blob, optional secondary Havok
+    blob when flag == 1, and packed per-bone float blend weight array). 11,088/11,088 exact."""
+    if len(data) < 14:
+        return None
+    duration, tracks, fl, hk1_size = struct.unpack_from("<fIBI", data, 0)
+    if fl not in (0, 1):
+        return None
+    pos = 13 + hk1_size
+    if pos > len(data):
+        return None
+    hk1 = data[13:pos]
+    hk2 = b""
+    if fl == 1:
+        if pos + 4 > len(data):
+            return None
+        (hk2_size,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        if pos + hk2_size > len(data):
+            return None
+        hk2 = data[pos : pos + hk2_size]
+        pos += hk2_size
+    res = _read_packed_u16(data, pos)
+    if res is None:
+        return None
+    nw, pos = res
+    weights_end = pos + nw * 4
+    if weights_end != len(data):
+        return None
+    weights = struct.unpack_from(f"<{nw}f", data, pos)
+    return AnimationContainer(
+        did=did,
+        duration=duration,
+        tracks=tracks,
+        has_secondary_havok=bool(fl),
+        primary_havok=hk1,
+        secondary_havok=hk2,
+        bone_weights=weights,
+    )
+
+
+# --- Full room mesh decoder (client_general.dat 0x01xxxxxx) --------------------------------
+
+
+@dataclass(frozen=True)
+class RoomBspNode:
+    tag: bytes
+    plane: tuple[float, float, float, float]
+    children: tuple["RoomBspNode", ...]
+
+
+@dataclass(frozen=True)
+class RoomPortalPolygon:
+    portal_type: int
+    points: tuple[tuple[float, float, float], ...]
+
+
+@dataclass(frozen=True)
+class RoomMeshFull:
+    did: int
+    collision_vertices: tuple[tuple[float, float, float], ...]
+    collision_triangles: tuple[tuple[int, int, int], ...]
+    collision_mopp: bytes
+    bsp_root: RoomBspNode
+    portals: tuple[RoomPortalPolygon, ...]
+    wall_polygons: tuple[tuple[tuple[float, float, float], ...], ...]
+    hull_vertices: tuple[tuple[float, float, float], ...]
+    properties: tuple[tuple[int, Any], ...]
+    render_geometry: MeshGeometry
+    render_sections: MeshSections
+
+
+_ROOM_BSP_LEAF_TAGS = (b"LFPB", b"FAEL")
+_ROOM_BSP_ONE_CHILD_TAGS = (b"--PB",)
+_ROOM_BSP_TWO_CHILD_TAGS = (b"BPBP", b"nIPB", b"NIPB", b"nOPB", b"BPnI", b"nIpB", b"NnpB")
+_ROOM_BSP_ALL_TAGS = _ROOM_BSP_LEAF_TAGS + _ROOM_BSP_ONE_CHILD_TAGS + _ROOM_BSP_TWO_CHILD_TAGS
+
+
+def _parse_room_bsp(data: bytes, pos: int, depth: int = 0) -> Optional[tuple[RoomBspNode, int]]:
+    if depth > 256 or pos + 20 > len(data):
+        return None
+    tag = data[pos : pos + 4]
+    plane = struct.unpack_from("<4f", data, pos + 4)
+    pos += 20
+    if tag in _ROOM_BSP_LEAF_TAGS:
+        return RoomBspNode(tag, plane, ()), pos
+    if tag in _ROOM_BSP_ONE_CHILD_TAGS:
+        res = _parse_room_bsp(data, pos, depth + 1)
+        if res is None:
+            return None
+        child, pos = res
+        return RoomBspNode(tag, plane, (child,)), pos
+    if tag in _ROOM_BSP_TWO_CHILD_TAGS:
+        r1 = _parse_room_bsp(data, pos, depth + 1)
+        if r1 is None:
+            return None
+        c1, pos = r1
+        r2 = _parse_room_bsp(data, pos, depth + 1)
+        if r2 is None:
+            return None
+        c2, pos = r2
+        return RoomBspNode(tag, plane, (c1, c2)), pos
+    return None
+
+
+def parse_room_mesh_full(
+    data: bytes, prop_defs: dict[int, Any]
+) -> Optional[RoomMeshFull]:
+    """Decode a 0x01 room record end-to-end: collision shell + MOPP, BSP tree, portals,
+    occlusion wall polygons, hull vertices, room PropertyCollection, and embedded 0x06 render
+    geometry + welded topology + spatial MOPP sections. 556/556 (100%) in client_general.dat."""
+    from .weenie_reader import decode_property_value
+
+    if len(data) < 25:
+        return None
+    (did,) = struct.unpack_from("<I", data, 0)
+    if (did >> 24) != 0x01:
+        return None
+    has_col = data[4]
+    if has_col not in (0, 1):
+        return None
+    pos = 5
+    col_verts: tuple[tuple[float, float, float], ...] = ()
+    col_tris: tuple[tuple[int, int, int], ...] = ()
+    col_mopp = b""
+    if has_col:
+        res = _read_packed_u16(data, pos)
+        if res is None:
+            return None
+        nv, pos = res
+        vend = pos + nv * 12
+        if vend >= len(data):
+            return None
+        col_verts = tuple(struct.iter_unpack("<3f", data[pos:vend]))
+        res = _read_packed_u16(data, vend)
+        if res is None:
+            return None
+        nt, pos = res
+        tend = pos + nt * 6
+        if tend >= len(data):
+            return None
+        col_tris = tuple(struct.iter_unpack("<3H", data[pos:tend]))
+        pos = tend
+        has_mopp = data[pos]
+        pos += 1
+        if has_mopp not in (0, 1):
+            return None
+        if has_mopp:
+            if pos + 20 > len(data):
+                return None
+            (mlen,) = struct.unpack_from("<I", data, pos + 16)
+            pos += 20
+            if pos + mlen > len(data):
+                return None
+            col_mopp = data[pos : pos + mlen]
+            pos += mlen
+        if pos + 5 <= len(data) and data[pos] in (0, 1) and data[pos + 1 : pos + 5] in _ROOM_BSP_ALL_TAGS:
+            pos += 1
+
+    bsp_res = _parse_room_bsp(data, pos)
+    if bsp_res is None:
+        return None
+    bsp_root, pos = bsp_res
+
+    if pos + 4 > len(data):
+        return None
+    (n_portals,) = struct.unpack_from("<I", data, pos)
+    pos += 4
+    portals: list[RoomPortalPolygon] = []
+    for _ in range(n_portals):
+        if pos + 5 > len(data):
+            return None
+        ptype = data[pos]
+        (n_pts,) = struct.unpack_from("<I", data, pos + 1)
+        pos += 5
+        pend = pos + n_pts * 12
+        if pend > len(data):
+            return None
+        pts = tuple(struct.iter_unpack("<3f", data[pos:pend]))
+        pos = pend
+        portals.append(RoomPortalPolygon(ptype, pts))
+
+    if pos + 4 > len(data):
+        return None
+    (n_walls,) = struct.unpack_from("<I", data, pos)
+    pos += 4
+    walls: list[tuple[tuple[float, float, float], ...]] = []
+    for _ in range(n_walls):
+        if pos + 4 > len(data):
+            return None
+        (n_pts,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        wend = pos + n_pts * 12
+        if wend > len(data):
+            return None
+        walls.append(tuple(struct.iter_unpack("<3f", data[pos:wend])))
+        pos = wend
+
+    res = _read_packed_u16(data, pos)
+    if res is None:
+        return None
+    nhv, pos = res
+    hvend = pos + nhv * 12
+    if hvend + 2 > len(data):
+        return None
+    hull_verts = tuple(struct.iter_unpack("<3f", data[pos:hvend]))
+    pos = hvend
+
+    # Room PropertyCollection: u8 version, packed count, (pid, pid, value)...
+    pos += 1
+    res = _read_packed_u16(data, pos)
+    if res is None:
+        return None
+    n_props, pos = res
+    props: list[tuple[int, Any]] = []
+    for _ in range(n_props):
+        if pos + 8 > len(data):
+            return None
+        p1, p2 = struct.unpack_from("<II", data, pos)
+        if p1 != p2:
+            return None
+        pos += 8
+        pdef = prop_defs.get(p1)
+        if pdef is None:
+            return None
+        val, new_pos = decode_property_value(data, pos, pdef, prop_defs)
+        if new_pos <= pos and pdef.data_type not in (6, 16, 17):
+            return None
+        pos = new_pos
+        props.append((p1, val))
+
+    if pos + 5 > len(data):
+        return None
+    # Prefix before embedded 0x06 render mesh: u32 (1), u8 (0), then u32 header_word (2) + materials...
+    synthetic_06 = struct.pack("<I", 0x06000000 | (did & 0x00FFFFFF)) + data[pos + 5 :]
+    render_geom = parse_mesh_geometry(synthetic_06)
+    if render_geom is None:
+        return None
+    render_secs = parse_mesh_sections(synthetic_06, render_geom)
+    if render_secs is None or render_secs.trailing_bytes not in (b"", b"\x00", b"\x01", b"\x01\x00"):
+        return None
+    return RoomMeshFull(
+        did=did,
+        collision_vertices=col_verts,
+        collision_triangles=col_tris,
+        collision_mopp=col_mopp,
+        bsp_root=bsp_root,
+        portals=tuple(portals),
+        wall_polygons=tuple(walls),
+        hull_vertices=hull_verts,
+        properties=tuple(props),
+        render_geometry=render_geom,
+        render_sections=render_secs,
+    )

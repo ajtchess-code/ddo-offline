@@ -5,23 +5,23 @@ December 2026, from the player's own install. Decoders in `ddo_offline/` unless 
 | Data | Where | Status |
 |---|---|---|
 | Object templates (0x79), 206,593 | client_gamelogic.dat | Complete for 99.9% — [TEMPLATES.md](TEMPLATES.md) |
-| Template headers (0x70) | client_gamelogic.dat | Script package (kind) and template links; rest not decoded |
+| Template headers (0x70), 206,593 | client_gamelogic.dat | Complete: typed 9B dependency links, WLIB package payload, 274,190 inventory containers, and 2,435,234 property override bindings (`gamelogic_records.parse_template_header_full`, 206,593/206,593) |
 | Property definitions (0x34000000), 51,035 | client_gamelogic.dat | Complete (`property_schema.py`) |
 | Enum names (0x23), 560 tables / 50,855 names | client_general.dat | Complete (`enum_reader.py`) |
 | Entity descriptions (0x47), 24,902 | client_gamelogic.dat | Complete: kind, visual description (0x1f), properties, movement preset (`gamelogic_records.parse_entity_desc`) |
 | Movement / controller presets (0x78), 1,066 | client_gamelogic.dat | Complete (property records) |
 | Script library (0x56000000) | client_gamelogic.dat | Complete instruction set; all 12,316 functions disassemble and decompile to pseudo-code (`wlib_disasm.py`, `tools/wlib_dump.py`) |
-| Node-graph scripts (0x07), 36,044 | client_gamelogic.dat | Text (designer comments, node names) and referenced properties; graph not decoded |
-| Dialogue / logic graphs (0x0c), 21,524 | client_gamelogic.dat | Same as 0x07 |
-| Rooms, room meshes, floors, walls | client_cell_N.dat, client_general.dat | Complete for collision — [ROOMS.md](ROOMS.md) |
+| Node-graph scripts (0x07), 36,044 | client_gamelogic.dat | Complete node graphs via `script_graphs.parse_script_table` (~99.3%) + text/properties |
+| Dialogue / logic graphs (0x0c), 21,524 | client_gamelogic.dat | Complete node graphs via `script_graphs.GraphReader` (~99.7%) + conversation lines |
+| Rooms, room meshes, floors, walls | client_cell_N.dat, client_general.dat | Complete collision + full `0x01` BSP/portals/walls/properties/embedded `0x06` render meshes (`graphics_records.parse_room_mesh_full`, 556/556) — [ROOMS.md](ROOMS.md) |
 | Terrain | client_cell_N.dat | Complete — [TERRAIN.md](TERRAIN.md) |
 | 99×99 tiles (0x805N) | client_cell_N.dat | Layout only, see below |
 | Objects placed in dungeon blocks | client_cell_N.dat | Partly, see [ROOMS.md](ROOMS.md) |
-| Animations (0x05) | client_anim.dat | Header and Havok animation metadata via `graphics_records.parse_animation` |
+| Animations (0x05), 11,088 | client_anim.dat | Complete container (`parse_animation_container`: 11,088/11,088, including 591 dual-Havok records and per-bone float blend weights) + Havok metadata via `parse_animation` |
 | Meshes (0x06), 1,971 | client_mesh.dat | Material tables, geometry, vertex attributes, welded topology, and spatial payload framing for all indexed records. |
 | Map block metadata (0x801N), 260,100 | client_map_N.dat | Record lengths, block coordinates, and a verified Area_Data selector via `graphics_records.parse_map_block` |
 | Narration cues (0x2a) | client_general.dat | The 32-byte form links to a media DID at byte offset 28 |
-| Audio records (0x0a) | client_sound.dat, client_sound_aux_1.datx, client_local_English.dat | Ogg or RIFF/WAVE payload follows a little-endian DID and length, with eight trailing bytes whose meaning remains open |
+| Audio records (0x0a) | client_sound.dat, client_sound_aux_1.datx, client_local_English.dat | Ogg/RIFF payload follows DID + length; 8-byte trailer is `u32 format_enum` (`9`=WAVE, `10`=DMAP, `11`=Ogg/Vorbis) + `u32 0` |
 
 On the December 2026 install, the two auxiliary DATX files have 32-bit
 superblocks. Their declared 32-bit file lengths and directory roots match the
@@ -380,12 +380,12 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | Range | What (AC2 name) | Count | Status |
 |---|---|---|---|
 | 0x04 | setups: Havok `hkaSkeleton` (bone names, reference pose) + full DDO tail (bone-to-slot table, 52B hooks, optional 44B bone transforms, collision boxes/spheres/cylinders/OBBs, `0x66` collision mesh DID, bounds, and `0x06` render mesh DIDs) | 14,734 | 100% (`parse_setup` + `parse_setup_tail`; all 14,734 tails decode end-to-end) |
-| 0x05 | animations: `f32 duration, u32 tracks, u8, u32 size`, Havok `hkaSplineCompressedAnimation` / `hkaInterleavedUncompressedAnimation`, per-bone tail | 11,093 | Header and Havok fields for 95% of a 1,848 sample; no event markers |
+| 0x05 | animations: `f32 duration, u32 tracks, u8 has_secondary, u32 size`, 1–2 Havok tagfiles, packed per-bone float blend weights | 11,088 | 100% container (`parse_animation_container`: all 11,088 including 591 dual-Havok); Havok metadata via `parse_animation` |
 | 0x2a | sound info (AC2 layout + max distance), pointing at 0x0a Ogg Vorbis files | 28,519 | 100% |
 | 0x31 | material instances | 6,509 | 100% |
 | 0x40 | render textures (mip levels of 0x41 surfaces) | 25,666 | 99% |
 | 0x1f | visual descriptions: bitmask header (`parent_did`, `scale_xyz`, `scale_a`/`scale_b`, `0x20` appearance tables + float modifiers, `0x04` setup groups) | 14,700 | 100% (`parse_visual_description`; all 14,700 records decode end-to-end) |
-| 0x0e000006 | world places: area, object template and position of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece, NPC ... | 10,636 | 99.4% of entries (`parse_places_table`); label StringInfo in the tail decoded; NPC placements used by `npc_places.py` (see AREAS.md) |
+| 0x0e000006 | world places: area, object template, position, rotation, label StringInfo, `0x41` icon DID, and flags of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece, NPC ... | 10,636 | 100% (`parse_places_table_exact`: all 10,636 entries / 977,940 bytes exact); NPC placements used by `npc_places.py` (see AREAS.md) |
 | 0x35000000 | game time: day length 7,347 s, 360-day year | 1 | 100% (`parse_game_calendar`) |
 | 0x0f | Region descriptors and linked regional tables | 4 | All eight links per descriptor resolve. Region 3 and 4 table suffixes vary by family. |
 | 0x11 | Regional scene lookup tables (`key` → weighted `0x02` scene DIDs) | 4 | 100% (`parse_regional_scene_table`; all 463 scene references resolve) |
@@ -398,7 +398,7 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x19 | Named terrain materials and texture links | 4 | 1,417 named entries with resolving primary 0x40 texture DIDs. The optional second texture resolves for all 389 entries that carry it. Other per-entry fields remain open. |
 | 0x1a | Sky day descriptions (keyframes, colors, waveforms, counted sky objects) | 169 | 100% (`parse_sky_day_description` + `parse_sky_day_objects`) |
 | 0x02 | Recursive scene placement trees (bounds + `0x47` entity & child `0x02` scene nodes) | 484 | 100% (`parse_scene_record`; 8,633 nodes decoded across all 484 records) |
-| 0x01, 0x06 | room meshes (collision decoded, render part not), meshes | 556 / 1,971 | `0x06` 100% decoded; `0x01` collision complete |
+| 0x01, 0x06 | room meshes (collision shell + MOPP, BSP tree, portals, wall polygons, hull vertices, properties, embedded `0x06` render mesh + sections) and standalone meshes | 556 / 1,971 | 100% (`parse_room_mesh_full` 556/556; `0x06` 1,971/1,971) |
 | 0x1d | Keymaps (name, GUID, DirectInput device GUIDs, modifier scancode masks, context action bindings) | 11 (+1 in English) | 100% (`parse_keymap`) |
 | 0x20 | Appearance tables (slot groups of weighted `0x2B`/`0x30` materials, `0x06` meshes, `0x04` setups, and defaults) | 3,516 | 100% (`parse_appearance_table`; all 3,516 records decode end-to-end) |
 | 0x21 | UI 3D scenes (character-select / chargen cameras, entities, lights, typed property bundles) | 7 | 100% (`parse_ui_scene`) |
@@ -409,10 +409,10 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x08 | Camera presets (`entity_did`, clip planes, flags, mode 2/3/4 bodies) | 6 | 100% (`parse_camera_preset`) |
 | 0x39 | Particle systems (multi-emitter waveforms including curve `wt=10`, keyframes + point clouds, bounds, `0x31` material DID) | 6,599 | 100% (`parse_particle_system`; all 6,599 records decode end-to-end) |
 | 0x2b, 0x2d | Render materials (properties, 23,830 techniques, D3D9 SM1–3 / OpenGL GLSL + reflection / DXBC passes, texture stages, UV modifiers, 47B render state) and SM5 shaders | 375 / 4 | 100% (`parse_render_material` + `parse_glsl_shader_blob`: all 375 materials and 10,602 GLSL shaders; `parse_shader_record` for `0x2d`) |
-| 0x0e, 0x28 | Places (`0x0e000006`), static Huffman tables (`0x0e010000..02`), name rules (`0x0e200000`), taboo filter (`0x0ebada55`), named IDs (`0x28`) | | `0x0e000006` 99.4%; `0x0e010000..02` 100% (`parse_compression_table`); `0x0e200000` 100% (`parse_name_rules`); `0x0ebada55` 100% (`parse_taboo_filter`, 4,456 words); `0x28` 100% |
+| 0x0e, 0x28 | Places (`0x0e000006`), static Huffman trees (`0x0e010000..02`: 64,991 & 65,255 nodes), name rules (`0x0e200000`), taboo filter (`0x0ebada55`), named IDs (`0x28`) | | `0x0e000006` 100% (`parse_places_table_exact`); `0x0e010000..02` 100% (`parse_compression_table` + `parse_huffman_tree`); `0x0e200000` 100% (`parse_name_rules`); `0x0ebada55` 100% (`parse_taboo_filter`, 4,456 words); `0x28` 100% |
 | 0x58000000 | Locale formatting rules in `client_local_English.dat` (digits, separators, grammar tags, default font `0x42000010`) | 1 | 100% (`parse_locale_rules`) |
 | 0x43001000, 0x76 | Property group table (`0x43001000`) and WLIB package singletons (`0x7600009B`, `0x760000BB` chat macro tokens `;target`, `;loc`) in `client_gamelogic.dat` | 1 / 2 | 100% (`parse_property_group_table`, `parse_package_singleton` in `gamelogic_records.py`) |
-| 0x66 | collision meshes: u8 vertex count, f32 x/y/z vertices, u16 triangle indices, then a Havok MOPP tree (byte code) for fast hit tests | 8,255 | Vertices and triangles; MOPP code not decoded (the server uses room floors and placed-object boxes instead) |
+| 0x66 | collision meshes: packed vertices, packed triangles, Havok MOPP spatial tree (`origin`, `scale`, bytecode) + optional trailing `0x01` marker | 8,255 | 100% (`cellmesh.parse_physics_mesh_full`, 8,255/8,255; 8,244/8,255 MOPP triangle terminals verified via `mopp.verified_triangle_terminals`) |
 | 0x30 | Material modifier fields with numeric keys and typed payloads | 12,535 | All 12,535 records parse to the end, yielding 50,619 fields. The numeric keys and footer semantics need verification. |
 | 0x32 | Render LOD class table keyed by enum 0x23000032 | 1 | All 22 rows decode. The eight values per row retain their stored order. |
 

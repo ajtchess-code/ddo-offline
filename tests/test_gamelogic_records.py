@@ -229,3 +229,20 @@ def test_property_group_table_and_package_singleton():
     assert parsed_76 is not None and parsed_76.slot_ids == (6, 7)
     assert parsed_76.strings == (";loc",)
     assert parse_package_singleton(p76[:-1]) is None
+
+    # 0x70 TemplateHeaderFull (1 link, WLIB payload, 1 container with 1 filter prop, 2 override props)
+    from ddo_offline.gamelogic_records import parse_template_header_full
+
+    wlib = b"\x01\x00\x00\x00\x00"
+    t70 = struct.pack("<IIBB", 0x700001FD, 1177, 2, 1)
+    t70 += struct.pack("<IIB", 67, 0x70000690, 0x10) + b"\x00\x00\x00"
+    t70 += struct.pack("<I", len(wlib)) + wlib
+    t70 += struct.pack("<BI", 1, 1)
+    t70 += struct.pack("<BIIIBBIIB", 1, 0x12, 99, 0, 1, 1, 0x224, 0x224, 3)
+    t70 += struct.pack("<BBB4I", 1, 1, 2, 0x10000877, 0x10000877, 0x10000E4E, 0x10000E4E)
+    parsed_70 = parse_template_header_full(t70)
+    assert parsed_70 is not None and parsed_70.kind == "agent"
+    assert len(parsed_70.links) == 1 and parsed_70.links[0].target_did == 0x70000690
+    assert len(parsed_70.containers) == 1 and parsed_70.containers[0].capacity == 99
+    assert parsed_70.override_property_ids == (0x10000877, 0x10000E4E)
+    assert parse_template_header_full(t70[:-1]) is None

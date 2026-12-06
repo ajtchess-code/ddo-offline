@@ -437,3 +437,66 @@ def test_camera_particles_materials_ui_and_locale():
     parsed_ct2 = G.parse_compression_table(ct_full)
     assert parsed_ct2 is not None and parsed_ct2.has_table and parsed_ct2.node_count == 65000
     assert G.parse_compression_table(ct_full[:-1]) is None
+
+
+def test_huffman_places_animation_physics_and_room_full():
+    from ddo_offline.cellmesh import parse_physics_mesh_full
+
+    # Huffman tree (2 leaves + 1 internal node)
+    hbody = (
+        struct.pack("<I", 3)
+        + b"\x01\x01\x41\x01\x00"          # leaf 'A', 1 bit, code 0
+        + b"\x01\x02\x42\x43\x08\xFF\x00"  # leaf 'BC', 8 bits -> 2 code bytes
+        + struct.pack("<BHH", 0, 0, 1)     # internal node (0, 1)
+    )
+    ct = G.parse_compression_table(b"\x01" * 16 + b"\x02" * 16 + struct.pack("<III", 0x0E010000, 1, len(hbody)) + hbody)
+    assert ct is not None
+    tree = G.parse_huffman_tree(ct)
+    assert tree is not None and len(tree.leaves) == 2 and tree.internal_nodes == ((0, 1),)
+    assert tree.leaves[1].symbol == b"BC" and tree.leaves[1].bit_length == 8
+
+    # 0x0E000006 Places Table Exact (1 entry with room, xyz, quat, StringInfo, icon, 27B tail)
+    pl = struct.pack("<II", 0x0E000006, 1)
+    pl += struct.pack("<BBBBH3f4f5I", 0x7B, 1, 1, 0x35, 14, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0,
+                      0x70033B68, 0, 0x70005FD0, 0x694, 0)
+    pl += b"\x00" + struct.pack("<II", 0x0DA44875, 0x25004211) + b"\x00\x01\x00"
+    pl += struct.pack("<I", 0x41003407) + bytes(27)
+    parsed_pl = G.parse_places_table_exact(pl)
+    assert parsed_pl is not None and len(parsed_pl) == 1
+    assert parsed_pl[0].area == 0x70033B68 and parsed_pl[0].icon_did == 0x41003407
+    assert G.parse_places_table_exact(pl[:-1]) is None
+
+    # 0x05 AnimationContainer (dual Havok + 2 bone weights)
+    an = struct.pack("<fIBI", 1.5, 2, 1, 4) + b"HK1!" + struct.pack("<I", 4) + b"HK2!"
+    an += struct.pack("<Bff", 2, 0.5, 1.0)
+    parsed_an = G.parse_animation_container(an, 0x0500000A)
+    assert parsed_an is not None and parsed_an.has_secondary_havok
+    assert parsed_an.primary_havok == b"HK1!" and parsed_an.secondary_havok == b"HK2!"
+    assert parsed_an.bone_weights == (0.5, 1.0)
+    assert G.parse_animation_container(an[:-1]) is None
+
+    # 0x66 PhysicsMeshFull (3 verts, 1 tri, MOPP code + trailing 0x01)
+    pm = struct.pack("<B9fB3HB4fI", 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 2, 1, 0, 0, 0, 1.0, 3) + b"\x26\x00\xff" + b"\x01"
+    parsed_pm = parse_physics_mesh_full(pm)
+    assert parsed_pm is not None and len(parsed_pm.vertices) == 3 and parsed_pm.mopp_code == b"\x26\x00\xff"
+    assert parsed_pm.trailing_marker == 1
+    assert parse_physics_mesh_full(pm[:-2]) is None
+
+    # 0x01 RoomMeshFull (no collision shell, 2-node BSP, 1 portal, 1 wall, 1 hull vert, 0 props, embedded 0x06)
+    rm = struct.pack("<IB", 0x01000175, 0)
+    rm += b"--PB" + struct.pack("<4f", 0, 1, 0, 15.0) + b"LFPB" + struct.pack("<4f", 0, 0, 1, 0.0)
+    rm += struct.pack("<IBI9f", 1, 1, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0)  # 1 portal
+    rm += struct.pack("<II9f", 1, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0)      # 1 wall
+    rm += struct.pack("<B3fBB", 1, 0, 0, 0, 0, 0)                     # 1 hull vert + 0 props
+    rm += struct.pack("<IBII", 1, 0, 2, 1) + struct.pack("<I", 0x31000030)  # mesh hdr + 1 mat
+    rm += struct.pack("<III", 1, 0x00000112, 3)  # 1 vgroup, stride 32, 3 verts
+    rm += struct.pack("<8f", 0, 0, 0, 0, 0, 1, 0, 0)
+    rm += struct.pack("<8f", 1, 0, 0, 0, 0, 1, 1, 0)
+    rm += struct.pack("<8f", 0, 1, 0, 0, 0, 1, 0, 1)
+    rm += struct.pack("<6fI", 0, 0, 0, 1, 1, 0, 0)  # bounds + 0 extra words
+    rm += struct.pack("<II3H", 1, 3, 0, 1, 2)       # 1 index group
+    rm += struct.pack("<IIIBIIIBB", 1, 1, 1, 4, 0, 0, 0, 0, 0)  # 1 mesh section (no topo, no spatial)
+    parsed_rm = G.parse_room_mesh_full(rm, {})
+    assert parsed_rm is not None and len(parsed_rm.portals) == 1 and len(parsed_rm.wall_polygons) == 1
+    assert len(parsed_rm.render_geometry.groups) == 1 and len(parsed_rm.render_sections.sections) == 1
+    assert G.parse_room_mesh_full(rm[:-1], {}) is None

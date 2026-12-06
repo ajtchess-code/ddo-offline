@@ -88,7 +88,7 @@ def parse_physics_mesh(data: bytes) -> Optional[CellMesh]:
     """A 0x66 physics mesh (client_general.dat): the collision shape of an object.
 
     Same encoding as a room shell without the header: packed vertex count, vertices (3 x f32),
-    packed triangle count, triangles (3 x u16), then a short tail (not decoded). All 8,255 records
+    packed triangle count, triangles (3 x u16), then a Havok MOPP spatial tree. All 8,255 records
     in the 2026-12 client parse this way; an object reaches its mesh through entity desc (0x47) ->
     visual desc (0x1f) -> setup (0x04, `physics_mesh_did`).
     """
@@ -103,6 +103,60 @@ def parse_physics_mesh(data: bytes) -> Optional[CellMesh]:
     if not nv or not nt or any(max(t) >= nv for t in tris):
         return None
     return CellMesh(0, verts, tris)
+
+
+@dataclass(frozen=True)
+class PhysicsMeshFull:
+    vertices: tuple[tuple[float, float, float], ...]
+    triangles: tuple[tuple[int, int, int], ...]
+    mopp_origin: Optional[tuple[float, float, float]]
+    mopp_scale: Optional[float]
+    mopp_code: bytes
+    trailing_marker: int
+
+
+def parse_physics_mesh_full(data: bytes) -> Optional[PhysicsMeshFull]:
+    """Decode a 0x66 physics mesh end-to-end, including its Havok MOPP spatial payload."""
+    try:
+        nv, pos = _packed(data, 0)
+        verts_end = pos + 12 * nv
+        if verts_end >= len(data):
+            return None
+        verts = tuple(struct.iter_unpack("<3f", data[pos:verts_end]))
+        nt, pos = _packed(data, verts_end)
+        tris_end = pos + 6 * nt
+        if tris_end >= len(data):
+            return None
+        tris = tuple(struct.iter_unpack("<3H", data[pos:tris_end]))
+        if any(max(t) >= nv for t in tris):
+            return None
+        pos = tris_end
+        has_mopp = data[pos]
+        pos += 1
+        if has_mopp not in (0, 1):
+            return None
+        origin: Optional[tuple[float, float, float]] = None
+        scale: Optional[float] = None
+        code = b""
+        if has_mopp:
+            if pos + 20 > len(data):
+                return None
+            ox, oy, oz, scale, mlen = struct.unpack_from("<4fI", data, pos)
+            pos += 20
+            if pos + mlen > len(data):
+                return None
+            origin = (ox, oy, oz)
+            code = data[pos : pos + mlen]
+            pos += mlen
+        trailing_marker = 0
+        if pos + 1 == len(data) and data[pos] == 1:
+            trailing_marker = 1
+            pos += 1
+        if pos != len(data):
+            return None
+        return PhysicsMeshFull(verts, tris, origin, scale, code, trailing_marker)
+    except (struct.error, IndexError):
+        return None
 
 
 def physics_mesh_did(setup_tail: bytes) -> Optional[int]:

@@ -631,3 +631,143 @@ def parse_package_singleton(data: bytes) -> Optional[PackageSingleton]:
                     continue
         i += 1
     return PackageSingleton(did, package_id, slot_ids, payload, tuple(strings))
+
+
+# --- Full 0x70 template headers (all 206,593 records in client_gamelogic.dat) --------------
+
+
+@dataclass(frozen=True)
+class TemplateLink:
+    kind: int
+    target_did: int
+    flag: int
+
+
+@dataclass(frozen=True)
+class TemplateContainerSpec:
+    flag: int
+    container_type: int
+    capacity: int
+    unk: int
+    filter_version: int
+    filter_property_ids: tuple[int, ...]
+    mode: int
+
+
+@dataclass(frozen=True)
+class TemplateHeaderFull:
+    did: int
+    package: int
+    bucket_log2: int
+    links: tuple[TemplateLink, ...]
+    wlib_payload: bytes
+    containers: tuple[TemplateContainerSpec, ...]
+    override_property_ids: tuple[int, ...]
+
+    @property
+    def kind(self) -> str:
+        return PACKAGE_KINDS.get(self.package, f"package_{self.package}")
+
+
+def parse_template_header_full(data: bytes) -> Optional[TemplateHeaderFull]:
+    """Decode a 0x70 template header end-to-end (typed 9-byte dependency links, serialized WLIB
+    package payload, inventory/equipment containers, and property override bindings).
+
+    Parses all 206,593 / 206,593 0x70 records in client_gamelogic.dat to exact EOF.
+    """
+    if len(data) < 19:
+        return None
+    did, package = struct.unpack_from("<II", data, 0)
+    if (did >> 24) != 0x70:
+        return None
+    bucket_log2 = data[8]
+    if data[9] & 0x80 and len(data) < 11:
+        return None
+    n_links, pos = _read_varint(data, 9)
+    links_end = pos + n_links * 9
+    if links_end + 7 > len(data):
+        return None
+    links = tuple(
+        TemplateLink(lk, ldid, lfl)
+        for lk, ldid, lfl in struct.iter_unpack("<IIB", data[pos:links_end])
+    )
+    pos = links_end
+    if data[pos : pos + 3] != b"\x00\x00\x00":
+        return None
+    pos += 3
+    (wlib_size,) = struct.unpack_from("<I", data, pos)
+    pos += 4
+    wlib_end = pos + wlib_size
+    if wlib_end + 2 > len(data):
+        return None
+    wlib_payload = data[pos:wlib_end]
+    pos = wlib_end
+
+    has_containers = data[pos]
+    pos += 1
+    if has_containers not in (0, 1):
+        return None
+    containers: list[TemplateContainerSpec] = []
+    if has_containers:
+        if pos + 4 > len(data):
+            return None
+        (n_cont,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        for _ in range(n_cont):
+            if pos + 15 > len(data):
+                return None
+            cfl = data[pos]
+            ctype, cap, cunk = struct.unpack_from("<III", data, pos + 1)
+            fver = data[pos + 13]
+            pos += 14
+            if pos >= len(data) or (data[pos] & 0x80 and pos + 1 >= len(data)):
+                return None
+            nf, pos = _read_varint(data, pos)
+            fend = pos + nf * 8
+            if fend + 1 > len(data):
+                return None
+            fpids: list[int] = []
+            for p1, p2 in struct.iter_unpack("<II", data[pos:fend]):
+                if p1 != p2:
+                    return None
+                fpids.append(p1)
+            cmode = data[fend]
+            pos = fend + 1
+            containers.append(
+                TemplateContainerSpec(cfl, ctype, cap, cunk, fver, tuple(fpids), cmode)
+            )
+
+    if pos >= len(data):
+        return None
+    has_props = data[pos]
+    pos += 1
+    if has_props not in (0, 1):
+        return None
+    override_pids: list[int] = []
+    if has_props:
+        if pos + 2 > len(data):
+            return None
+        pos += 1  # version byte
+        if pos >= len(data) or (data[pos] & 0x80 and pos + 1 >= len(data)):
+            return None
+        np_, pos = _read_varint(data, pos)
+        pend = pos + np_ * 8
+        if pend > len(data):
+            return None
+        for p1, p2 in struct.iter_unpack("<II", data[pos:pend]):
+            if p1 != p2:
+                return None
+            override_pids.append(p1)
+        pos = pend
+
+    if pos != len(data):
+        return None
+    return TemplateHeaderFull(
+        did=did,
+        package=package,
+        bucket_log2=bucket_log2,
+        links=links,
+        wlib_payload=wlib_payload,
+        containers=tuple(containers),
+        override_property_ids=tuple(override_pids),
+    )
