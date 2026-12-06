@@ -404,6 +404,7 @@ class TurbineSession:
     npc_conversation: Optional[object] = None  # npc_conversations.Conversation in progress
     npc_talk_time: float = 0.0
     last_talk_iid: bytes = b""
+    pending_reward_offer: Optional[object] = None  # quest_rewards.PendingRewardOffer in progress
     isaac_server: IsaacGenerator = field(init=False)
     isaac_client: IsaacGenerator = field(init=False)
 
@@ -902,22 +903,277 @@ class TurbineHandshakeHandler:
                 )
             )
             return pkts
-        elif service == "trainer":
-            from .enhancements import total_action_points
+        elif service == "banker":
+            from .ddo_login_flow import load_bank_items
 
-            ap_total = total_action_points(cs.level)
-            ap_free = max(0, ap_total - cs.ap_spent)
-            npc_label = fallback_name or f"Trainer 0x{did:08X}"
+            stored = load_bank_items(session.zone_transfer.char_iid) if session.zone_transfer is not None else []
+            npc_label = fallback_name or f"Banker 0x{did:08X}"
             return [
                 build_server_chat_packet(
                     session,
-                    f"[Trainer] {npc_label}: You are Level {cs.level} {cs.class_name} "
-                    f"(XP {cs.xp}, Action Points {ap_free}/{ap_total} available).",
+                    f"[Bank] {npc_label}: You have {len(stored)} item(s) in your Kundarak vault. "
+                    f"Say !bank to list, !deposit <#|name> to store, or !withdraw <#|name> to retrieve.",
                     seq_u16=cs.next_chat_seq(),
                     msg_counter=cs.next_msg_seq(),
                 )
             ]
+        elif service == "trainer":
+            npc_label = fallback_name or f"Trainer 0x{did:08X}"
+            return [
+                build_server_chat_packet(
+                    session,
+                    f"[Trainer] {npc_label}: {cs.level_up_summary()}. Say !levelup to advance or !resetap to refund AP.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            ]
+        elif service == "quest_giver":
+            from .quest_rewards import QUEST_BY_BESTOWER
+
+            qspec = QUEST_BY_BESTOWER.get(did)
+            if qspec is not None:
+                return self._handle_quest_giver(session, cs, qspec)
         return []
+
+    def _persist_inventory(self, session: "TurbineSession", cs) -> None:
+        if session.zone_transfer is None:
+            return
+        from .ddo_login_flow import save_character_inventory
+
+        save_character_inventory(session.zone_transfer.char_iid, cs.inventory_snapshot())
+
+    def _persist_enhancements(self, session: "TurbineSession", cs) -> None:
+        if session.zone_transfer is None:
+            return
+        from .ddo_login_flow import save_character_enhancements
+
+        save_character_enhancements(session.zone_transfer.char_iid, dict(getattr(cs, "enh_costs", {})))
+
+    def _restore_persisted_character_state(self, session: "TurbineSession", cs) -> list[bytes]:
+        """Replay persisted SQLite inventory items, trained enhancements, and quest journal states on zone entry."""
+        if session.zone_transfer is None:
+            return []
+        from .ddo_login_flow import (
+            load_character_enhancements,
+            load_character_inventory,
+            load_character_quests,
+        )
+        from .quest_rewards import QUEST_BY_DID, build_quest_journal_subs
+        from .store_delivery import build_store_delivery
+        from .world_combat import pack_combat_sub_objects
+
+        char_iid = session.zone_transfer.char_iid
+        subs: list[bytes] = []
+
+        # 1) Restore saved backpack items (skips any item DID already present in starting gear)
+        existing_dids = {did for did, _ in cs.registered_items.values()}
+        for item in load_character_inventory(char_iid):
+            if item["item_did"] in existing_dids and item["equipped_slot"]:
+                continue
+            item_subs = build_store_delivery(
+                cs,
+                item["item_did"],
+                char_iid,
+                turbine_server_time(),
+                item_name=item["name"],
+                price=item["price"],
+            )
+            subs.extend(item_subs)
+
+        # 2) Restore saved trained enhancements & AP spent
+        saved_enh = load_character_enhancements(char_iid)
+        if saved_enh:
+            subs.extend(cs.restore_enhancements(saved_enh))
+
+        # 3) Restore saved quest journal states
+        for qdid, qrow in load_character_quests(char_iid).items():
+            qspec = QUEST_BY_DID.get(qdid)
+            if qspec is not None:
+                subs.extend(build_quest_journal_subs(cs, qspec, qrow["status"], qrow["completions"]))
+
+        if not subs:
+            return []
+        out: list[bytes] = []
+        for i in range(0, len(subs), 8):
+            out.append(pack_combat_sub_objects(session, subs[i : i + 8]))
+        return out
+
+    def _bank_command(self, session: "TurbineSession", cs, text: str) -> list[bytes]:
+        """`!bank` lists vault items; `!deposit <#|name>` stores an item; `!withdraw <#|name>` retrieves one."""
+        from .ddo_login_flow import add_bank_item, load_bank_items, remove_bank_item
+        from .store_delivery import build_store_delivery, remove_item_sub_object
+        from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+        def say(line: str) -> bytes:
+            return build_server_chat_packet(session, line, seq_u16=cs.next_chat_seq(), msg_counter=cs.next_msg_seq())
+
+        if session.zone_transfer is None:
+            return [say("[Bank] Enter the world before using your bank vault.")]
+        char_iid = session.zone_transfer.char_iid
+        low = text.strip().lower()
+        if low in ("!bank", "/bank"):
+            items = load_bank_items(char_iid)
+            if not items:
+                return [say("[Bank] Your Kundarak vault is empty. Say !deposit <#|name> to store a backpack item.")]
+            lines = [f"[Bank] Kundarak Vault ({len(items)} item(s)):"]
+            for idx, it in enumerate(items, 1):
+                item_label = it["name"] or f"Item 0x{it['item_did']:08X}"
+                lines.append(f"  {idx}. {item_label} (value {it['price']} gp)")
+            return [say(ln) for ln in lines]
+        if low.startswith("!deposit ") or low.startswith("/deposit "):
+            query = text.split(None, 1)[1].strip()
+            removed = cs.remove_backpack_item(query)
+            if removed is None:
+                return [say(f"[Bank] Couldn't deposit {query!r} (not found or currently equipped). Say !inv to view items.")]
+            iid, item_did, item_name, price = removed
+            add_bank_item(char_iid, item_did, item_name, price=price)
+            self._persist_inventory(session, cs)
+            return [
+                pack_combat_sub_objects(session, [remove_item_sub_object(cs, iid)]),
+                say(f"[Bank] Deposited {item_name} into your Kundarak vault."),
+            ]
+        if low.startswith("!withdraw ") or low.startswith("/withdraw "):
+            query = text.split(None, 1)[1].strip()
+            items = load_bank_items(char_iid)
+            chosen = None
+            if query.isdigit():
+                idx = int(query) - 1
+                if 0 <= idx < len(items):
+                    chosen = items[idx]
+            else:
+                ql = query.lower()
+                for it in items:
+                    if ql in (it["name"] or "").lower():
+                        chosen = it
+                        break
+            if chosen is None:
+                return [say(f"[Bank] No banked item matching {query!r}. Say !bank to view your vault.")]
+            pulled = remove_bank_item(char_iid, chosen["id"])
+            if pulled is None:
+                return [say(f"[Bank] Couldn't withdraw {query!r}.")]
+            subs = build_store_delivery(
+                cs,
+                pulled["item_did"],
+                char_iid,
+                turbine_server_time(),
+                item_name=pulled["name"],
+                price=pulled["price"],
+            )
+            self._persist_inventory(session, cs)
+            out: list[bytes] = []
+            if subs:
+                out.append(pack_combat_sub_objects(session, subs))
+            out.append(say(f"[Bank] Withdrew {pulled['name']} into your backpack."))
+            return out
+        return []
+
+    def _handle_quest_giver(self, session: "TurbineSession", cs, qspec) -> list[bytes]:
+        """Bestow a quest, check progress, or open its end-reward offer (`0x86F6/0x01`)."""
+        from .ddo_login_flow import load_character_quests, save_character_quest
+        from .quest_rewards import (
+            QUEST_STATUS_COMPLETED,
+            QUEST_STATUS_UNDERWAY,
+            build_quest_bestow_subs,
+            build_reward_offer,
+        )
+        from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+        if session.zone_transfer is None:
+            return []
+        char_iid = session.zone_transfer.char_iid
+        qrow = load_character_quests(char_iid).get(qspec.quest_did)
+        if qrow is not None and qrow["status"] == QUEST_STATUS_COMPLETED and not qrow["reward_claimed"]:
+            offer, subs = build_reward_offer(cs, qspec, char_iid, turbine_server_time())
+            session.pending_reward_offer = offer
+            return [pack_combat_sub_objects(session, subs)]
+        if qrow is not None and qrow["status"] == QUEST_STATUS_UNDERWAY:
+            return [
+                build_server_chat_packet(
+                    session,
+                    f"[Quest] {qspec.bestower_name}: {qspec.name} is underway! Enter via !tp {qspec.dungeon_slug} and return when done.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            ]
+        completions = qrow["completions"] if qrow is not None else 0
+        save_character_quest(char_iid, qspec.quest_did, QUEST_STATUS_UNDERWAY, completions=completions, reward_claimed=0)
+        subs = build_quest_bestow_subs(cs, qspec, completions=completions)
+        return [pack_combat_sub_objects(session, subs)]
+
+    def _claim_pending_reward(
+        self,
+        session: "TurbineSession",
+        cs,
+        *,
+        item_iid: Optional[bytes] = None,
+        index_1based: Optional[int] = None,
+    ) -> list[bytes]:
+        """Deliver the chosen quest end-reward, complete the quest (`0x83B5/0x73`), and persist state."""
+        from .ddo_login_flow import load_character_quests, save_character_quest
+        from .quest_rewards import QUEST_STATUS_COMPLETED, build_quest_complete_subs
+        from .store_delivery import build_store_delivery
+        from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+        offer = session.pending_reward_offer
+        if offer is None or session.zone_transfer is None:
+            return [
+                build_server_chat_packet(
+                    session,
+                    "[Quest Reward] You have no open quest reward offer right now.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            ]
+        chosen = None
+        if index_1based is not None and 1 <= index_1based <= len(offer.offered_items):
+            chosen = offer.offered_items[index_1based - 1][1]
+        else:
+            want_iid = item_iid or offer.selected_item_iid
+            if want_iid:
+                for oiid, ch in offer.offered_items:
+                    if oiid[:8] == want_iid[:8]:
+                        chosen = ch
+                        break
+            if chosen is None and offer.offered_items:
+                chosen = offer.offered_items[0][1]
+        if chosen is None:
+            return []
+
+        char_iid = session.zone_transfer.char_iid
+        qrow = load_character_quests(char_iid).get(offer.quest.quest_did)
+        completions = (qrow["completions"] if qrow is not None else 0) + 1
+        save_character_quest(
+            char_iid,
+            offer.quest.quest_did,
+            QUEST_STATUS_COMPLETED,
+            completions=completions,
+            reward_claimed=1,
+        )
+        session.pending_reward_offer = None
+
+        subs: list[bytes] = []
+        subs.extend(
+            build_store_delivery(
+                cs,
+                chosen.item_did,
+                char_iid,
+                turbine_server_time(),
+                item_name=chosen.name,
+                price=chosen.price,
+            )
+        )
+        subs.extend(build_quest_complete_subs(cs, offer.quest, completions=completions))
+        self._persist_inventory(session, cs)
+        out = [pack_combat_sub_objects(session, subs)]
+        out.append(
+            build_server_chat_packet(
+                session,
+                f"[Quest Reward] Claimed {chosen.name} for completing {offer.quest.name} (completions: {completions})!",
+                seq_u16=cs.next_chat_seq(),
+                msg_counter=cs.next_msg_seq(),
+            )
+        )
+        return out
 
     def _vendor_command(self, session, cs, text: str) -> list[bytes]:
         """`!shop` lists the targeted vendor's stock; `!buy <n|name>` buys; `!sell <n|name>` sells."""
@@ -948,6 +1204,7 @@ class TurbineHandshakeHandler:
 
                 out.append(pack_combat_sub_objects(session, [remove_item_sub_object(cs, sold_iid)]))
                 update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+                self._persist_inventory(session, cs)
             out.append(say(f"[Shop] Sold {sname} to {vendor.name} for {payout} gp ({cs.gold} gp total)."))
             return out
         item = vendor.find(text.split(None, 1)[1])
@@ -975,6 +1232,7 @@ class TurbineHandshakeHandler:
             from .ddo_login_flow import update_roster_progress
 
             update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+            self._persist_inventory(session, cs)
         out.append(say(f"[Shop] Bought {item.name} from {vendor.name} for {item.price} gp ({cs.gold} gp left). It's in your backpack."))
         return out
 
@@ -1084,7 +1342,9 @@ class TurbineHandshakeHandler:
             if pkt is not None:
                 pkts.append(pkt)
         if events.xp:
-            from .ddo_login_flow import update_roster_progress
+            from .ddo_login_flow import load_character_quests, save_character_quest, update_roster_progress
+            from .ddo_world_flow import catalog_zone_slug
+            from .quest_rewards import QUEST_BY_SLUG, QUEST_STATUS_COMPLETED
             from .world_combat import build_server_chat_packet
 
             quest_xp = cs.scale_xp(int(events.xp))
@@ -1092,10 +1352,23 @@ class TurbineHandshakeHandler:
             cs.check_level_ups()
             update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
             pkts.append(cs.build_player_stats_sync_packet(session))
+            qspec = QUEST_BY_SLUG.get(catalog_zone_slug(cs.zone_slug))
+            reward_hint = ""
+            if qspec is not None:
+                qrow = load_character_quests(session.zone_transfer.char_iid).get(qspec.quest_did)
+                comps = qrow["completions"] if qrow is not None else 0
+                save_character_quest(
+                    session.zone_transfer.char_iid,
+                    qspec.quest_did,
+                    QUEST_STATUS_COMPLETED,
+                    completions=comps,
+                    reward_claimed=0,
+                )
+                reward_hint = f" Return to {qspec.bestower_name} or type !reward to claim your end-reward!"
             pkts.append(
                 build_server_chat_packet(
                     session,
-                    f"[Quest] Adventure complete! +{quest_xp} XP (Total XP {cs.xp}, Level {cs.level}).",
+                    f"[Quest] Adventure complete! +{quest_xp} XP (Total XP {cs.xp}, Level {cs.level}).{reward_hint}",
                 )
             )
         if events.completed and not self.quiet:
@@ -1694,6 +1967,7 @@ class TurbineHandshakeHandler:
                                     f"({cs.class_name} HP={cs.hp}/{cs.max_hp} SP={cs.sp}/{cs.max_sp})"
                                 )
                             replies.append(sync_pkt)
+                            replies.extend(self._restore_persisted_character_state(session, session.combat_state))
 
                         # 2) Interactive gameplay hooks on `:9001` (Movement, Portals, Combat, Spells, Jeets, !tp/!rest)
                         if (shdr.action[3] & 0x04) and len(spayload) > cursor:
@@ -1986,6 +2260,18 @@ class TurbineHandshakeHandler:
                                         replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts)))
                                     if rpc.interface == 0x879E and combat_st is not None:
                                         replies.extend(combat_st.build_rest_packets(session))
+                                # Quest end-reward selection (`0x8412/0x39`) & submission (`0x86F6/0x05`)
+                                if (
+                                    rpc is not None
+                                    and combat_st is not None
+                                    and session.pending_reward_offer is not None
+                                ):
+                                    if (rpc.interface, rpc.method) == (0x8412, 0x39) and len(rpc.payload) >= 8:
+                                        session.pending_reward_offer.selected_item_iid = rpc.payload[:8]
+                                    elif (rpc.interface, rpc.method) == (0x86F6, 0x05) and len(rpc.payload) >= 8:
+                                        cid = rpc.payload[:8]
+                                        if cid != b"\x00" * 8:
+                                            replies.extend(self._claim_pending_reward(session, combat_st))
                                 # A request naming enhancement ranks (the enhancement window): train them.
                                 if rpc is not None and rpc.payload and combat_st is not None and obj is None:
                                     from .enhancements import enhancements_in
@@ -1995,6 +2281,7 @@ class TurbineHandshakeHandler:
                                         if not self.quiet:
                                             print(f"  [ENH] {rpc.name} names {', '.join(f'{e.name} r{e.rank}' for e in ranks)}")
                                         replies.extend(combat_st.build_train_enhancements(session, ranks))
+                                        self._persist_enhancements(session, combat_st)
 
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
                             if (
@@ -2179,6 +2466,100 @@ class TurbineHandshakeHandler:
                                     )
                                 elif (low == "!shop" or low.startswith("!buy ") or low.startswith("!sell ")) and combat_st is not None:
                                     replies.extend(self._vendor_command(session, combat_st, say_text))
+                                elif (
+                                    low in ("!bank", "/bank")
+                                    or low.startswith(("!deposit ", "/deposit ", "!withdraw ", "/withdraw "))
+                                ) and combat_st is not None:
+                                    replies.extend(self._bank_command(session, combat_st, say_text))
+                                elif low in ("!reward", "/reward") and combat_st is not None and session.zone_transfer is not None:
+                                    from .ddo_login_flow import load_character_quests
+                                    from .quest_rewards import (
+                                        QUEST_BY_DID,
+                                        QUEST_STATUS_COMPLETED,
+                                        build_reward_offer,
+                                    )
+                                    from .world_combat import pack_combat_sub_objects
+
+                                    opened = False
+                                    for qdid, qrow in load_character_quests(session.zone_transfer.char_iid).items():
+                                        if qrow["status"] == QUEST_STATUS_COMPLETED and not qrow["reward_claimed"]:
+                                            qspec = QUEST_BY_DID.get(qdid)
+                                            if qspec is not None:
+                                                offer, subs = build_reward_offer(
+                                                    combat_st, qspec, session.zone_transfer.char_iid, turbine_server_time()
+                                                )
+                                                session.pending_reward_offer = offer
+                                                replies.append(pack_combat_sub_objects(session, subs))
+                                                opened = True
+                                                break
+                                    if not opened:
+                                        replies.append(
+                                            build_server_chat_packet(
+                                                session,
+                                                "[Quest Reward] No unclaimed quest rewards pending.",
+                                                seq_u16=combat_st.next_chat_seq(),
+                                                msg_counter=combat_st.next_msg_seq(),
+                                            )
+                                        )
+                                elif (low.startswith("!claim ") or low.startswith("/claim ")) and combat_st is not None:
+                                    q_arg = say_text.split(None, 1)[1].strip()
+                                    idx_val = int(q_arg) if q_arg.isdigit() else None
+                                    replies.extend(self._claim_pending_reward(session, combat_st, index_1based=idx_val))
+                                elif low in ("!resetap", "/resetap") and combat_st is not None:
+                                    replies.extend(combat_st.build_reset_enhancements(session))
+                                    self._persist_enhancements(session, combat_st)
+                                elif low in ("!levelup", "/levelup") and combat_st is not None:
+                                    advanced = combat_st.check_level_ups()
+                                    if advanced and session.zone_transfer is not None:
+                                        update_roster_progress(
+                                            session.zone_transfer.char_iid, combat_st.level, combat_st.xp, combat_st.gold
+                                        )
+                                        replies.append(combat_st.build_player_stats_sync_packet(session))
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[Trainer] {combat_st.level_up_summary()}",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+                                elif low in ("!saves", "/saves") and combat_st is not None:
+                                    ft = combat_st.saving_throw_bonus("fortitude")
+                                    rf = combat_st.saving_throw_bonus("reflex")
+                                    wl = combat_st.saving_throw_bonus("will")
+                                    dc = combat_st.spell_dc(1)
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            f"[Saves] Fortitude +{ft} | Reflex +{rf} | Will +{wl} | Base Spell DC {dc} | Effective AC {combat_st.effective_ac()}",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+                                elif low in ("!places", "/places", "!npcs", "/npcs") and combat_st is not None:
+                                    from . import areas
+
+                                    found_area = areas.find_area(areas.catalog(), combat_st.zone_slug.replace("_", " "))
+                                    p_lines = areas.area_places_summary(found_area.did) if found_area is not None else []
+                                    if not p_lines and combat_st.spawn_names:
+                                        p_lines = [
+                                            f"  {i}. {nm} (0x{did:08X})"
+                                            for i, (_iid, (did, nm)) in enumerate(list(combat_st.spawn_names.items())[:12], 1)
+                                            if nm
+                                        ]
+                                    if not p_lines:
+                                        p_lines = [f"[Places] No named NPCs indexed for {combat_st.zone_slug}."]
+                                    else:
+                                        p_lines = [f"[Places] Landmarks & NPCs in {combat_st.zone_slug}:"] + p_lines
+                                    for ln in p_lines:
+                                        replies.append(
+                                            build_server_chat_packet(
+                                                session,
+                                                ln,
+                                                seq_u16=combat_st.next_chat_seq(),
+                                                msg_counter=combat_st.next_msg_seq(),
+                                            )
+                                        )
                                 elif low in ("!inv", "/inv", "!bag", "/bag") and combat_st is not None:
                                     for line in combat_st.inventory_lines():
                                         replies.append(
@@ -2217,7 +2598,7 @@ class TurbineHandshakeHandler:
                                     replies.append(
                                         build_server_chat_packet(
                                             session,
-                                            "[Offline] Commands: !stats | !inv | !buffs | !quest | !rest | !shop | !buy <item> | !sell <item> | !tp <zone> | !zones",
+                                            "[Offline] Commands: !stats | !saves | !inv | !buffs | !bank | !deposit | !withdraw | !shop | !buy | !sell | !quest | !reward | !claim | !levelup | !resetap | !places | !rest | !tp <zone> | !zones",
                                             seq_u16=combat_st.next_chat_seq(),
                                             msg_counter=combat_st.next_msg_seq(),
                                         )

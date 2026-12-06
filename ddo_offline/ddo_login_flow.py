@@ -162,6 +162,58 @@ def _ensure_roster_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_character_state_tables(conn: sqlite3.Connection) -> None:
+    _ensure_roster_table(conn)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_inventory (
+            char_iid_hex TEXT NOT NULL,
+            item_iid_hex TEXT NOT NULL,
+            item_did INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            slot_id INTEGER NOT NULL DEFAULT 0,
+            price INTEGER NOT NULL DEFAULT 0,
+            equipped_slot TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (char_iid_hex, item_iid_hex)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_bank (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            char_iid_hex TEXT NOT NULL,
+            item_did INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            price INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_enhancements (
+            char_iid_hex TEXT NOT NULL,
+            enh_did INTEGER NOT NULL,
+            cost INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (char_iid_hex, enh_did)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_quests (
+            char_iid_hex TEXT NOT NULL,
+            quest_did INTEGER NOT NULL,
+            status INTEGER NOT NULL DEFAULT 0,
+            completions INTEGER NOT NULL DEFAULT 0,
+            reward_claimed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (char_iid_hex, quest_did)
+        )
+        """
+    )
+
+
 def save_roster_character(
     subscription: str,
     char_iid: bytes,
@@ -273,11 +325,11 @@ def delete_roster_character(
     try:
         conn = sqlite3.connect(str(db_path))
         try:
-            _ensure_roster_table(conn)
-            cur = conn.execute(
-                "DELETE FROM offline_roster WHERE char_iid_hex = ?",
-                (char_iid[:8].hex(),),
-            )
+            _ensure_character_state_tables(conn)
+            cid = char_iid[:8].hex()
+            cur = conn.execute("DELETE FROM offline_roster WHERE char_iid_hex = ?", (cid,))
+            for tbl in ("character_inventory", "character_bank", "character_enhancements", "character_quests"):
+                conn.execute(f"DELETE FROM {tbl} WHERE char_iid_hex = ?", (cid,))
             conn.commit()
             return cur.rowcount > 0
         finally:
@@ -356,6 +408,258 @@ def load_roster_progress(char_iid: bytes, db_path: Optional[Path] = None) -> Opt
         "xp": int(stats.get("xp", 0) or 0),
         "gold": int(stats.get("gold", 0) or 0),
     }
+
+
+def save_character_inventory(
+    char_iid: bytes,
+    items: list[dict],
+    db_path: Optional[Path] = None,
+) -> None:
+    """Replace the saved offline inventory snapshot for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.parent.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            cid = char_iid[:8].hex()
+            conn.execute("DELETE FROM character_inventory WHERE char_iid_hex = ?", (cid,))
+            for it in items:
+                iid_raw = it.get("item_iid")
+                iid_hex = iid_raw[:8].hex() if isinstance(iid_raw, (bytes, bytearray)) else str(it.get("item_iid_hex") or "")
+                if not iid_hex:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO character_inventory
+                        (char_iid_hex, item_iid_hex, item_did, name, slot_id, price, equipped_slot)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cid,
+                        iid_hex,
+                        int(it.get("item_did", 0)),
+                        str(it.get("name", "")),
+                        int(it.get("slot_id", 0)),
+                        int(it.get("price", 0)),
+                        str(it.get("equipped_slot", "")),
+                    ),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def load_character_inventory(char_iid: bytes, db_path: Optional[Path] = None) -> list[dict]:
+    """Load persisted offline inventory items for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            rows = conn.execute(
+                "SELECT item_iid_hex, item_did, name, slot_id, price, equipped_slot "
+                "FROM character_inventory WHERE char_iid_hex = ? ORDER BY slot_id ASC, item_iid_hex ASC",
+                (char_iid[:8].hex(),),
+            ).fetchall()
+            return [
+                {
+                    "item_iid": bytes.fromhex(r[0]),
+                    "item_did": int(r[1]),
+                    "name": str(r[2]),
+                    "slot_id": int(r[3]),
+                    "price": int(r[4]),
+                    "equipped_slot": str(r[5]),
+                }
+                for r in rows
+            ]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+
+
+def add_bank_item(
+    char_iid: bytes,
+    item_did: int,
+    name: str,
+    price: int = 0,
+    db_path: Optional[Path] = None,
+) -> int:
+    """Deposit an item into `char_iid`'s SQLite bank vault; returns its bank row id."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.parent.exists():
+        return 0
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            cur = conn.execute(
+                "INSERT INTO character_bank (char_iid_hex, item_did, name, price) VALUES (?, ?, ?, ?)",
+                (char_iid[:8].hex(), int(item_did), str(name or ""), int(price)),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return 0
+
+
+def load_bank_items(char_iid: bytes, db_path: Optional[Path] = None) -> list[dict]:
+    """List items stored in `char_iid`'s SQLite bank vault."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            rows = conn.execute(
+                "SELECT id, item_did, name, price FROM character_bank WHERE char_iid_hex = ? ORDER BY id ASC",
+                (char_iid[:8].hex(),),
+            ).fetchall()
+            return [{"id": int(r[0]), "item_did": int(r[1]), "name": str(r[2]), "price": int(r[3])} for r in rows]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+
+
+def remove_bank_item(char_iid: bytes, bank_id: int, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Withdraw a bank item by row id, returning its `{id, item_did, name, price}` or None."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            cid = char_iid[:8].hex()
+            row = conn.execute(
+                "SELECT id, item_did, name, price FROM character_bank WHERE char_iid_hex = ? AND id = ?",
+                (cid, int(bank_id)),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM character_bank WHERE char_iid_hex = ? AND id = ?", (cid, int(bank_id)))
+            conn.commit()
+            return {"id": int(row[0]), "item_did": int(row[1]), "name": str(row[2]), "price": int(row[3])}
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def save_character_enhancements(
+    char_iid: bytes,
+    enhancements: dict[int, int],
+    db_path: Optional[Path] = None,
+) -> None:
+    """Persist `{enh_did: ap_cost}` trained enhancement ranks for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.parent.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            cid = char_iid[:8].hex()
+            conn.execute("DELETE FROM character_enhancements WHERE char_iid_hex = ?", (cid,))
+            for did, cost in enhancements.items():
+                conn.execute(
+                    "INSERT INTO character_enhancements (char_iid_hex, enh_did, cost) VALUES (?, ?, ?)",
+                    (cid, int(did), int(cost)),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def load_character_enhancements(char_iid: bytes, db_path: Optional[Path] = None) -> dict[int, int]:
+    """Load persisted `{enh_did: ap_cost}` trained enhancement ranks for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            rows = conn.execute(
+                "SELECT enh_did, cost FROM character_enhancements WHERE char_iid_hex = ?",
+                (char_iid[:8].hex(),),
+            ).fetchall()
+            return {int(r[0]): int(r[1]) for r in rows}
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+
+
+def save_character_quest(
+    char_iid: bytes,
+    quest_did: int,
+    status: int,
+    completions: int = 0,
+    reward_claimed: int = 0,
+    db_path: Optional[Path] = None,
+) -> None:
+    """Persist a quest journal entry (`status`: 1=Underway, 2=Failed, 3=Completed) for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.parent.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO character_quests
+                    (char_iid_hex, quest_did, status, completions, reward_claimed)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (char_iid[:8].hex(), int(quest_did), int(status), int(completions), int(reward_claimed)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def load_character_quests(char_iid: bytes, db_path: Optional[Path] = None) -> dict[int, dict]:
+    """Load persisted `{quest_did: {status, completions, reward_claimed}}` journal entries for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            rows = conn.execute(
+                "SELECT quest_did, status, completions, reward_claimed "
+                "FROM character_quests WHERE char_iid_hex = ?",
+                (char_iid[:8].hex(),),
+            ).fetchall()
+            return {
+                int(r[0]): {
+                    "status": int(r[1]),
+                    "completions": int(r[2]),
+                    "reward_claimed": bool(r[3]),
+                }
+                for r in rows
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
 
 
 def build_raw_object(hdr: bytes, data: bytes) -> tuple[bytes, int]:

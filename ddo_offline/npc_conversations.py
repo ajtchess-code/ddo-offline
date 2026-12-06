@@ -183,11 +183,13 @@ def conversation_for(npc_template: int, npc_iid: bytes, name: Optional[tuple[int
 
 _HEALER_WORDS = ("healer", "cleric", "brother ", "sister ", "barkeep", "bartender", "tavern", "innkeeper", "spirit binder")
 _TRAINER_WORDS = ("trainer", "master of", "guild", "instructor")
+_BANKER_WORDS = ("banker", "kundarak", "bank ", "vault", "teller")
 
 
 def npc_service_kind(npc_template: int, fallback_name: str = "") -> Optional[str]:
-    """Identify an NPC's offline service role (`'vendor'`, `'healer'`, `'trainer'`) from its template."""
+    """Identify an NPC's offline service role (`'vendor'`, `'banker'`, `'healer'`, `'trainer'`, `'quest_giver'`)."""
     from . import templates
+    from .quest_rewards import QUEST_BY_BESTOWER
     from .vendors import vendor_for
 
     v = vendor_for(npc_template)
@@ -196,10 +198,14 @@ def npc_service_kind(npc_template: int, fallback_name: str = "") -> Optional[str
     props = templates.template_properties(npc_template) or {}
     nm = templates.resolve_string(props.get("Name")) or fallback_name or ""
     low = nm.lower()
+    if any(w in low for w in _BANKER_WORDS) or props.get("Inventory_MaxShopSlots"):
+        return "banker"
     if any(w in low for w in _HEALER_WORDS):
         return "healer"
     if any(w in low for w in _TRAINER_WORDS):
         return "trainer"
+    if npc_template in QUEST_BY_BESTOWER:
+        return "quest_giver"
     return None
 
 

@@ -156,6 +156,48 @@ def spawn_point(reader, area: Area) -> Optional[tuple[int, int, float, float, fl
 # kept, every position moved into the new area, and the area id swapped.
 
 TEMPLATE_DUNGEON = "the_wavecrest_tavern"  # interior: `<word ..5f> 08 <u16 room> <xyz>` positions
+TEMPLATE_OUTDOOR = "korthos_village"       # outdoor: `<word ..df> 00 <xyz>` positions
+
+
+def outdoor_spawn_point(area: Area) -> Optional[tuple[int, int, int, float, float, float]]:
+    """Find an outdoor `(region, block_x, block_y, x, y, z)` for `area` from the world places table
+    (`0x0E000006`) or terrain grid (`client_cell_N.dat`)."""
+    from . import npc_places, terrain
+
+    people = npc_places.npcs_in_area(npc_places.catalog(), area.did)
+    own = [p for p in people if (p.block_x, p.block_y) == (area.block_x, area.block_y)]
+    pick = (own or people)[0] if (own or people) else None
+    if pick is not None:
+        return int(pick.region or 1), pick.block_x, pick.block_y, float(pick.x), float(pick.y), float(pick.z)
+
+    t_reader = getattr(terrain, "_READER", None)
+    if t_reader is not None:
+        for region in (1, 2, 3, 4):
+            try:
+                grid = t_reader.grid(region, area.block_x, area.block_y)
+            except Exception:
+                grid = None
+            if grid is not None:
+                z = float(grid.height_at(80.0, 80.0))
+                return region, area.block_x, area.block_y, 80.0, 80.0, z
+    return None
+
+
+def area_places_summary(area_did: int, limit: int = 12) -> list[str]:
+    """Return human-readable NPC/landmark lines for `area_did` from the `0x0E000006` world places table."""
+    from . import npc_conversations, npc_places
+
+    people = npc_places.npcs_in_area(npc_places.catalog(), area_did)
+    if not people:
+        return []
+    lines: list[str] = []
+    for idx, p in enumerate(people[:limit], 1):
+        role = npc_conversations.npc_service_kind(p.template, fallback_name=p.name)
+        role_tag = f" [{role}]" if role else ""
+        lines.append(f"  {idx}. {p.name}{role_tag} ({p.x:.1f}, {p.y:.1f}, {p.z:.1f})")
+    if len(people) > limit:
+        lines.append(f"  ... and {len(people) - limit} more place(s).")
+    return lines
 
 
 def _piece_iid(h: bytes) -> Optional[bytes]:
@@ -289,33 +331,41 @@ def catalog() -> list[Area]:
 
 
 def prepare_area_zone(query: str) -> Optional[tuple[str, Area]]:
-    """Build (or reuse) the zone stream for the area named `query`: (stream slug, area), or None
-    when no area matches or its world block has no rooms in the player's cell files (outdoor areas
-    are not handled yet)."""
+    """Build (or reuse) the zone stream for the area named `query`: (stream slug, area), supporting
+    both interior/dungeon areas (`0x5F` rooms) and outdoor areas (`0xDF` terrain / places)."""
     import gzip
 
     from . import cellmesh
     from .ddo_world_flow import SYNTHETIC_STREAMS, _load_stream, inspect_zone_stream_state, resolve_zone_stream_path
 
     area = find_area(catalog(), query)
-    if area is None or _USER_DIR is None or cellmesh._READER is None:
+    if area is None or _USER_DIR is None:
         return None
     path = _USER_DIR / "area_zones" / f"{area.slug}.v2.json.gz"  # v2: with map-note NPCs
     if not path.is_file():
-        spot = spawn_point(cellmesh._READER, area)
-        if spot is None:
-            return None
-        _region, room, x, y, z = spot
-        template = _load_stream(resolve_zone_stream_path(TEMPLATE_DUNGEON))
+        spot = spawn_point(cellmesh._READER, area) if cellmesh._READER is not None else None
+        if spot is not None:
+            _region, room, x, y, z = spot
+            tmpl_slug = TEMPLATE_DUNGEON
+            new_word = landblock_word(area.block_x, area.block_y, dungeon=True)
+        else:
+            out_spot = outdoor_spawn_point(area)
+            if out_spot is None:
+                return None
+            _region, bx, by, x, y, z = out_spot
+            room = 0
+            tmpl_slug = TEMPLATE_OUTDOOR
+            new_word = landblock_word(bx, by, dungeon=False)
+        template = _load_stream(resolve_zone_stream_path(tmpl_slug))
         if not template:
             return None
-        state = inspect_zone_stream_state(TEMPLATE_DUNGEON)
+        state = inspect_zone_stream_state(tmpl_slug)
         stream = build_area_stream(
             template,
             int(state["cell_id"]),
             template_area_ids(template),
             area,
-            landblock_word(area.block_x, area.block_y),
+            new_word,
             room,
             (x, y, z + 0.5),
         )
