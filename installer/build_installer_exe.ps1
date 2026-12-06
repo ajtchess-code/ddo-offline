@@ -26,7 +26,7 @@ if (-not (Test-Path $csc)) {
 $manifest = @"
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.2.1.0" processorArchitecture="*" name="DDOOfflineSetup" type="win32"/>
+  <assemblyIdentity version="0.3.0.0" processorArchitecture="*" name="DDOOfflineSetup" type="win32"/>
   <description>Dungeons &amp; Dragons Online - Offline Edition Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

@@ -411,7 +411,14 @@ class GitHubUploader:
         if code not in (200, 201):
             raise RuntimeError(f"Upload of {path} failed (HTTP {code}): {data}")
 
-    def upload_session(self, owner: str, repo: str, session_dir: Path, progress: Callable[[str], None] = print) -> str:
+    def upload_session(
+        self,
+        owner: str,
+        repo: str,
+        session_dir: Path,
+        progress: Callable[[str], None] = print,
+        extra_files: Optional[dict[str, bytes]] = None,
+    ) -> str:
         base = f"sessions/{session_dir.name}"
         files = export_files(session_dir)
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", session_dir.name):
@@ -434,6 +441,10 @@ class GitHubUploader:
             content = base64.b64encode(f.read_bytes()).decode("ascii")
             blob = request("POST", "/git/blobs", {"content": content, "encoding": "base64"}, status=201)
             entries.append({"path": f"{base}/{f.name}", "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        for rel_path, raw_bytes in (extra_files or {}).items():
+            content = base64.b64encode(raw_bytes).decode("ascii")
+            blob = request("POST", "/git/blobs", {"content": content, "encoding": "base64"}, status=201)
+            entries.append({"path": rel_path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
         for _ in range(3):
             tip = request("GET", f"/git/ref/heads/{branch}")["object"]["sha"]
             parent_tree = request("GET", f"/git/commits/{tip}")["tree"]["sha"]
@@ -516,6 +527,42 @@ def _slug(text: str) -> str:
     return (s or "session")[:40]
 
 
+def _build_updated_tasks_blob(
+    up: GitHubUploader,
+    owner: str,
+    repo: str,
+    task_id: str,
+    session_name: str,
+) -> Optional[bytes]:
+    """Fetch `tasks/capture_tasks.json` from `owner/repo` (or bundled default), mark `task_id` done, and return JSON bytes."""
+    from dataclasses import asdict
+
+    from .capture_tasks import REMOTE_TASKS_PATH, load_tasks_file, mark_task_done
+
+    code, data = up._req("GET", f"/repos/{owner}/{repo}/contents/{REMOTE_TASKS_PATH}")
+    tasks = None
+    if code == 200 and isinstance(data, dict) and data.get("content"):
+        try:
+            raw = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+            from .capture_tasks import CaptureTask
+
+            items = raw.get("tasks", raw) if isinstance(raw, dict) else raw
+            tasks = [CaptureTask(**item) for item in items]
+        except Exception:
+            tasks = None
+    if tasks is None:
+        tasks = load_tasks_file()
+    if mark_task_done(tasks, task_id, session_name) is None:
+        return None
+    payload = {
+        "schema_version": 1,
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "target_repo": f"{owner}/{repo}",
+        "tasks": [asdict(t) for t in tasks],
+    }
+    return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+
+
 def process_and_upload(
     source: Path,
     cfg: OfflineConfig,
@@ -524,6 +571,10 @@ def process_and_upload(
     notes: Optional[NoteTaker] = None,
     upload: bool = True,
     repo_name: str = DEFAULT_REPO_NAME,
+    *,
+    task_id: str = "",
+    task_category: str = "",
+    auto_upload: bool = False,
 ) -> Optional[Path]:
     install = cfg.find_ddo_install()
     print("\nDecoding the capture (loading Huffman codebooks from your DDO install) ...")
@@ -592,8 +643,13 @@ def process_and_upload(
         log_highlights=log_lines, revision=load_install_meta(APP_ROOT).get("commit_sha", ""),
         content_revision=world_revision,
     )
+    if task_id:
+        manifest["task_id"] = task_id
+    if task_category:
+        manifest["task_category"] = task_category
     write_json(session_dir / "manifest.json", manifest)
     print(f"  Saved: {session_dir}")
+    print(f"[CAPTURE_HELPER] SAVED {session_dir}")
     cov = Coverage(cfg.resolve_path(cfg.capture_dir) / "coverage.json")
     if zones:
         cov.record([z["key"] for z in zones], live=live, session=session_dir.name)
@@ -606,26 +662,53 @@ def process_and_upload(
     print("Files included in the private GitHub export:")
     for path in export_files(session_dir):
         print(f"  {path.name} ({path.stat().st_size:,} bytes)")
-    try:
-        ans = input("Upload this session? [y/N] ").strip().lower()
-    except EOFError:
-        ans = ""
-    if ans not in ("y", "yes"):
-        print(f"Saved locally. Publish later with capture --upload \"{session_dir}\"")
-        return session_dir
-    token = _find_token() or _ask_for_token()
+    if not auto_upload:
+        try:
+            ans = input("Upload this session? [y/N] ").strip().lower()
+        except EOFError:
+            ans = ""
+        if ans not in ("y", "yes"):
+            print(f"Saved locally. Publish later with capture --upload \"{session_dir}\"")
+            return session_dir
+    token = _find_token() or (None if auto_upload else _ask_for_token())
     if not token:
-        print("Upload skipped. You can upload later with: python -m ddo_offline capture --upload", session_dir)
+        print("Upload skipped (no GitHub token configured). You can upload later with: python -m ddo_offline capture --upload", session_dir)
         return session_dir
     up = GitHubUploader(token)
     try:
-        owner = up.whoami()
-        repo_url = up.ensure_private_repo(owner, repo_name)
-        print(f"Uploading to {repo_url} (private) ...")
-        url = up.upload_session(owner, repo_name, session_dir)
+        if "/" in repo_name:
+            target_owner, target_repo = repo_name.split("/", 1)
+            extra: dict[str, bytes] = {}
+            if task_id:
+                blob = _build_updated_tasks_blob(up, target_owner, target_repo, task_id, session_dir.name)
+                if blob is not None:
+                    extra["tasks/capture_tasks.json"] = blob
+            print(f"Uploading to https://github.com/{target_owner}/{target_repo} (private) ...")
+            try:
+                url = up.upload_session(target_owner, target_repo, session_dir, extra_files=extra)
+            except Exception as direct_exc:
+                # Fallback to contributor's own private <user>/ddo-captures repo if they don't have push access
+                me = up.whoami()
+                if me.lower() == target_owner.lower():
+                    raise
+                print(f"  Direct upload to {target_owner}/{target_repo} unavailable ({direct_exc}); uploading to {me}/{target_repo} ...")
+                up.ensure_private_repo(me, target_repo)
+                url = up.upload_session(me, target_repo, session_dir, extra_files=extra)
+        else:
+            owner = up.whoami()
+            repo_url = up.ensure_private_repo(owner, repo_name)
+            extra = {}
+            if task_id:
+                blob = _build_updated_tasks_blob(up, owner, repo_name, task_id, session_dir.name)
+                if blob is not None:
+                    extra["tasks/capture_tasks.json"] = blob
+            print(f"Uploading to {repo_url} (private) ...")
+            url = up.upload_session(owner, repo_name, session_dir, extra_files=extra)
         print(f"\nDone! Share this link with whoever is reviewing:\n  {url}")
+        print(f"[CAPTURE_HELPER] UPLOADED {url}")
     except Exception as exc:
         print(f"Upload failed: {exc}\nThe decoded capture is still saved in {session_dir}")
+        print(f"[CAPTURE_HELPER] UPLOAD_ERROR {exc}")
     return session_dir
 
 
@@ -699,7 +782,19 @@ def main(args: Any, cfg: OfflineConfig) -> int:
 
     label = args.label or input("Short name for this session (e.g. 'grotto jump test'): ").strip() or mode
     description = args.description or input("What are you testing or what went wrong? ").strip()
+    task_id = getattr(args, "task", "") or ""
+    task_category = getattr(args, "task_category", "") or ""
+    auto_upload = bool(getattr(args, "auto_upload", False))
+    markers_file = getattr(args, "markers_file", None)
     notes = NoteTaker()
+    if markers_file and Path(markers_file).is_file():
+        try:
+            mdata = json.loads(Path(markers_file).read_text(encoding="utf-8"))
+            for item in mdata:
+                if isinstance(item, dict) and "t" in item and "text" in item:
+                    notes.notes.append((float(item["t"]), str(item["text"])))
+        except Exception:
+            pass
 
     if mode == "decode":
         source = Path(args.decode or input("Capture file (.pcapng / .jsonl): ").strip().strip('"'))
@@ -713,8 +808,10 @@ def main(args: Any, cfg: OfflineConfig) -> int:
         print("No capture was recorded.")
         return 1
     process_and_upload(
-        Path(source), cfg, label, description, notes if mode != "decode" else None,
+        Path(source), cfg, label, description,
+        notes if (mode != "decode" or notes.notes) else None,
         upload=not args.no_upload, repo_name=args.repo,
+        task_id=task_id, task_category=task_category, auto_upload=auto_upload,
     )
     if args.pause:  # the elevated (admin) window would otherwise close before the link can be read
         print("\nPress Enter to close this window.")

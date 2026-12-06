@@ -36,4 +36,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile with csc.exe (.NET Framework 4)
         shell: pwsh
-        run: ./installer/build_installer_exe.ps1
+        run: |
+          ./installer/build_installer_exe.ps1
+          ./installer/build_capture_helper_exe.ps1

@@ -18,9 +18,11 @@ jobs:
       can-sign: ${{ steps.signing.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build installer and launcher (csc.exe, .NET Framework 4)
+      - name: Build installer, launcher, and capture helper (csc.exe, .NET Framework 4)
         shell: pwsh
-        run: ./installer/build_installer_exe.ps1
+        run: |
+          ./installer/build_installer_exe.ps1
+          ./installer/build_capture_helper_exe.ps1
       - name: Check signing configuration
         id: signing
         shell: bash
@@ -81,4 +83,8 @@ jobs:
           if [ "$SIGNED" != "true" ]; then
             note="$note Not code-signed yet: Windows SmartScreen may warn; choose More info -> Run anyway."
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$note"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.exe --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.exe --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$note"
+          fi

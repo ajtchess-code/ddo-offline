@@ -1045,7 +1045,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_capt.add_argument("--description", default="", help="What you're testing / what went wrong")
     p_capt.add_argument("--start-zone", default="the_grotto", help="Start zone for --offline (default: the_grotto)")
     p_capt.add_argument("--no-upload", action="store_true", help="Only decode and save locally")
-    p_capt.add_argument("--repo", default="ddo-captures", help="Private repo name to upload to (default: ddo-captures)")
+    p_capt.add_argument("--auto-upload", action="store_true", help="Automatically upload without interactive confirmation")
+    p_capt.add_argument("--task", default="", help="Capture task ID from data/capture_tasks.json")
+    p_capt.add_argument("--task-category", default="", help="Capture task category label")
+    p_capt.add_argument("--markers-file", default=None, help="JSON file of [{t, text}] timestamped markers")
+    p_capt.add_argument("--repo", default="ddo-captures", help="Private repo name or owner/repo to upload to (default: ddo-captures)")
     p_capt.add_argument("--checklist", action="store_true", help="Show which zones/quests still need recording")
     p_capt.add_argument("--pause", action="store_true", help=argparse.SUPPRESS)
 

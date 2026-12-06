@@ -23,7 +23,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .action_script import ActionPlayer, COMBAT_STYLE_UNARMED
+from .action_script import (
+    ActionPlayer,
+    COMBAT_STYLE_BOW,
+    COMBAT_STYLE_CROSSBOW,
+    COMBAT_STYLE_DUAL_CROSSBOW,
+    COMBAT_STYLE_REPEATING_CROSSBOW,
+    COMBAT_STYLE_THROWN,
+    COMBAT_STYLE_UNARMED,
+)
 from .water import (
     BREATH_SECONDS, CLIMB_SPEED, GROTTO_DRY_LADDER, SWIM_FORWARD_SPEED, ZONE_WATER_VOLUMES, Ladder, WaterVolume,
 )
@@ -53,6 +61,7 @@ PROP_NPC_ENEMY = 0x100007FF          # 47 ff (InstanceID: current aggro target)
 PROP_IN_COMBAT = 0x1000D42A          # 80 2a d4 00 10 (Bool)
 PROP_IN_COMBAT_MODE = 0x10000639     # CL_InCombatMode (Bool) - set by the beach wake-up script
 PROP_NOT_DETECTABLE = 0x000002D7     # Physics_NotDetectable (Bool) - set during the intro
+PROP_BEING_STEALTHY = 0x100090F4     # Being_Stealthy (Bool) - verified in 2026-12-06 capture & 0x34000000
 
 PROP_STRENGTH = 0x10000816           # 48 16
 PROP_DEXTERITY = 0x10000814          # 48 14
@@ -108,8 +117,14 @@ ACTION_EQUIP_DIDS: frozenset[int] = frozenset({
     0x7000252F,  # Variant equip action
     0x700029BF,  # Variant equip action
     0x7000459C,  # Variant equip action
-    0x70005D79,  # Variant equip action
+    0x70005D79,  # Action_Equip_Bow (2026-12-06)
 })
+
+# Verified C->S action DIDs from 2026-12-06 Grotto playthrough + client_gamelogic.dat
+ACTION_SNEAK = 0x70003DE4
+ACTION_DEFENSIVE_FIGHTING = 0x700034D7
+ACTION_SEARCH = 0x700001A5
+ACTION_POTION = 0x7000252D
 
 # Jumping (measured from a live capture, 2026-12-02): the client's jump is action 0x1EB88F10 in its 0x27
 # movement frame (95% of these were followed by airborne replies; the next most common action, 0x1E699410,
@@ -828,6 +843,7 @@ class LiveZoneCombatState:
     backpack_slots: dict[int, bytes] = field(default_factory=dict)
     backpack_capacity: int = 20
     item_prices: dict[bytes, int] = field(default_factory=dict)
+    locked_items: set[bytes] = field(default_factory=set)
     active_buffs: dict[str, ActiveBuff] = field(default_factory=dict)
     spell_cooldowns: dict[int, float] = field(default_factory=dict)
     last_regen_ts: float = 0.0
@@ -882,6 +898,10 @@ class LiveZoneCombatState:
     terrain: Optional[object] = None  # terrain.ZoneTerrain when the zone's real ground is available
     dungeon: Optional[object] = None  # cellmesh.ZoneDungeon when the dungeon's room floors are available
     ground_samples: list = field(default_factory=list)  # (landblock, x, y, z) the real server reported
+    stealth_active: bool = False
+    defensive_fighting: bool = False
+    ammo_count: int = 0
+    discovered_secrets: set = field(default_factory=set)
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -1026,7 +1046,7 @@ class LiveZoneCombatState:
         if chosen is None:
             return None
         iid, (did, name) = chosen
-        if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]):
+        if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]) or iid in self.locked_items:
             return None
         self.registered_items.pop(iid, None)
         for slot, siid in list(self.backpack_slots.items()):
@@ -1034,6 +1054,217 @@ class LiveZoneCombatState:
                 self.backpack_slots.pop(slot, None)
         base_price = self.item_prices.pop(iid, 10)
         return iid, did, (name or f"Item 0x{did:08X}"), base_price
+
+    def move_item_slot(self, item_iid: bytes, dest_slot: int) -> list[bytes]:
+        """Move `item_iid` to `dest_slot` (from `Container.move_item` 0x8412/0x11) and emit live S->C updates."""
+        from .quest_rewards import build_rpc_sub_object
+        from .store_delivery import PROP_CONTAINER_SLOT, item_sub_object
+        from .wire_properties import encode_prop_id
+
+        key = item_iid[:8]
+        # Free any previous slot held by this item; swap if another item already sits in dest_slot
+        old_slot: Optional[int] = None
+        for slot, siid in list(self.backpack_slots.items()):
+            if siid == key:
+                old_slot = slot
+                self.backpack_slots.pop(slot, None)
+                break
+        displaced = self.backpack_slots.get(int(dest_slot))
+        self.backpack_slots[int(dest_slot)] = key
+        subs: list[bytes] = [
+            build_rpc_sub_object(self.next_sub_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
+            item_sub_object(
+                self.next_entity_seq(key),
+                key,
+                b"\x5f",
+                b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(dest_slot) & 0xFFFFFFFF),
+            ),
+        ]
+        if displaced is not None and displaced != key and old_slot is not None:
+            self.backpack_slots[old_slot] = displaced
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(displaced),
+                    displaced,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(old_slot) & 0xFFFFFFFF),
+                )
+            )
+        return subs
+
+    def set_item_locked(self, item_iid: bytes, locked: bool) -> list[bytes]:
+        """Lock/unlock `item_iid` (`TimedUse.set_item_locked` 0x879E/0x01) using verified live properties:
+        `Usage_Secured` (0x10002FF1) + `Icon@Target.m_didOverLayer` (0x10001D22 = 0x4100BE77 padlock)."""
+        from .store_delivery import item_sub_object
+        from .wire_properties import encode_prop_id
+
+        PROP_USAGE_SECURED = 0x10002FF1
+        PROP_ICON_OVERLAYER = 0x10001D22
+        PADLOCK_ICON_DID = 0x4100BE77
+
+        key = item_iid[:8]
+        if locked:
+            self.locked_items.add(key)
+        else:
+            self.locked_items.discard(key)
+        subs = [
+            item_sub_object(
+                self.next_entity_seq(key),
+                key,
+                b"\x5f",
+                b"\x00" + encode_prop_id(PROP_USAGE_SECURED) + (b"\x01" if locked else b"\x00"),
+            )
+        ]
+        if locked:
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(key),
+                    key,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", PADLOCK_ICON_DID),
+                )
+            )
+        else:
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(key),
+                    key,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", 0),
+                )
+            )
+        return subs
+
+    def sort_backpack_items(self) -> list[bytes]:
+        """Compact and alphabetically sort non-equipped backpack items (`Container.sort_inventory` 0x8412/0x41)."""
+        from .quest_rewards import build_rpc_sub_object
+        from .store_delivery import item_sub_object
+        from .wire_properties import encode_prop_id
+
+        equipped = {self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]}
+        sortable = [
+            (iid, (name or f"Item 0x{did:08X}").lower())
+            for iid, (did, name) in self.registered_items.items()
+            if iid not in equipped
+        ]
+        sortable.sort(key=lambda pair: pair[1])
+        self.backpack_slots.clear()
+        subs: list[bytes] = [
+            build_rpc_sub_object(self.next_sub_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
+        ]
+        for idx, (iid, _nm) in enumerate(sortable):
+            slot = SLOT_BACKPACK_BASE | (5 + idx)
+            self.backpack_slots[slot] = iid
+            subs.append(
+                item_sub_object(
+                    self.next_entity_seq(iid),
+                    iid,
+                    b"\x5f",
+                    b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", slot),
+                )
+            )
+        return subs
+
+    def toggle_stealth(self, session: TurbineSession) -> list[bytes]:
+        """Toggle stealth (`Being_Stealthy` 0x100090F4) with Sneak Attack bonus on first strike."""
+        self.stealth_active = not self.stealth_active
+        state = "enabled (first hit adds +1d6 Sneak Attack)" if self.stealth_active else "disabled"
+        subs = [
+            build_self_prop_sub_object(
+                self.next_sub_seq(), PROP_BEING_STEALTHY, b"\x01" if self.stealth_active else b"\x00"
+            ),
+            build_server_chat_sub_object(
+                self.next_chat_seq(), self.next_msg_seq(), f"[Stealth] Sneak mode {state}."
+            ),
+        ]
+        return [pack_combat_sub_objects(session, subs)]
+
+    def toggle_defensive_fighting(self, session: TurbineSession) -> list[bytes]:
+        """Toggle Defensive Fighting stance (+2 AC, -2 melee attack)."""
+        self.defensive_fighting = not self.defensive_fighting
+        state = f"enabled (+2 AC -> {self.effective_ac()}, -2 melee attack)" if self.defensive_fighting else "disabled"
+        subs = [
+            build_server_chat_sub_object(
+                self.next_chat_seq(), self.next_msg_seq(), f"[Stance] Defensive Fighting {state}."
+            )
+        ]
+        return [pack_combat_sub_objects(session, subs)]
+
+    def search_bonus(self, now: Optional[float] = None) -> int:
+        """Player Search skill modifier (`INT mod + class ranks`)."""
+        int_mod = (self.effective_ability("INT", now) - 10) // 2
+        trained = _ARCHETYPE_BASE.get(self.class_name, self.class_name) in ("Rogue", "Artificer", "Ranger", "Dark Hunter")
+        ranks = (self.level + 3) if trained else max(1, self.level // 2)
+        return ranks + int_mod
+
+    def perform_search(
+        self,
+        session: TurbineSession,
+        player_iid: bytes,
+        rng: Optional[random.Random] = None,
+    ) -> list[bytes]:
+        """Run the Search skill (`0x700001A5`): roll d20 + Search bonus and reveal nearby secret doors/traps."""
+        r = rng or random
+        roll = r.randint(1, 20)
+        bonus = self.search_bonus()
+        total = roll + bonus
+        subs: list[bytes] = []
+        act = self.actions.library.resolve(ACTION_SEARCH, self.combat_style(), 0)
+        if act is not None:
+            subs.extend(
+                self._action_subs(
+                    self.actions.start(act, player_iid, self._action_where(), None, turbine_server_time())
+                )
+            )
+        found: list[str] = []
+        for iid, (_did, raw_name) in self.spawn_names.items():
+            nm = (raw_name or "").strip()
+            low = nm.lower()
+            if iid not in self.discovered_secrets and any(k in low for k in ("secret", "trap", "control box", "hidden")):
+                if total >= 12:
+                    self.discovered_secrets.add(iid)
+                    found.append(nm)
+        if found:
+            msg = f"[Search] Roll {roll}+{bonus}={total}: You notice {', '.join(found[:3])}!"
+        else:
+            msg = f"[Search] Roll {roll}+{bonus}={total}: You search the area carefully."
+        subs.append(build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), msg))
+        return [pack_combat_sub_objects(session, subs)]
+
+    def use_healing_potion(
+        self,
+        session: TurbineSession,
+        item_iid: bytes,
+        rng: Optional[random.Random] = None,
+    ) -> list[bytes]:
+        """Drink a registered healing potion (Cure Light/Moderate/Serious Wounds) and restore HP."""
+        key = item_iid[:8]
+        info = self.registered_items.get(key)
+        if info is None:
+            return []
+        _did, name = info
+        low = (name or "").lower()
+        if not any(k in low for k in ("potion", "cure", "heal", "elixir")):
+            return []
+        r = rng or random
+        if "serious" in low:
+            healed = sum(r.randint(1, 8) for _ in range(3)) + 5
+        elif "moderate" in low:
+            healed = sum(r.randint(1, 8) for _ in range(2)) + 3
+        else:
+            healed = r.randint(1, 8) + 1
+        old_hp = self.hp
+        self.hp = min(self.max_hp, self.hp + healed)
+        gained = self.hp - old_hp
+        subs = [
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
+            build_server_chat_sub_object(
+                self.next_chat_seq(),
+                self.next_msg_seq(),
+                f"[Item] You drink {name} and recover +{gained} HP (rolled {healed}, HP {self.hp}/{self.max_hp}).",
+            ),
+        ]
+        return [pack_combat_sub_objects(session, subs)]
 
     def sell_item(self, query: str) -> Optional[tuple[bytes, str, int]]:
         """Sell a non-equipped registered item by 1-based index or name substring.
@@ -1104,7 +1335,8 @@ class LiveZoneCombatState:
         now = time.time() if now is None else now
         ac_bonus = sum(b.bonus for b in self.active_buffs.values() if b.stat == "ac" and b.expires_at > now)
         dex_delta = (self.effective_ability("DEX", now) - self.abilities.get("DEX", 10)) // 2
-        return self.player_ac + ac_bonus + max(0, dex_delta)
+        stance_ac = 2 if self.defensive_fighting else 0
+        return self.player_ac + ac_bonus + max(0, dex_delta) + stance_ac
 
     def apply_buff(self, name: str, stat: str, bonus: int, duration_sec: float, now: Optional[float] = None) -> ActiveBuff:
         now = time.time() if now is None else now
@@ -1825,6 +2057,7 @@ class LiveZoneCombatState:
                         )
                 elif item_iid == self.equipped_ammo_iid:
                     self.equipped_ammo_iid = b""
+                    self.ammo_count = 0
                     subs.append(
                         build_private_prop_sub_object(
                             self.next_chat_seq(),
@@ -1835,9 +2068,15 @@ class LiveZoneCombatState:
             elif adid in ACTION_EQUIP_DIDS:
                 is_ammo = self._is_ammo_item(item_iid, adid)
                 item_did, reg_name = self.registered_items.get(item_iid, (0, ""))
+                if adid == 0x70005D78:
+                    fallback_style = (8, COMBAT_STYLE_CROSSBOW, 8, is_ammo, reg_name or "Crossbow")
+                elif adid == 0x70005D79:
+                    fallback_style = (5, COMBAT_STYLE_BOW, 8, is_ammo, reg_name or "Longbow")
+                else:
+                    fallback_style = (2, 1, 8, is_ammo, reg_name or "Weapon")
                 hand_right, combat_style, dmg_max, _, style_name = _WEAPON_STYLE_BY_DID.get(
                     item_did,
-                    (8 if adid == 0x70005D78 else 2, 5 if adid == 0x70005D78 else 1, 8, is_ammo, reg_name or "Weapon"),
+                    fallback_style,
                 )
                 display_name = reg_name or style_name
 
@@ -1868,6 +2107,8 @@ class LiveZoneCombatState:
                         )
                     )
                     self.equipped_ammo_iid = item_iid
+                    if self.ammo_count <= 0:
+                        self.ammo_count = 1000
                 else:
                     # Auto-unequip previous Weapon1 back to backpack if it wasn't already unequipped
                     if self.equipped_weapon_iid and self.equipped_weapon_iid != item_iid and self.equipped_weapon_iid not in unequipped_iids:
@@ -2288,8 +2529,9 @@ class LiveZoneCombatState:
         # for melee so existing characters never get weaker, and add level progression on top.
         if ranged or self.weapon_did == 0x7000B8F4:
             return base + mod + atk_buff
+        stance_pen = -2 if self.defensive_fighting else 0
         lvl1_base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 1)
-        return max(self.attack_bonus + (base - lvl1_base), base + mod) + atk_buff
+        return max(self.attack_bonus + (base - lvl1_base), base + mod) + atk_buff + stance_pen
 
     def _roll_weapon_damage(
         self, r: random.Random, ranged: bool, two_handed: bool, now: Optional[float] = None
@@ -2318,7 +2560,16 @@ class LiveZoneCombatState:
         if self.equipped_weapon_iid:
             return self.equipped_combat_style
         style = _WEAPON_STYLE_BY_DID.get(self.weapon_did)
-        return style[1] if style else COMBAT_STYLE_UNARMED
+        if style:
+            return style[1]
+        low = (self.weapon_name or "").lower()
+        if "crossbow" in low:
+            return COMBAT_STYLE_CROSSBOW
+        if "bow" in low:
+            return COMBAT_STYLE_BOW
+        if any(k in low for k in ("shuriken", "dart", "throwing")):
+            return COMBAT_STYLE_THROWN
+        return COMBAT_STYLE_UNARMED
 
     def _action_where(self) -> dict:
         return {
@@ -2424,13 +2675,27 @@ class LiveZoneCombatState:
         return done
 
     def handle_client_action(self, session: TurbineSession, player_iid: bytes, requested: int, target_iid: Optional[bytes]) -> list[bytes]:
-        """Run a non-attack action the client asked for (search, rest, stances, spells, wands, ...)."""
+        """Run a non-attack action the client asked for (search, sneak, defensive fighting, rest, stances, ...)."""
         now = time.time()
         if now - self.last_client_action.get(requested, 0.0) < 1.0:
             return []
         self.last_client_action[requested] = now
+        if self.life_state != LIFE_ALIVE:
+            return []
+        if requested == ACTION_SNEAK:
+            return self.toggle_stealth(session)
+        if requested == ACTION_SEARCH:
+            return self.perform_search(session, player_iid)
+        if requested == ACTION_DEFENSIVE_FIGHTING:
+            out = self.toggle_defensive_fighting(session)
+            act = self.actions.library.resolve(requested, self.combat_style(), 0)
+            if act is not None:
+                subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
+                if subs:
+                    out.insert(0, pack_combat_sub_objects(session, subs))
+            return out
         act = self.actions.library.resolve(requested, self.combat_style(), 0)
-        if act is None or self.life_state != LIFE_ALIVE:
+        if act is None:
             return []
         subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
         subs += self._action_subs(self.actions.followup(player_iid, self._action_where(), target_iid, turbine_server_time()))
@@ -2501,6 +2766,9 @@ class LiveZoneCombatState:
 
         r = rng or random
         crit_min, crit_mult, ranged, two_handed = self._weapon_profile()
+        cstyle = self.combat_style()
+        if cstyle in (COMBAT_STYLE_BOW, COMBAT_STYLE_CROSSBOW, COMBAT_STYLE_REPEATING_CROSSBOW, COMBAT_STYLE_DUAL_CROSSBOW, COMBAT_STYLE_THROWN):
+            ranged = True
         atk = self._attack_bonus_for(ranged)
         d20 = r.randint(1, 20)
         total_atk = d20 + atk
@@ -2508,6 +2776,21 @@ class LiveZoneCombatState:
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"),
             build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]),
         ]
+        # Track ammo consumption for bow/crossbow attacks when equipped ammo is tracked.
+        if cstyle in (COMBAT_STYLE_BOW, COMBAT_STYLE_CROSSBOW, COMBAT_STYLE_REPEATING_CROSSBOW, COMBAT_STYLE_DUAL_CROSSBOW) and self.ammo_count > 0:
+            self.ammo_count = max(0, self.ammo_count - 1)
+            if self.ammo_count in (10, 0):
+                subs.append(
+                    build_server_chat_sub_object(
+                        self.next_chat_seq(),
+                        self.next_msg_seq(),
+                        f"[Ammo] {'Out of tracked ammo (using reserve shots)!' if self.ammo_count == 0 else 'Low ammo: 10 remaining.'}",
+                    )
+                )
+        was_sneaking = self.stealth_active
+        if was_sneaking:
+            self.stealth_active = False
+            subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_BEING_STEALTHY, b"\x00"))
         self._engage(mob, now)
         verb = "shoot at" if ranged else "swing at"
 
@@ -2529,8 +2812,11 @@ class LiveZoneCombatState:
         dmg = self._roll_weapon_damage(r, ranged, two_handed)
         if crit:
             dmg = sum(self._roll_weapon_damage(r, ranged, two_handed) for _ in range(crit_mult - 1)) + dmg
+        sneak_bonus = r.randint(1, 6) if was_sneaking else 0
+        dmg += sneak_bonus
         mob.hp = max(0, mob.hp - dmg)
         crit_tag = f" CRITICAL HIT (x{crit_mult})!" if crit else ""
+        sneak_tag = f" [Sneak Attack +{sneak_bonus}]" if sneak_bonus else ""
         subs.append(
             build_entity_prop_sub_object(
                 self.next_entity_seq(mob.iid),
@@ -2543,7 +2829,7 @@ class LiveZoneCombatState:
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag} "
+                f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag}{sneak_tag} "
                 f"(Roll {d20}+{atk}={total_atk}, HP {mob.hp}/{mob.max_hp})",
             )
         )
