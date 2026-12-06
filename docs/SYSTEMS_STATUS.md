@@ -102,6 +102,9 @@ instance binding from live cultist templates to that event is still open.
 The same state-word pairs occur in this session for Heyton's Rest
 (bestowed at 1283.372, completed at 2054.068) and The Storehouse's Secret
 (bestowed at 2062.507, completed at 2529.102), with their own quest and bestower IDs.
+In the reprocessed Storehouse capture, the server creates Rugged Belt
+(`0x7000B7DD`) in the completion packet at 2529.102. Its DID also appears
+in the nested `Treasure_Entity_Array` for reward override `0x7000B8DB`.
 The three state words are kept as observed values pending coverage of repeat
 completions and abandonment. The selected item must be tracked separately from
 the submitted container. No repeated nonzero submission was observed in this

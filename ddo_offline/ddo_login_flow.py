@@ -634,6 +634,44 @@ def save_character_quest(
         pass
 
 
+def save_quest_reward_claim(char_iid: bytes, quest_did: int, item: dict) -> Optional[int]:
+    """Commit one quest reward and its journal change together. Return the new completion count."""
+    from .quest_rewards import QUEST_STATUS_COMPLETED
+
+    if not DEFAULT_DB_PATH.parent.exists():
+        return None
+    cid = char_iid[:8].hex()
+    try:
+        conn = sqlite3.connect(str(DEFAULT_DB_PATH))
+        try:
+            _ensure_character_state_tables(conn)
+            with conn:
+                row = conn.execute(
+                    """INSERT INTO character_quests
+                           (char_iid_hex, quest_did, status, completions, reward_claimed)
+                       VALUES (?, ?, ?, 1, 1)
+                       ON CONFLICT(char_iid_hex, quest_did) DO UPDATE SET
+                           status = excluded.status, completions = character_quests.completions + 1, reward_claimed = 1
+                       WHERE character_quests.reward_claimed = 0
+                       RETURNING completions""",
+                    (cid, quest_did, QUEST_STATUS_COMPLETED),
+                ).fetchone()
+                if row is None:
+                    return None
+                conn.execute(
+                    """INSERT INTO character_inventory
+                           (char_iid_hex, item_iid_hex, item_did, name, slot_id, price, equipped_slot)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (cid, item["item_iid"].hex(), item["item_did"], item["name"],
+                     item["slot_id"], item["price"], item["equipped_slot"]),
+                )
+                return int(row[0])
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
 def load_character_quests(char_iid: bytes, db_path: Optional[Path] = None) -> dict[int, dict]:
     """Load persisted `{quest_did: {status, completions, reward_claimed}}` journal entries for `char_iid`."""
     db_path = db_path or DEFAULT_DB_PATH

@@ -31,7 +31,7 @@ def _play_through(runner: QuestScriptRunner) -> tuple[list[dict], int]:
     for beat in runner.beats:
         now += 5.0
         if beat["kind"] == "use":
-            ev = runner.on_use(beat["iid"], now)
+            ev = runner.on_use(beat["iid"], now, position=beat.get("pos"))
         elif beat["kind"] == "area":
             ev = runner.on_position(*beat["pos"], now)
         elif beat["kind"] == "request":
@@ -43,8 +43,18 @@ def _play_through(runner: QuestScriptRunner) -> tuple[list[dict], int]:
         else:  # conversation: open, click through every window, then the closing click
             ev = runner.on_use(beat["npc"], now)
             sent += ev.entries
-            for _ in range(len(beat.get("groups") or [])):
-                ev = runner.on_dialogue_click(now)
+            if beat["id"] == "cellimas_intro":
+                clicks = [(1, 29), (-1, 7)]
+            elif beat["id"] == "cellimas_end":
+                clicks = [(-1, 7), (-1, 7)]
+            else:
+                clicks = [(None, None)] * len(beat.get("groups") or [])
+            for value, dialog in clicks:
+                ev = runner.on_dialogue_click(now, value, dialog)
+                sent += ev.entries
+                xp += ev.xp
+            if ev.reward_offer:
+                ev = runner.on_grotto_reward_claim(now)
                 sent += ev.entries
                 xp += ev.xp
             continue
@@ -66,9 +76,9 @@ class GrottoQuestScriptTests(unittest.TestCase):
         self.assertEqual(xp, 545)
         self.assertGreater(len(sent), 40)
         self.assertIn("complete", runner.status())
-        # Loot and the quest reward arrive as inventory item creations (`04 00 02 00 .. 80 83`).
-        items = [h for e in sent for h, _ in e["pieces"] if h.startswith("040002000000") and h[28:32] == "8083"]
-        self.assertGreaterEqual(len(items), 3)
+        # Inventory delivery belongs to the per-item chest and reward handlers.
+        self.assertFalse(any(h.startswith("040002000000") and h[28:32] == "8083"
+                             for e in sent for h, _ in e["pieces"]))
 
     def test_responses_pack_into_valid_packets_for_the_offline_character(self) -> None:
         st = LiveZoneCombatState.create_for_zone(GROTTO_DUNGEON_SLUG, "Fatecraft", class_did=0x7000000B)

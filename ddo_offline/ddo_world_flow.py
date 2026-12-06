@@ -545,6 +545,18 @@ def with_map_note_npcs(zone_slug: str, stream: list[dict], data_dir: Path = DEFA
             out = list(stream) + [npc_places.npc_spawn_entry(0x100 + k, p, instance) for k, p in enumerate(people)]
     except Exception:
         out = stream
+    if zone_slug in ("the_grotto", "grotto"):
+        from .shore_escort import place_talbron_at_camp
+
+        out = place_talbron_at_camp(out, data_dir)
+    elif zone_slug == GROTTO_DUNGEON_SLUG:
+        from .grotto_followup import without_old_ambush
+        from .water import GROTTO_POOL_LADDER_IID, GROTTO_POOL_LADDER_SPAWN
+
+        out = without_old_ambush(out)
+        if not any(h[12:28] == GROTTO_POOL_LADDER_IID.hex() and h[28:32] == "8083"
+                   for entry in out for h, _ in entry["pieces"]):
+            out = [*out, GROTTO_POOL_LADDER_SPAWN]
     _NPC_AUGMENTED[zone_slug] = out
     return out
 
@@ -775,7 +787,7 @@ def _patch_sub_object_for_player(
         and (new_hdr[5] == 0x53 if new_hdr[1] == 0x40 else (len(new_hdr) >= 14 and new_hdr[13] == 0x53))
         and len(new_data) >= 10
         and new_data[0] == 0x00
-        and new_data[1] in (0x04, 0x74)
+        and new_data[1] in (0x04, 0x34, 0x74)
     ):
         new_data = new_data[:2] + now_le + new_data[10:]
     elif (
@@ -1080,8 +1092,11 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     contact = data[p + 1]
     p += 2
     vz: Optional[float] = None
+    climb_vz: Optional[float] = None
     for bit in (0x02, 0x04, 0x08, 0x10, 0x20, 0x40):
         if vel_flags & bit:
+            if bit == 0x08 and p + 4 <= len(data):
+                climb_vz = struct.unpack_from("<f", data, p)[0]
             if bit == 0x40 and p + 4 <= len(data):
                 vz = struct.unpack_from("<f", data, p)[0]
             p += 4
@@ -1101,6 +1116,8 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
         "contact": contact,
         "trailer": trailer,
         "vz": vz,
+        "swim_vz": vz if len(trailer) >= 20 and trailer[9] == 0x06 else None,
+        "climb_vz": climb_vz if len(trailer) == 25 and trailer[:3] == b"\x00\x03\x02" else None,
         "airborne": airborne,
     }
 
