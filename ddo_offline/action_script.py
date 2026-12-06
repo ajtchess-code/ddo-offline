@@ -44,18 +44,27 @@ from typing import Optional
 # Live attack chains by CL_CombatStyle (2026-12 capture): quarterstaff and handwraps were observed;
 # every other melee style uses the same generic "attack with the weapon in your hand" chain, which
 # the client animates for the equipped weapon.
+ATTACK_CHAIN_AXE = (0x700056B9, 0x700056CF, 0x700056D3, 0x700056C4)
+ATTACK_CHAIN_1HAND = (0x700056CE, 0x700056D2, 0x700056D7, 0x700056DC, 0x700056E4)
 ATTACK_CHAIN_STAFF = tuple(range(0x70007BBA, 0x70007BC0))
 ATTACK_CHAIN_PUNCH = tuple(range(0x7003B0E8, 0x7003B0EE))
 ATTACK_BOW = 0x700056C5
 ATTACK_CROSSBOW = 0x700056D5
 ATTACK_THROWN = 0x700056DF
 ATTACK_SECONDARY = 0x700056B7
+COMBAT_STYLE_1HAND = 0x01
+COMBAT_STYLE_2H_SWORD = 0x02
+COMBAT_STYLE_AXE = 0x03
 COMBAT_STYLE_BOW = 0x04
 COMBAT_STYLE_CROSSBOW = 0x05
+COMBAT_STYLE_DUAL = 0x06
+COMBAT_STYLE_KNIFE = 0x07
 COMBAT_STYLE_STAFF = 0x09
+COMBAT_STYLE_SHIELD = 0x0A
 COMBAT_STYLE_THROWN = 0x0B
 COMBAT_STYLE_UNARMED = 0x0C
 COMBAT_STYLE_REPEATING_CROSSBOW = 0x0F
+COMBAT_STYLE_POLEARM = 0x13
 COMBAT_STYLE_PUNCH = 0x14
 COMBAT_STYLE_DUAL_CROSSBOW = 0x17
 COMBO_RESET_SEC = 2.5  # the chain restarts when you stop swinging
@@ -75,6 +84,12 @@ def attack_action_for(combat_style: int, combo_index: int) -> tuple[int, float]:
         return ATTACK_CROSSBOW, 0.59
     if combat_style == COMBAT_STYLE_THROWN:
         return ATTACK_THROWN, 1.81
+    if combat_style in (COMBAT_STYLE_AXE, COMBAT_STYLE_2H_SWORD, COMBAT_STYLE_POLEARM):
+        chain = ATTACK_CHAIN_AXE
+        return chain[combo_index % len(chain)], 0.59
+    if combat_style in (COMBAT_STYLE_1HAND, COMBAT_STYLE_KNIFE, COMBAT_STYLE_DUAL, COMBAT_STYLE_SHIELD):
+        chain = ATTACK_CHAIN_1HAND
+        return chain[combo_index % len(chain)], 0.59
     chain = ATTACK_CHAIN_PUNCH if combat_style in (COMBAT_STYLE_PUNCH, COMBAT_STYLE_UNARMED) else ATTACK_CHAIN_STAFF
     i = combo_index % len(chain)
     return chain[i], (0.542 if i < 2 else 0.592)

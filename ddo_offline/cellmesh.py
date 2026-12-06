@@ -23,8 +23,8 @@ from typing import Iterable, Optional
 from .envcells import EnvCell
 
 FLOOR_MIN_NZ = 0.7  # |normal z| at least this (slopes up to ~45 degrees are walkable)
-WALL_MAX_NZ = 0.3  # |normal z| below this is a wall
-BODY_HEIGHTS = (0.7, 1.4)  # where a moving body is tested against walls, metres above its feet
+WALL_MAX_NZ = 0.68  # |normal z| below this is a solid wall (closes the 0.3..0.7 gap on sloped rocks/obstacles)
+BODY_HEIGHTS = (0.35, 0.85, 1.45)  # where a moving body is tested against walls, metres above its feet
 
 
 def _segment_hits_triangle(p, q, tri) -> bool:
@@ -272,20 +272,34 @@ class DungeonFloor:
                     out.append(z)
         return sorted(out)
 
-    def wall_between(self, x0: float, y0: float, x1: float, y1: float, z: float, reach: float = 0.3) -> bool:
-        """Would moving from (x0, y0) to (x1, y1) with feet at z pass through a wall? The move is
-        extended by `reach` (the body's radius) so a body stops short of the wall."""
+    def wall_between(self, x0: float, y0: float, x1: float, y1: float, z: float, reach: float = 0.45) -> bool:
+        """Would moving from (x0, y0) to (x1, y1) with feet at z pass through a wall?
+
+        Tests a forward-extended ray plus left/right shoulder rays (±0.25 m) so a player cannot
+        corner-clip or force-push diagonally through thin or sloped dungeon walls.
+        """
         length = math.hypot(x1 - x0, y1 - y0)
         if length < 1e-6 or not self._walls:
             return False
-        ex, ey = x1 + (x1 - x0) / length * reach, y1 + (y1 - y0) / length * reach
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        ex, ey = x1 + ux * reach, y1 + uy * reach
+        px, py = -uy * 0.25, ux * 0.25
+        rays = (
+            (x0, y0, ex, ey),
+            (x0 + px, y0 + py, ex + px, ey + py),
+            (x0 - px, y0 - py, ex - px, ey - py),
+        )
         g = self.GRID
-        keys = {(math.floor(x / g), math.floor(y / g)) for x, y in ((x0, y0), (ex, ey), ((x0 + ex) / 2, (y0 + ey) / 2))}
+        keys = set()
+        for sx, sy, tx, ty in rays:
+            for x, y in ((sx, sy), (tx, ty), ((sx + tx) / 2, (sy + ty) / 2)):
+                keys.add((math.floor(x / g), math.floor(y / g)))
         for key in keys:
             for tri in self._walls.get(key, ()):
                 for hgt in BODY_HEIGHTS:
-                    if _segment_hits_triangle((x0, y0, z + hgt), (ex, ey, z + hgt), tri):
-                        return True
+                    for sx, sy, tx, ty in rays:
+                        if _segment_hits_triangle((sx, sy, z + hgt), (tx, ty, z + hgt), tri):
+                            return True
         return False
 
     def floor_below(self, x: float, y: float, z: float, step: float = 0.6) -> Optional[float]:
@@ -459,15 +473,25 @@ class ZoneDungeon:
         h = self.floor.floor_below(x, y, z_ref)
         return None if h is None else h + FLOOR_OFFSET_M
 
-    def clip_move(self, x: float, y: float, z: float, dx: float, dy: float) -> tuple[float, float]:
-        """The part of a step (dx, dy) that doesn't go through a wall: the whole step, or a slide
-        along one axis, or nothing."""
-        wall = self.floor.wall_between
-        if not wall(x, y, x + dx, y + dy, z):
+    def clip_move(
+        self, x: float, y: float, z: float, dx: float, dy: float, *, airborne: bool = False
+    ) -> tuple[float, float]:
+        """The part of a step (dx, dy) that doesn't go through a wall or off walkable dungeon floor:
+        the whole step, a slide along one axis, or nothing."""
+        on_floor_now = (not airborne) and (self.floor.floor_below(x, y, z + 0.6) is not None)
+
+        def _blocked(nx: float, ny: float) -> bool:
+            if self.floor.wall_between(x, y, nx, ny, z):
+                return True
+            if on_floor_now and self.floor.floor_below(nx, ny, z + 0.6) is None:
+                return True
+            return False
+
+        if not _blocked(x + dx, y + dy):
             return dx, dy
-        if dx and not wall(x, y, x + dx, y, z):
+        if dx and not _blocked(x + dx, y):
             return dx, 0.0
-        if dy and not wall(x, y, x, y + dy, z):
+        if dy and not _blocked(x, y + dy):
             return 0.0, dy
         return 0.0, 0.0
 
@@ -548,7 +572,7 @@ def zone_dungeon(zone_slug: str, cell_id: int, samples: list[tuple[float, float,
                     if trial is not None and _READER.add_placed_shapes(trial, zd.region, cell_id, defs):
                         on = sum(1 for x, y, z in samples if (h := trial.floor_below(x, y, z + 0.3)) is not None
                                  and abs(z - h - FLOOR_OFFSET_M) < 0.25) / max(1, len(samples))
-                        if on >= zd.on_floor:
+                        if on >= MIN_ON_FLOOR and on >= zd.on_floor - 0.05:
                             zd.floor, zd.on_floor = trial, on
             _ZONE_CACHE[zone_slug] = zd
         except Exception:

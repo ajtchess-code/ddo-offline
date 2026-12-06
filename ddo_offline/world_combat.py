@@ -16,6 +16,7 @@ import gzip
 import json
 import math
 import random
+import re
 import sqlite3
 import struct
 import time
@@ -25,10 +26,19 @@ from typing import Optional
 
 from .action_script import (
     ActionPlayer,
+    COMBAT_STYLE_1HAND,
+    COMBAT_STYLE_2H_SWORD,
+    COMBAT_STYLE_AXE,
     COMBAT_STYLE_BOW,
     COMBAT_STYLE_CROSSBOW,
+    COMBAT_STYLE_DUAL,
     COMBAT_STYLE_DUAL_CROSSBOW,
+    COMBAT_STYLE_KNIFE,
+    COMBAT_STYLE_POLEARM,
+    COMBAT_STYLE_PUNCH,
     COMBAT_STYLE_REPEATING_CROSSBOW,
+    COMBAT_STYLE_SHIELD,
+    COMBAT_STYLE_STAFF,
     COMBAT_STYLE_THROWN,
     COMBAT_STYLE_UNARMED,
 )
@@ -59,6 +69,99 @@ PROP_IN_COMBAT = 0x1000D42A          # 80 2a d4 00 10 (Bool)
 PROP_IN_COMBAT_MODE = 0x10000639     # CL_InCombatMode (Bool) - set by the beach wake-up script
 PROP_NOT_DETECTABLE = 0x000002D7     # Physics_NotDetectable (Bool) - set during the intro
 PROP_BEING_STEALTHY = 0x100090F4     # Being_Stealthy (Bool) - verified in 2026-12-06 capture & 0x34000000
+PROP_MOVEMENT_SNEAK = 0x10000E22     # Movement_Sneak (Bool)
+PROP_STEALTH_LEVEL = 0x100023E9      # Stealth@Player.m_currentStealthLevel (Float32: 1.0 ON / 0.0 OFF)
+PROP_MOVEMENT_SPEED_MULT = 0x000002A2  # Movement_SpeedMultiplier (Float32: 0.99 sneak / 1.09 normal)
+PROP_MOVEMENT_ACCEL_MULT = 0x000002A3  # Movement_AccelerationMultiplier (Float32)
+PROP_AGENT_RUN_SPEED_MOD = 0x10000B8A  # Agent_RunSpeedModifier (Float32)
+PROP_ACTION_TOGGLED = 0x10001EEF     # Action@Player.m_nActionToggled (UInt8 on 02 40 .. 5e)
+PROP_FEAT_DEFENSIVE_FIGHTING_ACTIVE = 0x100020F6  # 02 40 .. 5e Bool
+PROP_FEAT_DEFENSIVE_STANCE_ACTIVE = 0x100074EA    # 02 40 .. 5e Bool
+PROP_EFFECT_AC_ADJUSTMENT = 0x10006DFC            # 02 40 .. 5e Float32 (0.05 ON / 0.0 OFF)
+PROP_FEAT_TWO_HANDED_FIGHTING = 0x1000A138        # Feat_IsTwoHandedFighting (Bool)
+PROP_CHARACTER_CLASS = 0x100006E1                 # Character_Class (DataID)
+PROP_PRIMARY_CLASS_CACHE = 0x10003F88             # Character_PrimaryClass_Cache (DataID on 02 40 .. 5e)
+
+# Recorded classes whose level property may appear in starter zone streams and must be cleared for other classes.
+_RECORDED_CLASS_LEVEL_PIDS = (0x10000751, 0x10000758, 0x10002E3A, 0x1000075A)
+
+# Exact `CombatStyle_*` Boolean property IDs paired with `CL_CombatStyle` enum values (`0x2300013F`).
+COMBAT_STYLE_BOOL_PROP: dict[int, int] = {
+    0x01: 0x10008CFE,  # CombatStyle_1hand
+    0x02: 0x10008CF4,  # CombatStyle_TwoHandedSword
+    0x03: 0x10008CF3,  # CombatStyle_Axe
+    0x04: 0x10008D02,  # CombatStyle_Bow
+    0x05: 0x10008CF8,  # CombatStyle_Crossbow
+    0x06: 0x10008D01,  # CombatStyle_Dual
+    0x07: 0x10008CF2,  # CombatStyle_Knife
+    0x08: 0x10008CF7,  # CombatStyle_Magic
+    0x09: 0x10008CFB,  # CombatStyle_Staff
+    0x0A: 0x10008CFD,  # CombatStyle_Shield
+    0x0B: 0x10008CFC,  # CombatStyle_Thrown
+    0x0C: 0x10008D00,  # CombatStyle_Unarmed
+    0x0F: 0x10008CF9,  # CombatStyle_RepeatingCrossbow
+    0x14: 0x1000AA25,  # CombatStyle_PunchWeapon
+    0x17: 0x1000C00B,  # CombatStyle_DualCrossbow
+}
+
+# Universal 54-weapon-type table from `Combat_WeaponType` (0x2300000D):
+# weapon_type -> (CL_HandRight enum 0x23000083, CL_CombatStyle enum 0x2300013F, two_handed, finesse)
+_WEAPON_TYPE_STYLE: dict[int, tuple[int, int, bool, bool]] = {
+    0: (2, COMBAT_STYLE_1HAND, False, False),       # Undef
+    1: (2, COMBAT_STYLE_1HAND, False, True),        # Rapier
+    2: (2, COMBAT_STYLE_1HAND, False, False),       # Longsword
+    3: (5, COMBAT_STYLE_BOW, True, False),          # Shortbow
+    4: (5, COMBAT_STYLE_BOW, True, False),          # Longbow
+    6: (13, COMBAT_STYLE_KNIFE, False, True),       # Dagger
+    7: (2, COMBAT_STYLE_1HAND, False, False),       # Scimitar
+    8: (8, COMBAT_STYLE_REPEATING_CROSSBOW, True, False),   # RepeatingLightCrossbow
+    9: (12, COMBAT_STYLE_THROWN, False, False),     # Shuriken
+    11: (14, COMBAT_STYLE_2H_SWORD, True, False),   # Greatsword
+    12: (12, COMBAT_STYLE_THROWN, False, False),    # Javelin
+    13: (2, COMBAT_STYLE_1HAND, False, False),      # Bastardsword
+    14: (2, COMBAT_STYLE_1HAND, False, True),       # Shortsword
+    16: (8, COMBAT_STYLE_CROSSBOW, True, False),    # LightCrossbow
+    17: (8, COMBAT_STYLE_REPEATING_CROSSBOW, True, False),  # RepeatingHeavyCrossbow
+    18: (8, COMBAT_STYLE_CROSSBOW, True, False),    # HeavyCrossbow
+    19: (8, COMBAT_STYLE_CROSSBOW, True, False),    # GreatCrossbow
+    21: (3, COMBAT_STYLE_AXE, True, False),         # Greataxe
+    22: (2, COMBAT_STYLE_1HAND, False, False),      # HeavyMace
+    23: (3, COMBAT_STYLE_1HAND, False, False),      # Battleaxe
+    24: (8, COMBAT_STYLE_CROSSBOW, True, False),    # HandCrossbow
+    26: (0, COMBAT_STYLE_UNARMED, False, False),    # Unarmed
+    27: (2, COMBAT_STYLE_1HAND, False, False),      # Warhammer
+    28: (2, COMBAT_STYLE_1HAND, False, False),      # Club
+    29: (11, COMBAT_STYLE_STAFF, True, False),      # Quarterstaff
+    30: (14, COMBAT_STYLE_2H_SWORD, True, False),   # FullBlade
+    31: (2, COMBAT_STYLE_1HAND, False, False),      # LightHammer
+    32: (13, COMBAT_STYLE_KNIFE, False, True),      # Kukri
+    33: (14, COMBAT_STYLE_2H_SWORD, True, False),   # TwoBladedSword
+    34: (2, COMBAT_STYLE_1HAND, False, True),       # Sickle
+    35: (2, COMBAT_STYLE_1HAND, False, False),      # DoubleMace
+    36: (2, COMBAT_STYLE_1HAND, False, True),       # Kama
+    37: (2, COMBAT_STYLE_1HAND, False, False),      # Khopesh
+    38: (2, COMBAT_STYLE_1HAND, False, False),      # HeavyPick
+    39: (12, COMBAT_STYLE_THROWN, False, False),    # Dart
+    40: (3, COMBAT_STYLE_AXE, True, False),         # Greatclub
+    41: (2, COMBAT_STYLE_1HAND, False, False),      # HookedHammer
+    42: (3, COMBAT_STYLE_1HAND, False, False),      # DwarvenWarAxe
+    43: (12, COMBAT_STYLE_THROWN, False, False),    # ThrowingAxe
+    44: (2, COMBAT_STYLE_1HAND, False, False),      # Lightmace
+    45: (3, COMBAT_STYLE_AXE, True, False),         # Maul
+    46: (3, COMBAT_STYLE_AXE, True, False),         # OrcDoubleAxe
+    47: (14, COMBAT_STYLE_2H_SWORD, True, False),   # TwoBladedScimitar
+    48: (14, COMBAT_STYLE_2H_SWORD, True, False),   # Falchion
+    49: (2, COMBAT_STYLE_1HAND, False, False),      # Morningstar
+    50: (6, COMBAT_STYLE_SHIELD, False, False),     # Shield
+    51: (12, COMBAT_STYLE_THROWN, False, False),    # ThrowingDagger
+    52: (2, COMBAT_STYLE_1HAND, False, True),       # LightPick
+    53: (3, COMBAT_STYLE_1HAND, False, True),       # Handaxe
+    55: (12, COMBAT_STYLE_THROWN, False, False),    # ThrowingHammer
+    56: (8, COMBAT_STYLE_CROSSBOW, False, False),   # Runearm
+    57: (16, 18, True, False),                      # Chain
+    58: (17, COMBAT_STYLE_POLEARM, True, False),    # Polearm
+    59: (18, COMBAT_STYLE_PUNCH, False, True),      # Handwraps
+}
 
 PROP_STRENGTH = 0x10000816           # 48 16
 PROP_DEXTERITY = 0x10000814          # 48 14
@@ -864,6 +967,12 @@ class LiveZoneCombatState:
     defensive_fighting: bool = False
     ammo_count: int = 0
     discovered_secrets: set = field(default_factory=set)
+    entity_channels: dict = field(default_factory=dict)
+    active_combat_style: int = COMBAT_STYLE_UNARMED
+    weapon_two_handed: bool = False
+    weapon_finesse: bool = False
+    weapon_enhancement: int = 0
+    action_toggle_counter: int = 0
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -1017,6 +1126,11 @@ class LiveZoneCombatState:
         base_price = self.item_prices.pop(iid, 10)
         return iid, did, (name or f"Item 0x{did:08X}"), base_price
 
+    def entity_channel_for(self, item_iid: bytes) -> int:
+        """Sub-object channel for entity updates (`1` = zone-stream item e.g. Heart of Wood, `2` = delivered)."""
+        key = item_iid[:8]
+        return self.entity_channels.get(key, 2 if key in self.registered_items else 1)
+
     def move_item_slot(self, item_iid: bytes, dest_slot: int) -> list[bytes]:
         """Move `item_iid` to `dest_slot` (from `Container.move_item` 0x8412/0x11) and emit live S->C updates."""
         from .quest_rewards import build_rpc_sub_object
@@ -1034,12 +1148,13 @@ class LiveZoneCombatState:
         displaced = self.backpack_slots.get(int(dest_slot))
         self.backpack_slots[int(dest_slot)] = key
         subs: list[bytes] = [
-            build_rpc_sub_object(self.next_sub_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
+            build_rpc_sub_object(self.next_chat_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
             item_sub_object(
                 self.next_entity_seq(key),
                 key,
                 b"\x5f",
                 b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(dest_slot) & 0xFFFFFFFF),
+                channel=self.entity_channel_for(key),
             ),
         ]
         if displaced is not None and displaced != key and old_slot is not None:
@@ -1050,8 +1165,10 @@ class LiveZoneCombatState:
                     displaced,
                     b"\x5f",
                     b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(old_slot) & 0xFFFFFFFF),
+                    channel=self.entity_channel_for(displaced),
                 )
             )
+        subs.append(build_rpc_sub_object(self.next_chat_seq(), 0x83A1, 0x07, struct.pack("<I", 0x70003559)))
         return subs
 
     def set_item_locked(self, item_iid: bytes, locked: bool) -> list[bytes]:
@@ -1065,6 +1182,7 @@ class LiveZoneCombatState:
         PADLOCK_ICON_DID = 0x4100BE77
 
         key = item_iid[:8]
+        ch = self.entity_channel_for(key)
         if locked:
             self.locked_items.add(key)
         else:
@@ -1075,26 +1193,16 @@ class LiveZoneCombatState:
                 key,
                 b"\x5f",
                 b"\x00" + encode_prop_id(PROP_USAGE_SECURED) + (b"\x01" if locked else b"\x00"),
-            )
+                channel=ch,
+            ),
+            item_sub_object(
+                self.next_entity_seq(key),
+                key,
+                b"\x5f",
+                b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", PADLOCK_ICON_DID if locked else 0),
+                channel=ch,
+            ),
         ]
-        if locked:
-            subs.append(
-                item_sub_object(
-                    self.next_entity_seq(key),
-                    key,
-                    b"\x5f",
-                    b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", PADLOCK_ICON_DID),
-                )
-            )
-        else:
-            subs.append(
-                item_sub_object(
-                    self.next_entity_seq(key),
-                    key,
-                    b"\x5f",
-                    b"\x00" + encode_prop_id(PROP_ICON_OVERLAYER) + struct.pack("<I", 0),
-                )
-            )
         return subs
 
     def sort_backpack_items(self) -> list[bytes]:
@@ -1112,7 +1220,7 @@ class LiveZoneCombatState:
         sortable.sort(key=lambda pair: pair[1])
         self.backpack_slots.clear()
         subs: list[bytes] = [
-            build_rpc_sub_object(self.next_sub_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
+            build_rpc_sub_object(self.next_chat_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"),
         ]
         for idx, (iid, _nm) in enumerate(sortable):
             slot = SLOT_BACKPACK_BASE | (5 + idx)
@@ -1123,32 +1231,79 @@ class LiveZoneCombatState:
                     iid,
                     b"\x5f",
                     b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", slot),
+                    channel=self.entity_channel_for(iid),
                 )
             )
         return subs
 
-    def toggle_stealth(self, session: TurbineSession) -> list[bytes]:
-        """Toggle stealth (`Being_Stealthy` 0x100090F4) with Sneak Attack bonus on first strike."""
-        self.stealth_active = not self.stealth_active
-        state = "enabled (first hit adds +1d6 Sneak Attack)" if self.stealth_active else "disabled"
-        subs = [
-            build_self_prop_sub_object(
-                self.next_sub_seq(), PROP_BEING_STEALTHY, b"\x01" if self.stealth_active else b"\x00"
-            ),
-            build_server_chat_sub_object(
-                self.next_chat_seq(), self.next_msg_seq(), f"[Stealth] Sneak mode {state}."
-            ),
+    def _stealth_prop_subs(self, active: bool) -> list[bytes]:
+        """Exact `04 40`/`02 40` properties sent by live DDO when entering or leaving Stealth."""
+        speed = 0.99 if active else 1.09
+        speed_b = struct.pack("<f", speed)
+        self.action_toggle_counter = (self.action_toggle_counter + 1) & 0x7F
+        return [
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_MOVEMENT_SNEAK, b"\x01" if active else b"\x00"),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_STEALTH_LEVEL, struct.pack("<f", 1.0 if active else 0.0)),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_MOVEMENT_SPEED_MULT, speed_b),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_MOVEMENT_ACCEL_MULT, speed_b),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_AGENT_RUN_SPEED_MOD, speed_b),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_BEING_STEALTHY, b"\x01" if active else b"\x00"),
+            build_private_prop_sub_object(self.next_chat_seq(), PROP_ACTION_TOGGLED, bytes([self.action_toggle_counter])),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_CURRENT_ACTION, b"\x00\x00\x00\x00"),
         ]
+
+    def toggle_stealth(
+        self,
+        session: TurbineSession,
+        player_iid: Optional[bytes] = None,
+        *,
+        enabled: Optional[bool] = None,
+    ) -> list[bytes]:
+        """Toggle stealth (`Movement_Sneak`, `StealthLevel`, `Being_Stealthy`, speed, and toggle counter)."""
+        target = (not self.stealth_active) if enabled is None else bool(enabled)
+        if target == self.stealth_active:
+            return []
+        self.stealth_active = target
+        subs: list[bytes] = []
+        if target and player_iid and ACTION_SNEAK in self.actions.library.templates:
+            subs.extend(
+                self._action_subs(
+                    self.actions.start(ACTION_SNEAK, player_iid, self._action_where(), None, turbine_server_time())
+                )
+            )
+        subs.extend(self._stealth_prop_subs(target))
+        state = "enabled (first hit adds +1d6 Sneak Attack)" if target else "disabled"
+        subs.append(
+            build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), f"[Stealth] Sneak mode {state}.")
+        )
         return [pack_combat_sub_objects(session, subs)]
 
-    def toggle_defensive_fighting(self, session: TurbineSession) -> list[bytes]:
-        """Toggle Defensive Fighting stance (+2 AC, -2 melee attack)."""
-        self.defensive_fighting = not self.defensive_fighting
-        state = f"enabled (+2 AC -> {self.effective_ac()}, -2 melee attack)" if self.defensive_fighting else "disabled"
+    def toggle_defensive_fighting(
+        self,
+        session: TurbineSession,
+        *,
+        enabled: Optional[bool] = None,
+    ) -> list[bytes]:
+        """Toggle Defensive Fighting stance (+2 AC, -2 melee attack) with full client private properties."""
+        target = (not self.defensive_fighting) if enabled is None else bool(enabled)
+        if target == self.defensive_fighting:
+            return []
+        self.defensive_fighting = target
+        self.action_toggle_counter = (self.action_toggle_counter + 1) & 0x7F
+        flag_b = b"\x01" if target else b"\x00"
         subs = [
+            build_private_prop_sub_object(self.next_chat_seq(), PROP_FEAT_DEFENSIVE_FIGHTING_ACTIVE, flag_b),
+            build_private_prop_sub_object(self.next_chat_seq(), PROP_ACTION_TOGGLED, bytes([self.action_toggle_counter])),
+            build_private_prop_sub_object(self.next_chat_seq(), PROP_FEAT_DEFENSIVE_STANCE_ACTIVE, flag_b),
+            build_private_prop_sub_object(
+                self.next_chat_seq(), PROP_EFFECT_AC_ADJUSTMENT, struct.pack("<f", 0.05 if target else 0.0)
+            ),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_CURRENT_ACTION, b"\x00\x00\x00\x00"),
             build_server_chat_sub_object(
-                self.next_chat_seq(), self.next_msg_seq(), f"[Stance] Defensive Fighting {state}."
-            )
+                self.next_chat_seq(),
+                self.next_msg_seq(),
+                f"[Stance] Defensive Fighting {'enabled (+2 AC -> ' + str(self.effective_ac()) + ', -2 melee attack)' if target else 'disabled'}.",
+            ),
         ]
         return [pack_combat_sub_objects(session, subs)]
 
@@ -1570,6 +1725,7 @@ class LiveZoneCombatState:
             ground_samples=list(zinfo.get("ground_samples") or []),
         )
         st.class_did = class_did
+        st.entity_channels = dict(zinfo.get("entity_channels") or {})
         st.load_zone_spawns(db_path=db_path)
         from .terrain import zone_terrain
 
@@ -1678,6 +1834,7 @@ class LiveZoneCombatState:
         max_accel_dv = run_speed_mps / 1.8
         max_decel_dv = run_speed_mps / 0.6
         moved = False
+        wall_blocked = False
         for mb, yb in sim_ticks:
             f_in, s_in = decode_c2s_move_byte(mb)
             if f_in < 0.0:
@@ -1715,11 +1872,13 @@ class LiveZoneCombatState:
             dy = 0.5 * (self.vel_y + nvy) * tick_sec
             if self.dungeon is not None and (self.cell_id & 0xFF) == 0x5F and (dx or dy):
                 # Dungeon walls (the rooms' collision shells): stop or slide along them.
-                cdx, cdy = self.dungeon.clip_move(self.pos_x, self.pos_y, self.pos_z, dx, dy)  # type: ignore[attr-defined]
+                cdx, cdy = self.dungeon.clip_move(self.pos_x, self.pos_y, self.pos_z, dx, dy, airborne=self.airborne)  # type: ignore[attr-defined]
                 if cdx != dx:
                     nvx = 0.0
+                    wall_blocked = True
                 if cdy != dy:
                     nvy = 0.0
+                    wall_blocked = True
                 dx, dy = cdx, cdy
             self.vel_x, self.vel_y = nvx, nvy
             if abs(dx) > 1e-6 or abs(dy) > 1e-6:
@@ -1758,6 +1917,7 @@ class LiveZoneCombatState:
         min_gap = 5 if is_moving else 8
         if (
             not just_stopped
+            and not wall_blocked
             and not jump_started
             and not landed
             and self.last_ack_tick >= 0
@@ -1768,6 +1928,84 @@ class LiveZoneCombatState:
         self.last_ack_wall = now_wall
         sub75 = self._ack75(client_tick, vx=local_vx, vy=local_vy)
         return pack_combat_sub_objects(session, [sub75])
+
+    def _resolve_weapon_style(
+        self, item_did: int, reg_name: str, adid: int, *, is_ammo: bool = False
+    ) -> tuple[int, int, int, bool, bool, int, str]:
+        """Resolve `(hand_right, combat_style, dmg_max, two_handed, finesse, enhancement, name)` for any item."""
+        enh = 0
+        if reg_name:
+            m = re.match(r"^\s*\+(\d+)\b", reg_name)
+            if m:
+                enh = int(m.group(1))
+        if item_did in _WEAPON_STYLE_BY_DID:
+            hr, cs_enum, dmax, _ia, sname = _WEAPON_STYLE_BY_DID[item_did]
+            two_h = item_did in _TWO_HANDED_DIDS or cs_enum in (
+                COMBAT_STYLE_BOW, COMBAT_STYLE_CROSSBOW, COMBAT_STYLE_REPEATING_CROSSBOW,
+                COMBAT_STYLE_AXE, COMBAT_STYLE_2H_SWORD, COMBAT_STYLE_STAFF, COMBAT_STYLE_POLEARM,
+            )
+            fin = (item_did == 0x7000B8F4) or ("rapier" in (reg_name or sname).lower())
+            return hr, cs_enum, dmax, two_h, fin, enh, reg_name or sname
+
+        if item_did and not is_ammo:
+            try:
+                from .templates import template_properties
+
+                props = template_properties(item_did) or {}
+            except Exception:
+                props = {}
+            ws = rules.weapon_stats(props) if props else None
+            if ws is not None:
+                hr, cs_enum, two_h, fin = _WEAPON_TYPE_STYLE.get(
+                    ws.weapon_type, (2, COMBAT_STYLE_1HAND, False, False)
+                )
+                dmax = ws.damage_max or 8
+                if "Item_EnhancementBonus" in props:
+                    try:
+                        enh = max(enh, int(props["Item_EnhancementBonus"]))
+                    except (TypeError, ValueError):
+                        pass
+                return hr, cs_enum, dmax, two_h, fin, enh, reg_name or "Weapon"
+
+        if adid == 0x70005D78:
+            return 8, COMBAT_STYLE_CROSSBOW, 8, True, False, enh, reg_name or "Crossbow"
+        if adid == 0x70005D79:
+            return 5, COMBAT_STYLE_BOW, 8, True, False, enh, reg_name or "Longbow"
+        low = (reg_name or "").lower()
+        if "great axe" in low or "greataxe" in low:
+            return 3, COMBAT_STYLE_AXE, 12, True, False, enh, reg_name or "Great Axe"
+        if "greatsword" in low or "falchion" in low:
+            return 14, COMBAT_STYLE_2H_SWORD, 12, True, False, enh, reg_name or "Greatsword"
+        if "quarterstaff" in low or "staff" in low:
+            return 11, COMBAT_STYLE_STAFF, 8, True, False, enh, reg_name or "Quarterstaff"
+        if "crossbow" in low:
+            return 8, COMBAT_STYLE_CROSSBOW, 8, True, False, enh, reg_name or "Crossbow"
+        if "bow" in low:
+            return 5, COMBAT_STYLE_BOW, 8, True, False, enh, reg_name or "Longbow"
+        if "handwrap" in low:
+            return 18, COMBAT_STYLE_PUNCH, 6, False, True, enh, reg_name or "Handwraps"
+        if "dagger" in low or "kukri" in low:
+            return 13, COMBAT_STYLE_KNIFE, 4, False, True, enh, reg_name or "Dagger"
+        if "rapier" in low or "shortsword" in low:
+            return 2, COMBAT_STYLE_1HAND, 6, False, True, enh, reg_name or "Rapier"
+        return 2, COMBAT_STYLE_1HAND, 8, False, False, enh, reg_name or "Weapon"
+
+    def _combat_style_subs(self, old_style: int, new_style: int, hand_right: int, two_handed: bool) -> list[bytes]:
+        """Emit `CL_HandRight`, `CL_CombatStyle`, `CombatStyle_*` toggles, and `Feat_IsTwoHandedFighting`."""
+        out = [
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_CL_HAND_RIGHT, struct.pack(">H", hand_right)),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_CL_COMBAT_STYLE, struct.pack(">H", new_style)),
+        ]
+        if old_style != new_style and old_style in COMBAT_STYLE_BOOL_PROP:
+            out.append(build_self_prop_sub_object(self.next_sub_seq(), COMBAT_STYLE_BOOL_PROP[old_style], b"\x00"))
+        if new_style in COMBAT_STYLE_BOOL_PROP:
+            out.append(build_self_prop_sub_object(self.next_sub_seq(), COMBAT_STYLE_BOOL_PROP[new_style], b"\x01"))
+        out.append(
+            build_self_prop_sub_object(
+                self.next_sub_seq(), PROP_FEAT_TWO_HANDED_FIGHTING, b"\x01" if two_handed else b"\x00"
+            )
+        )
+        return out
 
     def handle_equip_actions(
         self,
@@ -1842,8 +2080,13 @@ class LiveZoneCombatState:
                     )
                 )
                 if item_iid == self.equipped_weapon_iid:
+                    old_style = self.active_combat_style
                     self.equipped_weapon_iid = b""
                     self.weapon_did = 0
+                    self.active_combat_style = COMBAT_STYLE_UNARMED
+                    self.weapon_two_handed = False
+                    self.weapon_finesse = False
+                    self.weapon_enhancement = 0
                     if not will_equip_weapon:
                         subs.append(
                             build_private_prop_sub_object(
@@ -1852,20 +2095,7 @@ class LiveZoneCombatState:
                                 b"\x00" * 8,
                             )
                         )
-                        subs.append(
-                            build_self_prop_sub_object(
-                                self.next_sub_seq(),
-                                PROP_CL_HAND_RIGHT,
-                                struct.pack(">H", 0),
-                            )
-                        )
-                        subs.append(
-                            build_self_prop_sub_object(
-                                self.next_sub_seq(),
-                                PROP_CL_COMBAT_STYLE,
-                                struct.pack(">H", 12),  # Unarmed
-                            )
-                        )
+                        subs.extend(self._combat_style_subs(old_style, COMBAT_STYLE_UNARMED, 0, False))
                 elif item_iid == self.equipped_ammo_iid:
                     self.equipped_ammo_iid = b""
                     self.ammo_count = 0
@@ -1879,17 +2109,9 @@ class LiveZoneCombatState:
             elif adid in ACTION_EQUIP_DIDS:
                 is_ammo = self._is_ammo_item(item_iid, adid)
                 item_did, reg_name = self.registered_items.get(item_iid, (0, ""))
-                if adid == 0x70005D78:
-                    fallback_style = (8, COMBAT_STYLE_CROSSBOW, 8, is_ammo, reg_name or "Crossbow")
-                elif adid == 0x70005D79:
-                    fallback_style = (5, COMBAT_STYLE_BOW, 8, is_ammo, reg_name or "Longbow")
-                else:
-                    fallback_style = (2, 1, 8, is_ammo, reg_name or "Weapon")
-                hand_right, combat_style, dmg_max, _, style_name = _WEAPON_STYLE_BY_DID.get(
-                    item_did,
-                    fallback_style,
+                hand_right, combat_style, dmg_max, two_h, fin, enh, display_name = self._resolve_weapon_style(
+                    item_did, reg_name, adid, is_ammo=is_ammo
                 )
-                display_name = reg_name or style_name
 
                 if is_ammo:
                     if self.equipped_ammo_iid and self.equipped_ammo_iid != item_iid and self.equipped_ammo_iid not in unequipped_iids:
@@ -1980,20 +2202,8 @@ class LiveZoneCombatState:
                             item_iid[:8],
                         )
                     )
-                    subs.append(
-                        build_self_prop_sub_object(
-                            self.next_sub_seq(),
-                            PROP_CL_HAND_RIGHT,
-                            struct.pack(">H", hand_right),
-                        )
-                    )
-                    subs.append(
-                        build_self_prop_sub_object(
-                            self.next_sub_seq(),
-                            PROP_CL_COMBAT_STYLE,
-                            struct.pack(">H", combat_style),
-                        )
-                    )
+                    old_style = self.active_combat_style
+                    subs.extend(self._combat_style_subs(old_style, combat_style, hand_right, two_h))
                     subs.append(
                         build_entity_prop_sub_object(
                             self.next_entity_seq(item_iid),
@@ -2013,6 +2223,10 @@ class LiveZoneCombatState:
                     self.equipped_weapon_iid = item_iid
                     self.weapon_did = item_did
                     self.weapon_name = display_name
+                    self.active_combat_style = combat_style
+                    self.weapon_two_handed = two_h
+                    self.weapon_finesse = fin
+                    self.weapon_enhancement = enh
                     if dmg_max > 0:
                         self.weapon_damage_max = dmg_max
 
@@ -2185,6 +2399,7 @@ class LiveZoneCombatState:
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT_MODE, b"\x00"),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_NOT_DETECTABLE, b"\x00"),
+            *self._class_sync_subs(),
             *self._action_point_subs(),
             build_server_chat_sub_object(
                 self.next_chat_seq(),
@@ -2194,6 +2409,22 @@ class LiveZoneCombatState:
             ),
         ]
         return pack_combat_sub_objects(session, subs)
+
+    def _class_sync_subs(self) -> list[bytes]:
+        """Sync `Character_Class`, `Character_PrimaryClass_Cache`, and `Character_<Class>Level`."""
+        cls_info = CLASS_DID_INFO.get(self.class_did)
+        if cls_info is None:
+            return []
+        target_pid = cls_info[0]
+        subs: list[bytes] = []
+        for old_pid in _RECORDED_CLASS_LEVEL_PIDS:
+            if old_pid != target_pid:
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), old_pid, encode_signed_int32_wire(0)))
+        subs.append(build_self_prop_sub_object(self.next_sub_seq(), target_pid, encode_signed_int32_wire(self.level)))
+        class_le = struct.pack("<I", self.class_did & 0xFFFFFFFF)
+        subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_CHARACTER_CLASS, class_le))
+        subs.append(build_private_prop_sub_object(self.next_chat_seq(), PROP_PRIMARY_CLASS_CACHE, class_le))
+        return subs
 
     def _action_point_subs(self) -> list[bytes]:
         """Advancement_TotalActionPoints / _ActionPointsSpent, when the client data is available."""
@@ -2309,32 +2540,35 @@ class LiveZoneCombatState:
         return cache[self.weapon_did]
 
     def _weapon_profile(self) -> tuple[int, int, bool, bool]:
-        """(crit_threat_min, crit_mult, is_ranged, two_handed) for the equipped weapon.
-
-        From the weapon's template (Combat_CriticalHitRange / Combat_CriticalHitMod /
-        Combat_WeaponType) when the client data is there, else the built-in table.
-        """
+        """(crit_threat_min, crit_mult, is_ranged, two_handed) for the equipped weapon."""
         ws = self._weapon_stats()
         if ws is not None:
-            return ws.threat_min, ws.crit_multiplier, ws.ranged, self.weapon_did in _TWO_HANDED_DIDS
-        crit_min, crit_mult, ranged = _WEAPON_CRIT_BY_DID.get(self.weapon_did, (20, 2, False))
-        return crit_min, crit_mult, ranged, self.weapon_did in _TWO_HANDED_DIDS
+            two_h = self.weapon_two_handed or _WEAPON_TYPE_STYLE.get(ws.weapon_type, (0, 0, False, False))[2]
+            return ws.threat_min, ws.crit_multiplier, ws.ranged, two_h
+        if self.weapon_did in _WEAPON_CRIT_BY_DID:
+            crit_min, crit_mult, ranged = _WEAPON_CRIT_BY_DID[self.weapon_did]
+            return crit_min, crit_mult, ranged, (self.weapon_did in _TWO_HANDED_DIDS or self.weapon_two_handed)
+        cstyle = self.combat_style()
+        ranged = cstyle in (
+            COMBAT_STYLE_BOW, COMBAT_STYLE_CROSSBOW, COMBAT_STYLE_REPEATING_CROSSBOW,
+            COMBAT_STYLE_DUAL_CROSSBOW, COMBAT_STYLE_THROWN,
+        )
+        return 20, 2, ranged, self.weapon_two_handed
 
     def _attack_bonus_for(self, ranged: bool, now: Optional[float] = None) -> int:
-        """Class BAB + STR (melee) or DEX (ranged / Rapier finesse) modifier + active attack buffs."""
+        """Class BAB + STR (melee) or DEX (ranged / Finesse) modifier + weapon enhancement + active attack buffs."""
         ts = time.time() if now is None else now
         str_mod = (self.effective_ability("STR", ts) - 10) // 2
         dex_mod = (self.effective_ability("DEX", ts) - 10) // 2
-        mod = dex_mod if (ranged or self.weapon_did == 0x7000B8F4) else str_mod
+        use_dex = ranged or self.weapon_did == 0x7000B8F4 or (self.weapon_finesse and dex_mod > str_mod)
+        mod = dex_mod if use_dex else str_mod
         base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), self.level)
         atk_buff = sum(b.bonus for b in self.active_buffs.values() if b.stat == "attack" and b.expires_at > ts)
-        # `attack_bonus` holds the class profile's level-1 to-hit (already includes STR); keep it as a floor
-        # for melee so existing characters never get weaker, and add level progression on top.
-        if ranged or self.weapon_did == 0x7000B8F4:
-            return base + mod + atk_buff
+        if use_dex:
+            return base + mod + atk_buff + self.weapon_enhancement
         stance_pen = -2 if self.defensive_fighting else 0
         lvl1_base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 1)
-        return max(self.attack_bonus + (base - lvl1_base), base + mod) + atk_buff + stance_pen
+        return max(self.attack_bonus + (base - lvl1_base), base + mod) + atk_buff + self.weapon_enhancement + stance_pen
 
     def _roll_weapon_damage(
         self, r: random.Random, ranged: bool, two_handed: bool, now: Optional[float] = None
@@ -2349,7 +2583,7 @@ class LiveZoneCombatState:
             dmg = r.randint(1, max(1, self.weapon_damage_max))
         if not ranged or (ws is not None and ws.thrown):
             dmg += int(str_mod * 1.5) if (two_handed and str_mod > 0) else str_mod
-        return max(1, dmg + dmg_buff)
+        return max(1, dmg + dmg_buff + self.weapon_enhancement)
 
     def _engage(self, mob: LiveMonster, now: float) -> None:
         mob.last_player_hit_ts = now
@@ -2363,6 +2597,11 @@ class LiveZoneCombatState:
         style = _WEAPON_STYLE_BY_DID.get(self.weapon_did)
         if style:
             return style[1]
+        if self.equipped_weapon_iid and self.active_combat_style != COMBAT_STYLE_UNARMED:
+            return self.active_combat_style
+        ws = self._weapon_stats()
+        if ws is not None and ws.weapon_type in _WEAPON_TYPE_STYLE:
+            return _WEAPON_TYPE_STYLE[ws.weapon_type][1]
         low = (self.weapon_name or "").lower()
         if "crossbow" in low:
             return COMBAT_STYLE_CROSSBOW
@@ -2370,6 +2609,8 @@ class LiveZoneCombatState:
             return COMBAT_STYLE_BOW
         if any(k in low for k in ("shuriken", "dart", "throwing")):
             return COMBAT_STYLE_THROWN
+        if "great axe" in low or "greataxe" in low:
+            return COMBAT_STYLE_AXE
         return COMBAT_STYLE_UNARMED
 
     def _action_where(self) -> dict:
@@ -2475,25 +2716,35 @@ class LiveZoneCombatState:
         self.pending_uses = [(t, k) for t, k in self.pending_uses if t > now]
         return done
 
-    def handle_client_action(self, session: TurbineSession, player_iid: bytes, requested: int, target_iid: Optional[bytes]) -> list[bytes]:
+    def handle_client_action(
+        self,
+        session: TurbineSession,
+        player_iid: bytes,
+        requested: int,
+        target_iid: Optional[bytes],
+        *,
+        cancel: bool = False,
+    ) -> list[bytes]:
         """Run a non-attack action the client asked for (search, sneak, defensive fighting, rest, stances, ...)."""
         now = time.time()
-        if now - self.last_client_action.get(requested, 0.0) < 1.0:
+        dedup_key = (requested, cancel)
+        if now - self.last_client_action.get(dedup_key, 0.0) < 0.8:
             return []
-        self.last_client_action[requested] = now
+        self.last_client_action[dedup_key] = now
         if self.life_state != LIFE_ALIVE:
             return []
         if requested == ACTION_SNEAK:
-            return self.toggle_stealth(session)
+            return self.toggle_stealth(session, player_iid=player_iid, enabled=not cancel)
         if requested == ACTION_SEARCH:
             return self.perform_search(session, player_iid)
         if requested == ACTION_DEFENSIVE_FIGHTING:
-            out = self.toggle_defensive_fighting(session)
-            act = self.actions.library.resolve(requested, self.combat_style(), 0)
-            if act is not None:
-                subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
-                if subs:
-                    out.insert(0, pack_combat_sub_objects(session, subs))
+            out = self.toggle_defensive_fighting(session, enabled=not cancel)
+            if not cancel:
+                act = self.actions.library.resolve(requested, self.combat_style(), 0)
+                if act is not None:
+                    subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
+                    if subs:
+                        out.insert(0, pack_combat_sub_objects(session, subs))
             return out
         act = self.actions.library.resolve(requested, self.combat_style(), 0)
         if act is None:
@@ -2501,6 +2752,18 @@ class LiveZoneCombatState:
         subs = self._action_subs(self.actions.start(act, player_iid, self._action_where(), target_iid, turbine_server_time()))
         subs += self._action_subs(self.actions.followup(player_iid, self._action_where(), target_iid, turbine_server_time()))
         return [pack_combat_sub_objects(session, subs)] if subs else []
+
+    def handle_free_swing(self, session: TurbineSession, player_iid: bytes) -> list[bytes]:
+        """Play the equipped weapon's swing/shot combo when attacking without a selected target."""
+        now = time.time()
+        if (now - self.last_attack_ts) < 0.65 or self.life_state != LIFE_ALIVE:
+            return []
+        self.last_attack_ts = now
+        swing = self.attack_animation_subs(player_iid, None, now)
+        if not swing:
+            return []
+        subs = [build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT_MODE, b"\x01"), *swing]
+        return [pack_combat_sub_objects(session, subs)]
 
     def is_breakable(self, target_iid: bytes) -> bool:
         did, raw_name = self.spawn_names.get(target_iid[:8], (0, ""))
@@ -2565,6 +2828,18 @@ class LiveZoneCombatState:
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"),
             build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]),
         ]
+        if mob.pos is not None:
+            dist = math.hypot(mob.pos[0] - self.pos_x, mob.pos[1] - self.pos_y)
+            max_reach = 35.0 if ranged else 4.5
+            if dist > max_reach:
+                subs_oos = swing + [
+                    build_server_chat_sub_object(
+                        self.next_chat_seq(),
+                        self.next_msg_seq(),
+                        f"[Combat] {mob.name} is out of {'ranged' if ranged else 'melee'} range ({dist:.1f}m).",
+                    )
+                ]
+                return [pack_combat_sub_objects(session, subs_oos)]
         # Track ammo consumption for bow/crossbow attacks when equipped ammo is tracked.
         if cstyle in (COMBAT_STYLE_BOW, COMBAT_STYLE_CROSSBOW, COMBAT_STYLE_REPEATING_CROSSBOW, COMBAT_STYLE_DUAL_CROSSBOW) and self.ammo_count > 0:
             self.ammo_count = max(0, self.ammo_count - 1)
@@ -2579,7 +2854,7 @@ class LiveZoneCombatState:
         was_sneaking = self.stealth_active
         if was_sneaking:
             self.stealth_active = False
-            subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_BEING_STEALTHY, b"\x00"))
+            subs.extend(self._stealth_prop_subs(False))
         self._engage(mob, now)
         verb = "shoot at" if ranged else "swing at"
 

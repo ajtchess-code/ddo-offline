@@ -2,8 +2,10 @@ import struct
 import unittest
 
 from ddo_offline.action_script import (
+    ATTACK_CHAIN_1HAND,
     ATTACK_CHAIN_PUNCH,
     ATTACK_CHAIN_STAFF,
+    COMBAT_STYLE_1HAND,
     COMBAT_STYLE_STAFF,
     COMBAT_STYLE_UNARMED,
     ActionPlayer,
@@ -22,8 +24,9 @@ class TestActionLibrary(unittest.TestCase):
         for act in ATTACK_CHAIN_STAFF + ATTACK_CHAIN_PUNCH:
             self.assertIn(act, lib.templates)
         self.assertEqual(lib.resolve(0x700056B7, COMBAT_STYLE_STAFF, 0), ATTACK_CHAIN_STAFF[0])
+        self.assertIn(lib.resolve(0x700056B7, COMBAT_STYLE_1HAND, 1), ATTACK_CHAIN_1HAND)
         # an unrecorded weapon style still swings (staff chain)
-        self.assertIn(lib.resolve(0x700056B7, 0x01, 1), ATTACK_CHAIN_STAFF)
+        self.assertIn(lib.resolve(0x700056B7, 0x16, 1), ATTACK_CHAIN_STAFF)
         # spells/wands: the action the live server ran for the request
         self.assertIsNotNone(lib.resolve(0x7000459C, COMBAT_STYLE_UNARMED, 0))
 

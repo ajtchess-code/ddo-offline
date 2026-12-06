@@ -2233,6 +2233,13 @@ class TurbineHandshakeHandler:
                                                 f"Sending {len(atk_pkts)} combat delta packet(s)!"
                                             )
                                         replies.extend(atk_pkts)
+                                else:
+                                    swing_pkts = combat_st.handle_free_swing(
+                                        session,
+                                        player_iid=session.zone_transfer.char_iid,
+                                    )
+                                    if swing_pkts:
+                                        replies.extend(swing_pkts)
 
                             # 2c-action) Other actions the client asks for (search, rest, stances, spells, wands, ...):
                             # run the action script the live server ran so the client plays its animation/effects.
@@ -2242,12 +2249,14 @@ class TurbineHandshakeHandler:
                                 and session.zone_transfer is not None
                                 and b"\x5a\x75" in sub_body
                             ):
+                                is_cancel = b"\x10\x98\x96" in sub_body
                                 for req_did in client_action_requests(sub_body):
                                     act_pkts = combat_st.handle_client_action(
                                         session,
                                         player_iid=session.zone_transfer.char_iid,
                                         requested=req_did,
                                         target_iid=session.active_target_iid,
+                                        cancel=is_cancel,
                                     )
                                     if act_pkts:
                                         if not self.quiet:
@@ -2282,7 +2291,7 @@ class TurbineHandshakeHandler:
 
                                     mv_iid = rpc.payload[43:47] + rpc.payload[51:55]
                                     dest_slot = struct.unpack_from("<I", rpc.payload, 259)[0]
-                                    if mv_iid != b"\x00" * 8 and (dest_slot & 0x80000000):
+                                    if mv_iid != b"\x00" * 8 and (dest_slot & 0xC0000000):
                                         mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
                                         replies.append(pack_combat_sub_objects(session, mv_subs))
                                         self._persist_inventory(session, combat_st)

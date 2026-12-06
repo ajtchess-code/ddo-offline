@@ -205,7 +205,7 @@ def build_quest_bestow_subs(cs, quest: QuestSpec, completions: int = 0) -> list[
     from .world_combat import build_server_chat_sub_object
 
     return [
-        build_quest_state_rpc(cs.next_sub_seq(), quest, completed=False),
+        build_quest_state_rpc(cs.next_chat_seq(), quest, completed=False),
         *build_quest_journal_subs(cs, quest, QUEST_STATUS_UNDERWAY, completions),
         build_server_chat_sub_object(
             cs.next_chat_seq(),
@@ -247,7 +247,7 @@ def build_reward_offer(
     # `0x86F6/0x01`: 4 zero bytes + 8-byte container IID
     subs.append(
         build_rpc_sub_object(
-            cs.next_sub_seq(),
+            cs.next_chat_seq(),
             IFACE_QUEST_REWARD,
             METHOD_OFFER_REWARD,
             b"\x00\x00\x00\x00" + container_iid[:8],
@@ -269,9 +269,9 @@ def build_quest_complete_subs(
 ) -> list[bytes]:
     """Build S->C completion RPC (`0x83B5/0x73`), optional reward modal close (`0x86F6/0x02`), + journal props."""
     subs = [
-        build_quest_state_rpc(cs.next_sub_seq(), quest, completed=True),
+        build_quest_state_rpc(cs.next_chat_seq(), quest, completed=True),
         *build_quest_journal_subs(cs, quest, QUEST_STATUS_COMPLETED, completions),
     ]
     if container_iid and len(container_iid) >= 8:
-        subs.append(build_rpc_sub_object(cs.next_sub_seq(), IFACE_QUEST_REWARD, METHOD_CLOSE_REWARD, container_iid[:8]))
+        subs.append(build_rpc_sub_object(cs.next_chat_seq(), IFACE_QUEST_REWARD, METHOD_CLOSE_REWARD, container_iid[:8]))
     return subs
