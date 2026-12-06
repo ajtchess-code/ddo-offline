@@ -353,6 +353,15 @@ at payload offsets 4 and 5. All 7,172 nonzero keys resolve. Of 6,220 keyed landb
 by a tile, 4,717 match an identical key and quantized height in the tile. Region 1 accounts for
 2,212 matches out of 2,229 covered landblocks. Some map and tile values differ.
 
+## Regional sky and day descriptions
+
+The four `0x15` regional sky tables contain 323 sky-to-day links. Every day DID resolves,
+including Korthos to `0x1A00002C`. The 169 day records contain 788 keyframes, 7,705 color
+entries, and 23 extended waveforms. Each record ends with a counted sky-object table and a
+final float. All 1,419 object references were extracted, and 1,417 resolve to an entity
+description in the installed game-logic archive. Individual environment parameters and
+object modifiers still need interpretation.
+
 ## File reader fixes (December 2026)
 
 - Directory nodes in files with 17 KB blocks (client_anim.dat, client_mesh.dat) link children

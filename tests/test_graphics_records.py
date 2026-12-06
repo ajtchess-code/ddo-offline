@@ -160,3 +160,48 @@ def test_korthos_map_block_area_index_uses_two_little_endian_bytes():
     area = G.RegionalProperty(1601, 521, 1, (0x70000000,) * 353 + (0x7000B568,))
     assert G.map_block_area_did(block, area) == 0x7000B568
     assert G.map_block_area_did(block, G.RegionalProperty(1601, 521, 1, ())) is None
+
+def test_fog_table_default_profile_and_counted_profiles():
+    default = bytearray(123)
+    struct.pack_into("<4f", default, 67, -50, 200, 0.1, 0.5)
+    struct.pack_into("<I", default, 84, 0xFF9B7E63)
+    other = bytearray(default)
+    struct.pack_into("<I", other, 0, 1)
+    data = struct.pack("<I", 0x17000000) + bytes(9) + default + bytes([1]) + other
+    first, second = G.parse_fog_profiles(data)
+    assert (first.key, second.key) == (0, 1)
+    assert first.ranges[:2] == (-50, 200) and first.colors[0] == 0xFF9B7E63
+    assert G.parse_fog_profiles(data[:-1]) is None
+
+def test_regional_sky_links_local_sky_to_day_record():
+    data = bytearray(104)
+    struct.pack_into("<II", data, 0, 1, 0x15000000)
+    struct.pack_into("<If2xI", data, 90, 0x1A000003, 10.0, 1)
+    data += struct.pack("<IIBIIf", 0x1000002D, 0, 0, 1, 0x1A00002C, 1.0)
+    record = G.parse_regional_sky_description(data)
+    assert record.default_day_did == 0x1A000003
+    assert [(row.sky_key, row.day_did) for row in record.days] == [(0x1000002D, 0x1A00002C)]
+    assert G.parse_regional_sky_description(data[:-1]) is None
+
+def test_sky_day_keyframes_decode_variable_waveforms():
+    data = struct.pack("<III", 0, 0x1A00002C, 1)
+    data += struct.pack("<f14I", 0.5, *([0] * 13), 1)
+    data += struct.pack("<I3fI", 27, 0, 0, 0, 0xFF8E9C62)
+    data += struct.pack("<I10f", 2, *range(10))
+    data += struct.pack("<If", 1, 0.5) * 3 + bytes(36)
+    record = G.parse_sky_day_description(data + b"objects")
+    frame, = record.keyframes
+    assert frame.phase == 0.5 and frame.color_entries[0][-1] == 0xFF8E9C62
+    assert frame.waveforms[0] == (2, tuple(range(10)))
+    assert record.remaining == b"objects"
+    assert G.parse_sky_day_description(data[:-1]) is None
+
+def test_sky_day_object_has_counted_modifiers():
+    data = struct.pack("<III12fI", 1, 10, 0x47001D4A, *([0] * 12), 1)
+    data += struct.pack("<fIfBBf", -1.0, 0x40000011, 0.5, 1, 1, 0.0)
+    record = G.parse_sky_day_objects(data)
+    obj, = record.objects
+    assert obj.entity_did == 0x47001D4A
+    assert obj.modifiers == ((-1.0, 0x40000011, 0.5),)
+    assert obj.flags == (1, 1)
+    assert G.parse_sky_day_objects(data[:-1]) is None

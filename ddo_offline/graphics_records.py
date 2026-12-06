@@ -468,6 +468,182 @@ def parse_regional_local_sky(data: bytes) -> Optional[RegionalLocalSky]:
 
 
 @dataclass(frozen=True)
+class RegionalDayLink:
+    sky_key: int
+    settings_word: int
+    flags: int
+    day_record_count: int
+    day_did: int
+    weight: float
+
+
+@dataclass(frozen=True)
+class RegionalSkyDescription:
+    did: int
+    default_day_did: int
+    default_weight: float
+    header_data: bytes
+    days: tuple[RegionalDayLink, ...]
+
+
+def parse_regional_sky_description(data: bytes) -> Optional[RegionalSkyDescription]:
+    """Read the default and per-sky day links in a 0x15 regional sky record."""
+    row = struct.Struct("<IIBIIf")
+    if len(data) < 104:
+        return None
+    version, did = struct.unpack_from("<II", data)
+    default_day, weight, count = struct.unpack_from("<If2xI", data, 90)
+    if version != 1 or did >> 24 != 0x15 or len(data) != 104 + count * row.size:
+        return None
+    if default_day >> 24 != 0x1A:
+        return None
+    days = tuple(RegionalDayLink(*fields) for fields in row.iter_unpack(data[104:]))
+    if any(link.day_record_count != 1 or link.day_did >> 24 != 0x1A for link in days):
+        return None
+    return RegionalSkyDescription(did, default_day, weight, data[8:90] + data[98:100], days)
+
+
+@dataclass(frozen=True)
+class SkyDayKeyframe:
+    phase: float
+    environment_words: tuple[int, ...]
+    color_entries: tuple[tuple[int, float, float, float, int], ...]
+    waveforms: tuple[tuple[int, tuple[float, ...]], ...]
+    footer: bytes
+
+
+@dataclass(frozen=True)
+class SkyDayDescription:
+    did: int
+    keyframes: tuple[SkyDayKeyframe, ...]
+    remaining: bytes
+
+
+def parse_sky_day_description(data: bytes) -> Optional[SkyDayDescription]:
+    """Read the time keyframes before the sky-object definitions in a 0x1A record."""
+    if len(data) < 12:
+        return None
+    reserved, did, count = struct.unpack_from("<III", data)
+    if reserved or did >> 24 != 0x1A or count > (len(data) - 12) // 128:
+        return None
+    offset = 12
+    last_phase = -1.0
+    keyframes = []
+    for _ in range(count):
+        if offset + 60 > len(data):
+            return None
+        phase, *words, color_count = struct.unpack_from("<f14I", data, offset)
+        if not last_phase <= phase <= 1:
+            return None
+        start = offset + 60
+        offset = start + color_count * 20
+        if offset > len(data):
+            return None
+        colors = tuple(struct.iter_unpack("<I3fI", data[start:offset]))
+
+        waveforms = []
+        for _ in range(4):
+            if offset + 8 > len(data):
+                return None
+            (kind,) = struct.unpack_from("<I", data, offset)
+            if kind > 9:
+                return None
+            value_count = 1 if kind <= 1 else 10
+            end = offset + 4 + value_count * 4
+            if end > len(data):
+                return None
+            values = struct.unpack_from(f"<{value_count}f", data, offset + 4)
+            waveforms.append((kind, values))
+            offset = end
+
+        end = offset + 36
+        if end > len(data):
+            return None
+        keyframes.append(SkyDayKeyframe(phase, tuple(words), colors, tuple(waveforms), data[offset:end]))
+        last_phase = phase
+        offset = end
+    return SkyDayDescription(did, tuple(keyframes), data[offset:])
+
+
+@dataclass(frozen=True)
+class SkyDayObject:
+    key: int
+    entity_did: int
+    parameters: tuple[float, ...]
+    modifiers: tuple[tuple[float, int, float], ...]
+    flags: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class SkyDayObjects:
+    objects: tuple[SkyDayObject, ...]
+    final_value: float
+
+
+def parse_sky_day_objects(data: bytes) -> Optional[SkyDayObjects]:
+    """Read the object table immediately following the day keyframes."""
+    if len(data) < 8:
+        return None
+    (count,) = struct.unpack_from("<I", data)
+    offset = 4
+    objects = []
+    for _ in range(count):
+        if offset + 62 > len(data):
+            return None
+        key, entity_did, *params, modifier_count = struct.unpack_from("<II12fI", data, offset)
+        start = offset + 60
+        end = start + modifier_count * 12
+        if entity_did >> 24 != 0x47 or end + 2 > len(data):
+            return None
+        modifiers = tuple(struct.iter_unpack("<fIf", data[start:end]))
+        flags = (data[end], data[end + 1])
+        objects.append(SkyDayObject(key, entity_did, tuple(params), modifiers, flags))
+        offset = end + 2
+    if offset + 4 != len(data):
+        return None
+    (value,) = struct.unpack_from("<f", data, offset)
+    return SkyDayObjects(tuple(objects), value)
+
+
+@dataclass(frozen=True)
+class FogProfile:
+    key: int
+    layer_modes: tuple[int, ...]
+    layer_data: tuple[bytes, ...]
+    ranges: tuple[float, ...]
+    flags: tuple[int, int]
+    colors: tuple[int, ...]
+    factors: tuple[float, float]
+    footer: bytes
+
+
+def parse_fog_profiles(data: bytes) -> Optional[list[FogProfile]]:
+    """Read the default and indexed profiles of an observed 0x17 fog table."""
+    profile_size = 123
+    if len(data) < 137:
+        return None
+    (did,) = struct.unpack_from("<I", data)
+    count = data[136]
+    if did >> 24 != 0x17 or len(data) != 137 + count * profile_size:
+        return None
+    profiles = []
+    offsets = (13, *range(137, len(data), profile_size))
+    for key, offset in enumerate(offsets):
+        row = data[offset:offset + profile_size]
+        if struct.unpack_from("<I", row)[0] != key:
+            return None
+        layers = tuple(struct.iter_unpack("<I5s", row[4:67]))
+        ranges = struct.unpack_from("<4f", row, 67)
+        colors = tuple(struct.unpack_from("<I", row, pos)[0] for pos in (84, 92, 96, 104, 108, 113))
+        factors = tuple(struct.unpack_from("<f", row, pos)[0] for pos in (88, 100))
+        profiles.append(FogProfile(
+            key, tuple(mode for mode, _ in layers), tuple(raw for _, raw in layers),
+            ranges, (row[83], row[112]), colors, factors, row[117:],
+        ))
+    return profiles
+
+
+@dataclass(frozen=True)
 class WaterMaterial:
     key: int
     flags: int
