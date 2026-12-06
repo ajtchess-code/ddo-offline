@@ -1,5 +1,9 @@
 import struct
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from ddo_offline.action_script import (
     ATTACK_CHAIN_PUNCH,
@@ -10,7 +14,8 @@ from ddo_offline.action_script import (
     action_library,
     patch_action_template,
 )
-from ddo_offline.turbine_protocol import TurbineSession
+from ddo_offline.ddo_world_flow import JEETS_GRANT_WEAPON_IID
+from ddo_offline.turbine_protocol import TurbineHandshakeHandler, TurbineSession
 from ddo_offline.world_combat import LiveZoneCombatState
 
 PLAYER = bytes.fromhex("1122334455667788")
@@ -82,11 +87,18 @@ class TestClientActions(unittest.TestCase):
 
 class TestBreakables(unittest.TestCase):
     def test_swing_breaks_a_barrel_instead_of_fighting_it(self) -> None:
-        st = LiveZoneCombatState(zone_slug="the_grotto", player_name="X", player_ac=1)
-        barrel = bytes.fromhex("160000c6c0581604")
-        st.spawn_names[barrel] = (0x7000081C, "Barrel")
-        st.weapon_did = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            st = LiveZoneCombatState.create_for_zone("the_grotto", "X", db_path=Path(tmp) / "unused.db")
+        barrel = bytes.fromhex("11000057c0581604")
+        self.assertTrue(st.is_breakable(barrel))
+        x, y, z = st.spawn_pos[barrel]
         sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
+
+        st.pos_x, st.pos_y, st.pos_z = x + 20, y, z
+        self.assertTrue(st.handle_attack(sess, PLAYER, barrel))
+        self.assertNotIn(barrel, st.broken)
+        st.last_attack_ts = 0
+        st.pos_x, st.pos_y, st.pos_z = x + 1, y, z
         pkts = st.handle_attack(sess, PLAYER, barrel)
         self.assertTrue(pkts)
         self.assertNotIn(barrel, st.monsters)
@@ -97,6 +109,28 @@ class TestBreakables(unittest.TestCase):
         # already broken: nothing more to break
         st.last_attack_ts = 0
         self.assertEqual(st.break_object(barrel), [])
+
+    def test_jeets_greataxe_swings_after_grotto_zone_entry(self) -> None:
+        handler = TurbineHandshakeHandler(quiet=True)
+        sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
+        sess.zone_transfer = SimpleNamespace(char_iid=PLAYER)
+        shore = LiveZoneCombatState(zone_slug="the_grotto", player_name="X")
+        axe_did = 0x7000B8F0
+        shore.register_item(JEETS_GRANT_WEAPON_IID, axe_did, "Rusty Great Axe")
+        equip = bytes.fromhex("5a75302500705fc1") + JEETS_GRANT_WEAPON_IID
+        self.assertTrue(shore.handle_equip_actions(sess, PLAYER, equip))
+        self.assertEqual(shore.combat_style(), 3)
+
+        grotto = LiveZoneCombatState(zone_slug="the_grotto_dungeon", player_name="X")
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("ddo_offline.ddo_login_flow.DEFAULT_DB_PATH", Path(tmp) / "offline.db"):
+                handler._persist_inventory(sess, shore)
+                self.assertTrue(handler._restore_persisted_character_state(sess, grotto))
+        self.assertEqual(grotto.weapon_did, axe_did)
+        self.assertEqual(grotto.combat_style(), 3)
+        swing = b"".join(grotto.handle_attack(sess, PLAYER, None))
+        self.assertIn(b"\x5a\x74" + struct.pack("<I", ATTACK_CHAIN_STAFF[0]), swing)
+        self.assertNotIn(b"\x5a\x74" + struct.pack("<I", ATTACK_CHAIN_PUNCH[0]), swing)
 
 
 if __name__ == "__main__":

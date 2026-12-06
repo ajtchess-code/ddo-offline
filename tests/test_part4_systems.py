@@ -218,6 +218,57 @@ class TestPart4OfflineSystems(unittest.TestCase):
                 self.assertEqual(qrows2[qspec.quest_did]["completions"], 1)
                 self.assertTrue(qrows2[qspec.quest_did]["reward_claimed"])
 
+    def test_storehouse_dat_reward_persists_and_duplicate_claim_is_ignored(self):
+        from ddo_offline.quest_script import QuestEvents, load_quest_script
+
+        handler = TurbineHandshakeHandler(quiet=True)
+        session, cs = _make_session_and_state()
+        session.combat_state = cs
+        char_iid = session.zone_transfer.char_iid
+        quest = QUEST_BY_BESTOWER[0x7000B6B2]
+        npc = bytes.fromhex("5500000004002a03")
+        cs.spawn_names[npc] = (quest.bestower_did, quest.bestower_name)
+        script = load_quest_script("the_storehouse_s_secret")
+        self.assertIsNotNone(script)
+        captured_xp = next(beat["xp"] for beat in script["beats"] if beat.get("xp"))
+        reward_dids = (0x7000B7DA, 0x7000B7CC, 0x7000B7DD)
+        properties = {
+            quest.reward_override_did: {"Treasure_Array": [
+                {"Treasure_Entity_Array": [{"Treasure_Quantity": "1", "Treasure_Entity": f"0x{did:08X}"}]}
+                for did in reward_dids
+            ]},
+            0x7000B7DD: {"Name": "Rugged Belt"},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "offline.db"
+            with patch("ddo_offline.ddo_login_flow.DEFAULT_DB_PATH", db), patch(
+                "ddo_offline.templates.template_properties", side_effect=properties.get
+            ), patch("ddo_offline.vendors.vendor_for", return_value=None):
+                handler._start_npc_conversation(session, cs, npc)
+                self.assertEqual(ddo_login_flow.load_character_quests(char_iid, db)[quest.quest_did]["status"],
+                                 QUEST_STATUS_UNDERWAY)
+                cs.zone_slug = script["zone"]
+                handler._quest_emit(session, QuestEvents(xp=captured_xp))
+                self.assertEqual(ddo_login_flow.load_character_quests(char_iid, db)[quest.quest_did]["status"],
+                                 QUEST_STATUS_COMPLETED)
+                cs.zone_slug = "korthos_village"
+                handler._start_npc_conversation(session, cs, npc)
+                offer = session.pending_reward_offer
+                self.assertEqual(tuple(choice.item_did for _, choice in offer.offered_items), reward_dids)
+                offer.selected_item_iid = offer.offered_items[-1][0]
+                handler._claim_pending_reward(session, cs)
+                handler._claim_pending_reward(session, cs)
+
+                restored_session, restored = _make_session_and_state()
+                handler._restore_persisted_character_state(restored_session, restored)
+                items = [restored.registered_items[iid][0] for iid in restored.backpack_slots.values()
+                         if iid in restored.registered_items]
+                self.assertEqual(items.count(0x7000B7DD), 1)
+                journal = ddo_login_flow.load_character_quests(char_iid, db)[quest.quest_did]
+                self.assertEqual((journal["status"], journal["completions"], journal["reward_claimed"]),
+                                 (QUEST_STATUS_COMPLETED, 1, 1))
+
     def test_saving_throws_aoe_spells_and_cc_debuffs(self) -> None:
         session, cs = _make_session_and_state()
         assert session.zone_transfer is not None

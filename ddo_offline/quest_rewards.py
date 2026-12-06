@@ -15,7 +15,9 @@ Implements the exact S->C and C->S wire layouts documented in `docs/SYSTEMS_STAT
 from __future__ import annotations
 
 import struct
+import json
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Optional
 
 QUEST_STATUS_INVALID = 0
@@ -78,7 +80,7 @@ KORTHOS_QUESTS: tuple[QuestSpec, ...] = (
         name="The Storehouse's Secret",
         bestower_did=0x7000B6B2,
         bestower_name="Linus Weir",
-        dungeon_slug="the_storehouses_secret",
+        dungeon_slug="the_storehouse_s_secret",
         reward_override_did=0x7000B8DB,
         status_prop=0x10001DE1,
         chapter_prop=0x10001DE2,
@@ -95,7 +97,7 @@ KORTHOS_QUESTS: tuple[QuestSpec, ...] = (
         name="Heyton's Rest",
         bestower_did=0x7000B6B0,
         bestower_name="Kaja Bauerdatter",
-        dungeon_slug="heytons_rest",
+        dungeon_slug="heyton_s_rest",
         reward_override_did=0x7000B8DD,
         status_prop=0x10001DE3,
         chapter_prop=0x10001DE0,
@@ -113,6 +115,21 @@ QUEST_BY_DID: dict[int, QuestSpec] = {q.quest_did: q for q in KORTHOS_QUESTS}
 QUEST_BY_BESTOWER: dict[int, QuestSpec] = {q.bestower_did: q for q in KORTHOS_QUESTS}
 QUEST_BY_SLUG: dict[str, QuestSpec] = {q.dungeon_slug: q for q in KORTHOS_QUESTS}
 
+GROTTO_QUEST = QuestSpec(
+    quest_did=0x7000B56C, name="The Grotto", bestower_did=0x7000B571,
+    bestower_name="Cellimas Villuhne", dungeon_slug="the_grotto_dungeon", reward_override_did=0,
+    status_prop=0x10003E24, chapter_prop=0, goal_prop=0, completed_prop=0x10003E2E,
+    fallback_rewards=(
+        RewardChoice(0x7000B7F0, "Ember Great Axe"), RewardChoice(0x7000B7EC, "Ember Heavy Mace"),
+        RewardChoice(0x7000B7F1, "Ember Longsword"), RewardChoice(0x7000B7E5, "Ember Rapier"),
+        RewardChoice(0x7001B21E, "Ember Sickle"), RewardChoice(0x7000B7EA, "Soren's Handwraps"),
+        RewardChoice(0x7000B7C9, "Eternal Wand of Burning Hands"),
+        RewardChoice(0x7000DA28, "Eternal Wand of Nimbus of Light"),
+        RewardChoice(0x70014A4D, "Ember Repeating Light Crossbow"), RewardChoice(0x70018CB0, "Ember Longbow"),
+    ),
+)
+QUEST_BY_DID[GROTTO_QUEST.quest_did] = GROTTO_QUEST
+
 
 @dataclass
 class PendingRewardOffer:
@@ -120,6 +137,31 @@ class PendingRewardOffer:
     container_iid: bytes
     offered_items: list[tuple[bytes, RewardChoice]] = field(default_factory=list)
     selected_item_iid: bytes = b""
+
+
+@lru_cache(maxsize=1)
+def _grotto_reward_capture() -> dict:
+    from .quest_script import DEFAULT_DATA_DIR
+
+    path = DEFAULT_DATA_DIR / "reference" / "grotto_cellimas_reward.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def grotto_reward_offer(owner_iid: bytes) -> tuple[PendingRewardOffer, list[dict]]:
+    """Restore the captured reward object creation and slots for this character."""
+    capture = _grotto_reward_capture()
+    offer = PendingRewardOffer(GROTTO_QUEST, bytes.fromhex(capture["container_iid"]))
+    choices = {choice.item_did: choice for choice in GROTTO_QUEST.fallback_rewards}
+    entries = []
+    for header, body in capture["pieces"]:
+        if header[28:32] == "8083":
+            did = struct.unpack("<I", bytes.fromhex(body[18:26]))[0]
+            if did in choices:
+                offer.offered_items.append((bytes.fromhex(header[12:28]), choices[did]))
+        entries.append({"kind": "data", "pieces": [
+            [header, body.replace(capture["owner_placeholder"], owner_iid.hex())],
+        ]})
+    return offer, entries
 
 
 def _parse_did(v) -> int:
@@ -131,6 +173,27 @@ def _parse_did(v) -> int:
         except ValueError:
             return 0
     return 0
+
+
+def _reward_item_dids(entry: dict):
+    nested = entry.get("Treasure_Entity_Array")
+    if isinstance(nested, list):
+        for child in nested:
+            if isinstance(child, dict):
+                did = _parse_did(child.get("Treasure_Entity"))
+                if did >> 24 == 0x70:
+                    yield did
+        return
+    for field in ("Treasure_Item", "Creation_Entity", "Item_Template"):
+        did = _parse_did(entry.get(field))
+        if did >> 24 == 0x70:
+            yield did
+            return
+    for value in entry.values():
+        did = _parse_did(value)
+        if did >> 24 == 0x70:
+            yield did
+            return
 
 
 def resolve_reward_choices(quest: QuestSpec) -> list[RewardChoice]:
@@ -145,23 +208,11 @@ def resolve_reward_choices(quest: QuestSpec) -> list[RewardChoice]:
             for entry in arr:
                 if not isinstance(entry, dict):
                     continue
-                item_did = _parse_did(
-                    entry.get("Treasure_Item")
-                    or entry.get("Creation_Entity")
-                    or entry.get("Item_Template")
-                )
-                if not item_did:
-                    for val in entry.values():
-                        cand = _parse_did(val)
-                        if (cand >> 24) == 0x70:
-                            item_did = cand
-                            break
-                if not item_did:
-                    continue
-                ip = templates.template_properties(item_did) or {}
-                nm = templates.resolve_string(ip.get("Name")) or f"Reward 0x{item_did:08X}"
-                val_gp = max(20, int(ip.get("Item_Value") or 60))
-                resolved.append(RewardChoice(item_did=item_did, name=nm, price=val_gp))
+                for item_did in _reward_item_dids(entry):
+                    ip = templates.template_properties(item_did) or {}
+                    nm = templates.resolve_string(ip.get("Name")) or f"Reward 0x{item_did:08X}"
+                    val_gp = max(20, int(ip.get("Item_Value") or 60))
+                    resolved.append(RewardChoice(item_did=item_did, name=nm, price=val_gp))
         if resolved:
             return resolved
     except Exception:

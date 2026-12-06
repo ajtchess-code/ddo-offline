@@ -24,6 +24,9 @@ from pathlib import Path
 from typing import Optional
 
 from .action_script import ActionPlayer, COMBAT_STYLE_UNARMED
+from .water import (
+    BREATH_SECONDS, CLIMB_SPEED, GROTTO_DRY_LADDER, SWIM_FORWARD_SPEED, ZONE_WATER_VOLUMES, Ladder, WaterVolume,
+)
 from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
@@ -129,6 +132,7 @@ MONSTER_MOVE_UPDATE_SEC = 0.34
 MONSTER_WALK_SPEED = 2.8       # patrol pace, m/s
 PATROL_ASSIGN_DIST = 12.0      # a monster this close to a route's first node walks it
 MONSTER_MELEE_RANGE = 2.5
+PLAYER_MELEE_REACH = 3.0
 # Physics 0x75 trailer byte 10 mirrors the player's Death_LifeState (04 alive, 02 dying, 03 dead);
 # this matched 100% of 7,190 live replies.
 TRAILER_LIFE_STATE_INDEX = 10
@@ -465,6 +469,8 @@ def build_physics_ack_75_sub_object(
     vz: Optional[float] = None,
     fall_from_z: Optional[float] = None,
     pos_extra: Optional[bytes] = None,
+    swim_vz: Optional[float] = None,
+    ladder_iid: Optional[bytes] = None,
 ) -> bytes:
     """Build a live-verified `03 40 05 <seq> 75` Server Physics Reconciliation ACK!
 
@@ -490,10 +496,13 @@ def build_physics_ack_75_sub_object(
         pos_ref += pos_extra
     elif pos_flags & 0x08 or pos_extra is not None:
         pos_ref += struct.pack("<H", (room or 0) & 0xFFFF)
-    if contact is not None or ground_trailer is not None or move_trailer is not None or vz is not None:
+    if contact is not None or ground_trailer is not None or move_trailer is not None or vz is not None or swim_vz is not None:
         c = bytes([(contact if contact is not None else 1) & 0xFF])
         vel_flags = (0x02 if has_vx else 0x00) | (0x04 if has_vy else 0x00)
         vel_bytes = (struct.pack("<f", float(vx)) if has_vx else b"") + (struct.pack("<f", float(vy)) if has_vy else b"")
+        if swim_vz:
+            vel_flags |= 0x08 if ladder_iid else 0x40
+            vel_bytes += struct.pack("<f", swim_vz)
         if vz is not None:
             vel_flags |= 0x40
             vel_bytes += struct.pack("<f", float(vz))
@@ -506,6 +515,14 @@ def build_physics_ack_75_sub_object(
             if fall_from_z is not None and vz < 0:
                 t[-4:] = struct.pack("<f", float(fall_from_z))
             trailer = bytes(t)
+        if swim_vz is not None and len(trailer) >= 20:
+            t = bytearray(trailer)
+            if ladder_iid:
+                t[:5] = b"\x00\x03\x02\x00\x00"
+                trailer = bytes(t[:12]) + b"\x09\x00\x00\x00" + ladder_iid + b"\x08"
+            else:
+                t[TRAILER_AIRBORNE_INDEX] = 0x06
+                trailer = bytes(t)
         body = (
             bytes([0x00, vel_flags])
             + pos_ref
@@ -713,7 +730,7 @@ class LiveMonster:
         return base + (1 if kind == "fortitude" else 0)
 
 
-_STREAM_DIDS_CACHE: dict[str, dict[bytes, int]] = {}
+_STREAM_DIDS_CACHE: dict[str, tuple[dict[bytes, int], dict[bytes, tuple[float, float, float]]]] = {}
 
 
 def created_dids_of(entries: list) -> dict[bytes, int]:
@@ -732,17 +749,32 @@ def created_dids_of(entries: list) -> dict[bytes, int]:
 def _stream_created_dids(zone_slug: str) -> dict[bytes, int]:
     """{object iid: weenie DID} for every object created (`80 83`) in the zone stream we send,
     including the map-note NPCs added to recorded zones."""
+    return _stream_spawn_data(zone_slug)[0]
+
+
+def _stream_spawn_data(zone_slug: str) -> tuple[dict[bytes, int], dict[bytes, tuple[float, float, float]]]:
     if zone_slug in _STREAM_DIDS_CACHE:
         return _STREAM_DIDS_CACHE[zone_slug]
-    out: dict[bytes, int] = {}
     try:
-        from .ddo_world_flow import _load_stream, resolve_zone_stream_path, with_map_note_npcs
+        from .ddo_world_flow import _load_stream, parse_entity_53, resolve_zone_stream_path, with_map_note_npcs
 
-        out = created_dids_of(with_map_note_npcs(zone_slug, _load_stream(resolve_zone_stream_path(zone_slug))))
+        entries = with_map_note_npcs(zone_slug, _load_stream(resolve_zone_stream_path(zone_slug)))
     except (OSError, ValueError, KeyError):
-        pass
-    _STREAM_DIDS_CACHE[zone_slug] = out
-    return out
+        return {}, {}
+    dids = created_dids_of(entries)
+    positions: dict[bytes, tuple[float, float, float]] = {}
+    for entry in entries:
+        for hh, dh in entry.get("pieces", []):
+            header = bytes.fromhex(hh)
+            if header[:3] != b"\x03\x00\x02" or header[13:14] != b"\x53":
+                continue
+            iid = header[5:13]
+            if iid in dids and iid not in positions:
+                move = parse_entity_53(bytes.fromhex(dh))
+                if move is not None and "x" in move:
+                    positions[iid] = (float(move["x"]), float(move["y"]), float(move["z"]))
+    _STREAM_DIDS_CACHE[zone_slug] = (dids, positions)
+    return dids, positions
 
 
 @dataclass
@@ -790,6 +822,7 @@ class LiveZoneCombatState:
     was_moving: bool = False
     last_attack_ts: float = 0.0
     equipped_weapon_iid: bytes = b""
+    equipped_combat_style: int = COMBAT_STYLE_UNARMED
     equipped_ammo_iid: bytes = b""
     registered_items: dict[bytes, tuple[int, str]] = field(default_factory=dict)
     backpack_slots: dict[int, bytes] = field(default_factory=dict)
@@ -836,6 +869,11 @@ class LiveZoneCombatState:
     path_samples: list = field(default_factory=list)
     # Jump state (see JUMP_* constants)
     airborne: bool = False
+    water: Optional[WaterVolume] = None
+    swimming: bool = False
+    active_ladder: Optional[Ladder] = None
+    swim_vz: float = 0.0
+    breath_deadline: Optional[float] = None
     vel_z: float = 0.0
     jump_apex_z: float = 0.0
     last_jump_tick: int = -1
@@ -1113,7 +1151,96 @@ class LiveZoneCombatState:
             move_trailer=self._life_trailer(self.ack_move_trailer, _PHYSICS_75_MOVING_TRAILER),
             vz=self.vel_z if self.airborne else None,
             fall_from_z=self.jump_apex_z if self.airborne else None,
+            swim_vz=self.swim_vz if self.swimming or self.active_ladder else None,
+            ladder_iid=self.active_ladder.iid if self.active_ladder else None,
         )
+
+    @property
+    def climbing(self) -> bool:
+        return self.active_ladder is not None
+
+    def _climb_step(self, move_byte: int, seconds: float) -> bool:
+        ladder = self.active_ladder
+        assert ladder is not None
+        fwd, _ = decode_c2s_move_byte(move_byte)
+        z = max(ladder.bottom_z, min(ladder.top_z, self.pos_z + fwd * CLIMB_SPEED * seconds))
+        self.swim_vz = (z - self.pos_z) / seconds
+        self.pos_z = z
+        if z >= ladder.top_z and fwd > 0:
+            self.active_ladder = None
+            self.swim_vz = 0.0
+            if ladder.exit_position:
+                self.pos_x, self.pos_y, self.pos_z, self.room = ladder.exit_position
+            elif self.water is not None:
+                self.pos_z = self.water.surface_z
+            return True
+        return False
+
+    def _swim_step(self, move_byte: int, yaw: int, pitch: int, seconds: float) -> bool:
+        """Integrate one swim tick. Return True when the player moves onto the exit lip."""
+        water = self.water
+        assert water is not None
+        self.swim_vz = 0.0
+        fwd, strafe = decode_c2s_move_byte(move_byte)
+        signed_pitch = (pitch + 128) % 256 - 128
+        if fwd and abs(signed_pitch) > 8:
+            angle = signed_pitch * math.tau / 256
+            self.swim_vz = fwd * math.sin(angle) * SWIM_FORWARD_SPEED
+            fwd *= math.cos(angle)
+        heading = yaw * math.tau / 256
+        vx = (fwd * math.sin(heading) + strafe * math.cos(heading)) * SWIM_FORWARD_SPEED
+        vy = (fwd * math.cos(heading) - strafe * math.sin(heading)) * SWIM_FORWARD_SPEED
+        x, y = self.pos_x + vx * seconds, self.pos_y + vy * seconds
+        at_surface = self.pos_z >= water.surface_z - 0.05
+        if at_surface and water.across_exit(x, y):
+            self.pos_x, self.pos_y, self.pos_z = x, y, water.lip_z + 0.055
+            self.room = water.exit_room
+            self.swimming = False
+            self.vel_x = self.vel_y = self.swim_vz = 0.0
+            return True
+        x, y = water.clamp_to_opening(x, y)
+        z = max(water.bottom_z + 0.055, min(water.surface_z, self.pos_z + self.swim_vz * seconds))
+        self.vel_x, self.vel_y = (x - self.pos_x) / seconds, (y - self.pos_y) / seconds
+        self.swim_vz = (z - self.pos_z) / seconds
+        self.pos_x, self.pos_y, self.pos_z = x, y, z
+        self.room = water.room
+        return False
+
+    def _breath_subs(self, now: float, rng: random.Random) -> list[bytes]:
+        water = self.water
+        submerged = water is not None and self.swimming and self.pos_z < water.surface_z - 1.5
+        if not submerged and self.breath_deadline is None:
+            return []
+        if submerged == (self.breath_deadline is not None):
+            if self.breath_deadline is None or now < self.breath_deadline:
+                return []
+            # Live drowning arrives once per second and rolls 1–5 on this capture.
+            self.breath_deadline = now + 1.0
+            damage = min(self.hp, rng.randint(1, 5))
+            self.hp -= damage
+            subs = [
+                build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
+                build_server_chat_sub_object(
+                    self.next_chat_seq(), self.next_msg_seq(), f"You suffer {damage} damage from drowning.",
+                ),
+            ]
+            if self.hp == 0:
+                self.deaths += 1
+                self.life_state = LIFE_DEAD
+                self.dead_until = now + DEATH_RELEASE_SEC
+                self.breath_deadline = None
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_DEATH_LIFE_STATE, b"\x00\x03"))
+            return subs
+        self.breath_deadline = now + BREATH_SECONDS if submerged else None
+        # Live 0x865d timed Breath indicator and its surfacing update.
+        method, tail = (
+            (4, bytes.fromhex("f50f4b0a1c27002501000000") + struct.pack("<f", BREATH_SECONDS) + bytes.fromhex("0000000002120010"))
+            if submerged else (2, bytes.fromhex("04f0410d1c2700250100000000270000100000000002120010"))
+        )
+        payload = b"\x01" + struct.pack("<I", self.next_msg_seq()) + bytes.fromhex("000000107f0000") + tail
+        body = struct.pack("<BHHI", 0, method, 0x865D, len(payload)) + payload
+        prefix = b"\x02\x40\x01\x00" + struct.pack("<H", self.next_chat_seq()) + b"\x80\xbd"
+        return [_encode_compact_len_80bd(prefix, len(body)) + body]
 
     def _life_trailer(self, trailer: Optional[bytes], default: bytes) -> Optional[bytes]:
         """Physics trailer with byte 10 = the player's life state (only patched while not alive)."""
@@ -1338,6 +1465,7 @@ class LiveZoneCombatState:
             ground_samples=list(zinfo.get("ground_samples") or []),
         )
         st.class_did = class_did
+        st.water = ZONE_WATER_VOLUMES.get((zone_slug, st.cell_id & 0xFFFFFF))
         st.load_zone_spawns(db_path=db_path)
         from .terrain import zone_terrain
 
@@ -1385,6 +1513,7 @@ class LiveZoneCombatState:
             return None
         move_slots = d27[22:26]
         yaw_slots = d27[30:34]
+        pitch_slots = d27[38:42].ljust(4, b"\x00")
         # Jump: a new action in the newest slot whose record carries the jump signature.
         # The client repeats an action record in the next few frames, so only the frame where the
         # signature first appears starts a jump; otherwise a landing could re-trigger it.
@@ -1395,26 +1524,27 @@ class LiveZoneCombatState:
         if (
             sig_new
             and d27[29] != 0
-            and not self.airborne
+            and not self.swimming
             and client_tick != self.last_jump_tick
+            and (not self.airborne or self.climbing)
         ):
             self._start_jump(client_tick)
             jump_started = True
 
         # The client sends a 4-tick input ring buffer (oldest -> newest). A slot whose move byte is 0x00
         # is empty (no input recorded yet). 0x80 is a real "stopped" input.
-        ticks: list[tuple[int, int]] = []  # (move_byte, yaw_byte) per tick, oldest -> newest
+        ticks: list[tuple[int, int, int]] = []  # input, yaw and pitch, oldest -> newest
         last_yaw = self.yaw_byte
-        for mb, yb in zip(move_slots, yaw_slots):
+        for mb, yb, pb in zip(move_slots, yaw_slots, pitch_slots):
             if mb == 0x00:
                 continue
             # Heading 0x00 is a valid direction (north); only an empty slot means "no heading".
             last_yaw = yb
-            ticks.append((mb, yb))
+            ticks.append((mb, yb, pb))
         if not ticks:
             if not jump_started:
                 return None
-            ticks.append((0x80, self.yaw_byte))
+            ticks.append((0x80, self.yaw_byte, 0))
 
         now_wall = time.time()
         dt = 1
@@ -1446,7 +1576,39 @@ class LiveZoneCombatState:
         max_accel_dv = run_speed_mps / 1.8
         max_decel_dv = run_speed_mps / 0.6
         moved = False
-        for mb, yb in sim_ticks:
+        water = self.water
+        previous_ladder = self.active_ladder
+        if self.active_ladder and jump_started:
+            self.active_ladder = None
+        if self.active_ladder is None and not jump_started:
+            ladder = (
+                water.ladder if water is not None and self.swimming
+                else GROTTO_DRY_LADDER if self.zone_slug == "the_grotto_dungeon" else None
+            )
+            if ladder is not None and (
+                b"\x64\x75" + ladder.iid in d27[42:]
+                and math.hypot(self.pos_x - ladder.x, self.pos_y - ladder.y) <= 1.25
+                and ladder.bottom_z - 0.5 <= self.pos_z <= ladder.top_z + 0.5
+            ):
+                self.active_ladder = ladder
+                self.pos_x, self.pos_y = ladder.x, ladder.y
+                self.room = ladder.room
+                self.airborne = False
+                self.vel_z = 0.0
+                self.vel_x = self.vel_y = 0.0
+        entry_open = water is not None and (
+            water.entry_after is None
+            or (session.quest_runner is not None and water.entry_after in session.quest_runner.fired)
+        )
+        for mb, yb, pb in sim_ticks:
+            if self.active_ladder:
+                if self._climb_step(mb, tick_sec):
+                    break
+                continue
+            if self.swimming:
+                if self._swim_step(mb, yb, pb, tick_sec):
+                    break
+                continue
             f_in, s_in = decode_c2s_move_byte(mb)
             if f_in < 0.0:
                 f_in *= BACKPEDAL_SPEED_RATIO
@@ -1481,9 +1643,12 @@ class LiveZoneCombatState:
                 nvx, nvy = tvx, tvy
             dx = 0.5 * (self.vel_x + nvx) * tick_sec
             dy = 0.5 * (self.vel_y + nvy) * tick_sec
-            if self.dungeon is not None and (self.cell_id & 0xFF) == 0x5F and (dx or dy):
-                # Dungeon walls (the rooms' collision shells): stop or slide along them.
-                cdx, cdy = self.dungeon.clip_move(self.pos_x, self.pos_y, self.pos_z, dx, dy)  # type: ignore[attr-defined]
+            if dx or dy:
+                cdx, cdy = dx, dy
+                if self.dungeon is not None and (self.cell_id & 0xFF) == 0x5F:
+                    cdx, cdy = self.dungeon.clip_move(self.pos_x, self.pos_y, self.pos_z, dx, dy)  # type: ignore[attr-defined]
+                elif self.terrain is not None and self.zone_slug in ("the_grotto", "grotto"):
+                    cdx, cdy = self.terrain.clip_shore_move(self.cell_id, self.pos_x, self.pos_y, self.pos_z, dx, dy)  # type: ignore[attr-defined]
                 if cdx != dx:
                     nvx = 0.0
                 if cdy != dy:
@@ -1493,13 +1658,25 @@ class LiveZoneCombatState:
             if abs(dx) > 1e-6 or abs(dy) > 1e-6:
                 self.pos_x += dx
                 self.pos_y += dy
-                if not self.airborne:
-                    self.pos_z = self._ground_at(self.pos_x, self.pos_y, self.pos_z)
                 moved = True
+            if (
+                water is not None and entry_open
+                and (dx or dy)
+                and abs(self.pos_z - water.lip_z) <= 1.0
+                and water.inside_opening(self.pos_x, self.pos_y)
+            ):
+                self.pos_z = water.surface_z
+                self.room = water.room
+                self.swimming = True
+                self.airborne = False
+                self.vel_z = 0.0
+                continue
+            if (dx or dy) and not self.airborne:
+                self.pos_z = self._ground_at(self.pos_x, self.pos_y, self.pos_z)
             if self.airborne:
                 landed = self._step_vertical(tick_sec) or landed
         self.yaw_byte = last_yaw
-        if moved:
+        if moved and not self.swimming:
             self._update_room_and_floor()
 
         # Velocity reported in the ACK reflects current local velocity (snapped cleanly to exact SSG axis flags).
@@ -1528,14 +1705,18 @@ class LiveZoneCombatState:
             not just_stopped
             and not jump_started
             and not landed
+            and previous_ladder is self.active_ladder
             and self.last_ack_tick >= 0
             and 0 <= (client_tick - self.last_ack_tick) < min_gap
         ):
             return None
         self.last_ack_tick = client_tick
         self.last_ack_wall = now_wall
-        sub75 = self._ack75(client_tick, vx=local_vx, vy=local_vy)
-        return pack_combat_sub_objects(session, [sub75])
+        subs = [self._ack75(client_tick, vx=local_vx, vy=local_vy)]
+        if previous_ladder is not self.active_ladder:
+            iid = self.active_ladder.iid if self.active_ladder else bytes(8)
+            subs.append(build_self_prop_sub_object(self.next_sub_seq(), 0x05B3, iid))
+        return pack_combat_sub_objects(session, subs)
 
     def handle_equip_actions(
         self,
@@ -1573,6 +1754,13 @@ class LiveZoneCombatState:
         if not actions:
             return []
 
+        subs = self.apply_equip_actions(player_iid, actions)
+        return [pack_combat_sub_objects(session, subs[i : i + 8]) for i in range(0, len(subs), 8)]
+
+    def apply_equip_actions(self, player_iid: bytes, actions: list[tuple[int, bytes]]) -> list[bytes]:
+        """Apply equipment changes from client actions or saved inventory."""
+        if not actions:
+            return []
         will_equip_weapon = any(
             adid in ACTION_EQUIP_DIDS and adid not in ACTION_EQUIP_AMMO_DIDS
             and not self._is_ammo_item(item_iid, adid)
@@ -1612,6 +1800,7 @@ class LiveZoneCombatState:
                 if item_iid == self.equipped_weapon_iid:
                     self.equipped_weapon_iid = b""
                     self.weapon_did = 0
+                    self.equipped_combat_style = COMBAT_STYLE_UNARMED
                     if not will_equip_weapon:
                         subs.append(
                             build_private_prop_sub_object(
@@ -1771,6 +1960,7 @@ class LiveZoneCombatState:
                     )
                     self.equipped_weapon_iid = item_iid
                     self.weapon_did = item_did
+                    self.equipped_combat_style = combat_style
                     self.weapon_name = display_name
                     if dmg_max > 0:
                         self.weapon_damage_max = dmg_max
@@ -1784,11 +1974,7 @@ class LiveZoneCombatState:
             )
         )
 
-        # Pack in chunks of up to 8 sub-objects per datagram to stay well below UDP MTU
-        packets: list[bytes] = []
-        for i in range(0, len(subs), 8):
-            packets.append(pack_combat_sub_objects(session, subs[i : i + 8]))
-        return packets
+        return subs
 
     def _is_ammo_item(self, item_iid: bytes, action_did: int) -> bool:
         if action_did in ACTION_EQUIP_AMMO_DIDS:
@@ -1840,8 +2026,17 @@ class LiveZoneCombatState:
         # The objects this session actually streams. The spawn database is indexed from the imported
         # zone, whose static objects can carry another instance byte (the beach: 0x3f vs 0x57 in the
         # stream we send), so take each object's weenie from the stream itself.
-        for iid_b, did in _stream_created_dids(self.zone_slug).items():
+        stream_dids, stream_positions = _stream_spawn_data(self.zone_slug)
+        shore_guide = None
+        for iid_b, did in stream_dids.items():
             self.spawn_names.setdefault(iid_b, (did, ""))
+        for iid_b, position in stream_positions.items():
+            self.spawn_pos.setdefault(iid_b, position)
+        if self.zone_slug in ("the_grotto", "grotto"):
+            from .shore_escort import TALBRON_DID, TALBRON_IID
+
+            shore_guide = TALBRON_IID
+            self.quest_friendly.update(iid for iid, did in stream_dids.items() if did == TALBRON_DID)
         if not db_path.exists():
             return
         conn = sqlite3.connect(str(db_path))
@@ -1859,6 +2054,8 @@ class LiveZoneCombatState:
                     self.spawn_names[iid_b] = (int(did), str(nm or ""))
                     # (0, 0, 0) means the import never saw where it stands: keep the quest script's
                     # position, or none (a monster sent "home" to the zone origin vanishes).
+                    if iid_b == shore_guide and iid_b in stream_positions:
+                        continue
                     if sx is not None and sy is not None and (sx, sy, sz or 0.0) != (0.0, 0.0, 0.0):
                         self.spawn_pos[iid_b] = (float(sx), float(sy), float(sz or 0.0))
         except sqlite3.Error:
@@ -2118,6 +2315,8 @@ class LiveZoneCombatState:
     # ------------------------------------------------------------------ action scripts
 
     def combat_style(self) -> int:
+        if self.equipped_weapon_iid:
+            return self.equipped_combat_style
         style = _WEAPON_STYLE_BY_DID.get(self.weapon_did)
         return style[1] if style else COMBAT_STYLE_UNARMED
 
@@ -2263,7 +2462,7 @@ class LiveZoneCombatState:
         self,
         session: TurbineSession,
         player_iid: bytes,
-        target_iid: bytes,
+        target_iid: Optional[bytes],
         rng: Optional[random.Random] = None,
     ) -> list[bytes]:
         """Resolve a live 3D melee/ranged attack against `target_iid` and emit HP/death/combat-log packets.
@@ -2272,8 +2471,8 @@ class LiveZoneCombatState:
         natural 20 always hits; rolls in the weapon's threat range crit on a confirming hit, for the
         weapon's multiplier. The monster then fights back on its own timer (see `tick`).
         """
-        if not target_iid or len(target_iid) != 8 or target_iid == b"\x00" * 8 or target_iid == player_iid:
-            return []
+        if not target_iid or len(target_iid) != 8 or target_iid in (bytes(8), player_iid):
+            target_iid = None
         now = time.time()
         if (now - self.last_attack_ts) < 0.65 and rng is None:
             return []
@@ -2281,9 +2480,21 @@ class LiveZoneCombatState:
 
         if self.life_state != LIFE_ALIVE:
             return []
-        swing = self.attack_animation_subs(player_iid, target_iid, now)
+        if target_iid is None:
+            swing = self.attack_animation_subs(player_iid, None, now)
+            return [pack_combat_sub_objects(session, swing)] if swing else []
         if self.is_breakable(target_iid):
-            return [pack_combat_sub_objects(session, swing + self.break_object(target_iid))]
+            position = self.spawn_pos.get(target_iid)
+            _, _, ranged, _ = self._weapon_profile()
+            in_reach = ranged or (
+                position is not None
+                and math.dist((self.pos_x, self.pos_y, self.pos_z), position) <= PLAYER_MELEE_REACH
+            )
+            subs = self.attack_animation_subs(player_iid, target_iid if in_reach else None, now)
+            if in_reach:
+                subs += self.break_object(target_iid)
+            return [pack_combat_sub_objects(session, subs)] if subs else []
+        swing = self.attack_animation_subs(player_iid, target_iid, now)
         mob = self._get_or_create_monster(target_iid)
         if mob is None or not mob.alive:
             return [pack_combat_sub_objects(session, swing)] if swing else []
@@ -2365,6 +2576,9 @@ class LiveZoneCombatState:
                     self.next_chat_seq(), self.next_msg_seq(), "[Revived] The Spirit Binder restores you to full HP/SP."
                 ),
             ]
+            return [pack_combat_sub_objects(session, subs)]
+        subs.extend(self._breath_subs(now, r))
+        if self.life_state != LIFE_ALIVE:
             return [pack_combat_sub_objects(session, subs)]
         was_fighting = any(m.alive and m.engaged for m in self.monsters.values())
         for mob in list(self.monsters.values()):

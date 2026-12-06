@@ -406,11 +406,14 @@ class DungeonReader:
         cache[entity_desc] = shape
         return shape
 
-    def add_placed_shapes(self, floor: "DungeonFloor", region: int, cell_id: int, prop_defs: dict) -> int:
+    def add_placed_shapes(self, floor: "DungeonFloor", region: int, cell_id: int, prop_defs: dict,
+                          *, include=None) -> int:
         """Add the collision of every placed object (decks, crates, invisible walls) to `floor`.
         Walls only meant for monsters (`monsterwall`) are left out."""
         added = 0
         for obj in self.placed(region, cell_id, prop_defs):
+            if include is not None and not include(obj):
+                continue
             if "monster" in obj.name.lower():
                 continue
             shape = self.object_shape(obj.entity_desc)
@@ -550,6 +553,17 @@ def zone_dungeon(zone_slug: str, cell_id: int, samples: list[tuple[float, float,
                                  and abs(z - h - FLOOR_OFFSET_M) < 0.25) / max(1, len(samples))
                         if on >= zd.on_floor:
                             zd.floor, zd.on_floor = trial, on
+                if zone_slug == "the_grotto_dungeon" and defs and not getattr(zd.floor, "objects", 0):
+                    # The zone-wide fit can reject scenery because of unrelated rooms. These
+                    # local walkway and ledge meshes are the actual upper platform in cells 6–8.
+                    _READER.add_placed_shapes(
+                        zd.floor, zd.region, cell_id, defs,
+                        include=lambda obj: (
+                            obj.name.startswith("st_ca_lava_platform_")
+                            and abs(obj.position[0]) < 20 and 15 < obj.position[1] < 40
+                            and -196 < obj.position[2] < -187
+                        ),
+                    )
             _ZONE_CACHE[zone_slug] = zd
         except Exception:
             _ZONE_CACHE[zone_slug] = None

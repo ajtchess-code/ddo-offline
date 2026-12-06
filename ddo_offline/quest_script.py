@@ -39,7 +39,25 @@ def load_quest_script(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> Opti
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and data.get("beats") else None
+    if not isinstance(data, dict) or not data.get("beats"):
+        return None
+    if zone_slug == "the_grotto" and not any(beat["id"] == "ladder_gate" for beat in data["beats"]):
+        from .grotto_followup import OLD_AMBUSH_IIDS, ambush_beats, capture, ladder_beats
+
+        beats = [beat for beat in data["beats"] if beat["id"] != "take_loot"]
+        crevice = next((n for n, beat in enumerate(beats) if beat["id"] == "crevice"), None)
+        if crevice is not None:
+            beats[crevice:crevice] = ladder_beats()
+        ambush = next((n for n, beat in enumerate(beats) if beat["id"] == "ambush"), None)
+        if ambush is not None:
+            wave_beats, spawns = ambush_beats(beats[ambush])
+            beats[ambush:ambush + 1] = wave_beats
+            data["spawns"] = [s for s in data.get("spawns", []) if s["iid"] not in OLD_AMBUSH_IIDS] + spawns
+        for beat in beats:
+            if beat["id"] == "locked_door_found":
+                beat["response"].append({"delay": 0, "pieces": capture()["pool_gate"]})
+        data["beats"] = beats
+    return data
 
 
 def _fit_name(name: str, width: int) -> str:
@@ -52,9 +70,11 @@ class QuestEvents:
     entries: list[dict] = field(default_factory=list)
     xp: int = 0
     completed: list[str] = field(default_factory=list)
+    dialogue: Optional[tuple[bytes, Optional[bytes]]] = None
+    reward_offer: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.entries or self.xp or self.completed)
+        return bool(self.entries or self.xp or self.completed or self.dialogue or self.reward_offer)
 
 
 @dataclass
@@ -66,6 +86,9 @@ class QuestScriptRunner:
     scheduled: list[tuple[float, dict]] = field(default_factory=list)
     conversation: Optional[str] = None  # beat id of the open conversation
     conv_step: int = 0
+    conv_node: Optional[str] = None
+    dialogue_serial: int = 0
+    awaiting_grotto_reward: bool = False
     killed: set[str] = field(default_factory=set)
     fired: set[str] = field(default_factory=set)
 
@@ -134,21 +157,55 @@ class QuestScriptRunner:
                     self.done.add(b["id"])
         self.done.add(beat["id"])
         self.fired.add(beat["id"])
-        self._schedule(now, beat.get("response", []), events)
+        response = beat.get("response", [])
+        if beat["id"] == "chest":
+            # Keep the opening action and objective changes. The updated offer has per-item state.
+            old_items = {h[12:28] for g in response for h, _ in g["pieces"]
+                         if h.startswith("040001") and h[28:32] == "8083"}
+            response = [
+                dict(g, pieces=[[h, d] for h, d in g["pieces"]
+                                if h[12:28] not in old_items and h[10:26] not in old_items
+                                and not d.startswith("0025001284")])
+                for g in response
+            ]
+            response = [g for g in response if g["pieces"]]
+        if beat["id"] == "cellimas_end":
+            # The older replay included an offer and an already-chosen item. The live offer
+            # and the player's choice are handled by the reward RPCs now.
+            reward_iids = {h[12:28] for g in response for h, _ in g["pieces"]
+                           if h.startswith("040001") and h[28:32] == "8083"}
+            response = [
+                dict(g, pieces=[[h, d] for h, d in g["pieces"]
+                                if h[12:28] not in reward_iids and h[10:26] not in reward_iids
+                                and not d.startswith(("000100f686", "000200f686"))])
+                for g in response
+            ]
+            response = [g for g in response if g["pieces"]]
+        self._schedule(now, response, events)
         events.xp += int(beat.get("xp", 0))
         events.completed.append(beat["id"])
 
     # ------------------------------------------------------------------ triggers
-    def on_use(self, iid_hex: str, now: float) -> QuestEvents:
+    def on_use(self, iid_hex: str, now: float, *, position: Optional[tuple[float, float, float]] = None) -> QuestEvents:
         ev = QuestEvents()
         iid_hex = iid_hex.lower()
         for b in self._eligible():
             if b["kind"] == "use" and b.get("iid") == iid_hex:
+                if b.get("pos") and (
+                    position is None or math.dist(position, b["pos"]) > float(b.get("radius", 8.0))
+                ):
+                    continue
                 self._fire(b, now, ev)
                 break
             if b["kind"] == "conversation" and b.get("npc") == iid_hex and self.conversation != b["id"]:
+                if b["id"] == "cellimas_end" and self.awaiting_grotto_reward:
+                    ev.reward_offer = True
+                    break
                 self.conversation = b["id"]
                 self.conv_step = 0
+                if b["id"] in ("cellimas_intro", "cellimas_end"):
+                    self._cellimas_window(b, "identify" if b["id"] == "cellimas_intro" else "farewell", ev)
+                    break
                 groups = b.get("groups") or []
                 if groups:
                     self._schedule(now, groups[0], ev)
@@ -168,13 +225,39 @@ class QuestScriptRunner:
     def has_conversation(self) -> bool:
         return self.conversation is not None
 
-    def on_dialogue_click(self, now: float) -> QuestEvents:
+    def _cellimas_window(self, beat: dict, node: str, events: QuestEvents) -> None:
+        from .grotto_dialogue import body_for
+
+        self.conv_node = node
+        self.dialogue_serial += 1
+        npc = bytes.fromhex(beat["npc"])
+        events.dialogue = (npc, body_for(npc, node, self.dialogue_serial))
+
+    def on_dialogue_click(self, now: float, value: Optional[int] = None, dialog: Optional[int] = None) -> QuestEvents:
         ev = QuestEvents()
         if self.conversation is None:
             return ev
         beat = next((b for b in self.beats if b["id"] == self.conversation), None)
         if beat is None or beat["id"] in self.done or not self._conditions_met(beat):
             self.conversation = None
+            return ev
+        if self.conv_node is not None:
+            from .grotto_dialogue import INTRO
+
+            if value is None or dialog != (7 if value == -1 else 29):
+                return ev
+            target = next((target for option, _, target in INTRO[self.conv_node][1] if option == value), None)
+            if target is None:
+                return ev
+            if target not in ("advance", "close", "reward"):
+                self._cellimas_window(beat, target, ev)
+                return ev
+            self.conversation = self.conv_node = None
+            ev.dialogue = (bytes.fromhex(beat["npc"]), None)
+            if target == "advance":
+                self._fire(beat, now, ev)
+            elif target == "reward":
+                self.awaiting_grotto_reward = ev.reward_offer = True
             return ev
         groups = beat.get("groups") or []
         if self.conv_step < len(groups):
@@ -185,13 +268,26 @@ class QuestScriptRunner:
         self._fire(beat, now, ev)
         return ev
 
+    def on_grotto_reward_claim(self, now: float) -> QuestEvents:
+        ev = QuestEvents()
+        if self.awaiting_grotto_reward:
+            self.awaiting_grotto_reward = False
+            beat = next(b for b in self.beats if b["id"] == "cellimas_end")
+            self._fire(beat, now, ev)
+        return ev
+
     def on_position(self, x: float, y: float, z: float, now: float) -> QuestEvents:
         ev = QuestEvents()
         for b in self._eligible():
             pos = b.get("pos")
             if not pos or b["kind"] not in ("area", "use"):
                 continue
-            if math.dist((x, y, z), pos) <= float(b.get("radius", 8.0)):
+            bounds = b.get("bounds")
+            inside = (
+                all(lo <= value <= hi for lo, value, hi in zip(bounds[0], (x, y, z), bounds[1]))
+                if bounds else math.dist((x, y, z), pos) <= float(b.get("radius", 8.0))
+            )
+            if inside:
                 self._fire(b, now, ev)
                 break
         return ev
