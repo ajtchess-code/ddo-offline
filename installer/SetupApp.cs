@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("DDO Offline Open-Source Contributors")]
 [assembly: AssemblyProduct("Dungeons & Dragons Online - Offline Edition")]
 [assembly: AssemblyCopyright("GNU General Public License v3.0 (GPL-3.0-or-later)")]
-[assembly: AssemblyVersion("0.2.1.0")]
-[assembly: AssemblyFileVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace DdoOfflineSetup
 {
@@ -619,7 +619,7 @@ namespace DdoOfflineSetup
         private static WebClient NewClient()
         {
             var wc = new WebClient();
-            wc.Headers.Add("User-Agent", "ddo-offline-setup/0.2.1");
+            wc.Headers.Add("User-Agent", "ddo-offline-setup/0.3.0");
             wc.Headers.Add("Accept", "*/*");
             return wc;
         }
@@ -750,7 +750,7 @@ namespace DdoOfflineSetup
                 if (updated != raw) File.WriteAllText(cfgPath, updated, new UTF8Encoding(false));
             }
 
-            string version = "0.2.1";
+            string version = "0.3.0";
             string initPy = Path.Combine(targetDir, @"ddo_offline\__init__.py");
             if (File.Exists(initPy))
             {
