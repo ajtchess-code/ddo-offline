@@ -713,8 +713,11 @@ def _patch_sub_object_for_player(
     gender_enum: int,
     subscription: str,
     roster_34_blob: Optional[bytes] = None,
+    class_did: int = 0,
 ) -> tuple[bytes, bytes]:
-    """Safely patch player IID, Avatar Entity DID, 3D head/appearance, and account name."""
+    """Safely patch player IID, Avatar Entity DID, Class properties, 3D head/appearance, and account name."""
+    from .wire_properties import CLASS_DID_INFO, encode_prop_id
+
     new_data = data
     new_hdr = hdr
 
@@ -745,6 +748,26 @@ def _patch_sub_object_for_player(
             gender_enum=gender_enum,
             roster_34_blob=roster_34_blob,
         )
+
+    # 3b. Character sheet class sync (`Character_PrimaryClass_Cache` 0x10003F88 on `02 40 .. 5e`
+    #     and initial 1-level `Character_<Class>Level` in `01 10 01 00` player-create fragments).
+    if class_did:
+        if (
+            len(new_hdr) >= 7
+            and new_hdr[:2] == b"\x02\x40"
+            and new_hdr[6] == 0x5E
+            and len(new_data) == 7
+            and new_data[:3] == b"\x00\x7F\x88"
+        ):
+            new_data = b"\x00\x7F\x88" + struct.pack("<I", class_did & 0xFFFFFFFF)
+        elif len(new_hdr) >= 4 and new_hdr[:4] == b"\x01\x10\x01\x00":
+            cls_info = CLASS_DID_INFO.get(class_did)
+            if cls_info is not None:
+                target_enc = encode_prop_id(cls_info[0])
+                if len(target_enc) == 2:
+                    for old_enc in (b"\x47\x51", b"\x47\x58"):  # Rogue 0x10000751, Sorcerer 0x10000758
+                        if old_enc + b"\x01" in new_data:
+                            new_data = new_data.replace(old_enc + b"\x01", target_enc + b"\x01")
 
     # 4. Never freeze player movement on beach spawn (`Movement_Frozen` 0x2AC = False!)
     if (
@@ -841,6 +864,7 @@ def _repack_stream_entry(
             gender_enum=transfer.gender_enum,
             subscription=transfer.subscription,
             roster_34_blob=transfer.roster_34_blob,
+            class_did=transfer.class_did,
         )
         out_body.extend(h)
         out_body.extend(d)
@@ -1110,6 +1134,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
     max_0240 = 0
     max_0340_05 = 0
     entity_max: dict[bytes, int] = {}
+    entity_channels: dict[bytes, int] = {}
     entity_0300_max: dict[bytes, int] = {}
     cell_id = 0x578C65DF
     x, y, z = 48.0, 121.0, 208.5
@@ -1133,8 +1158,9 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
             elif len(h) >= 6 and h[:4] in (b"\x02\x40\x01\x00", b"\x02\x50\x01\x00"):
                 max_0240 = max(max_0240, struct.unpack_from("<H", h, 4)[0])
             elif len(h) >= 14 and h[:2] == b"\x04\x00" and h[2:4] in (b"\x01\x00", b"\x02\x00"):
-            # `04 00 01 00` world objects, `04 00 02 00` inventory items (loot, quest rewards)
+            # `04 00 01 00` world objects / zone starter items, `04 00 02 00` inventory items (loot, quest rewards)
                 eiid = h[6:14]
+                entity_channels[eiid] = h[2]
                 eseq = struct.unpack_from("<H", h, 4)[0]
                 # `-1` default: an entity whose only update is #0 must still be recorded (next = 1).
                 if eseq > entity_max.get(eiid, -1):
@@ -1193,6 +1219,7 @@ def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR)
         "next_0240": (max_0240 + 1) & 0xFFFF or 1,
         "next_0340_05": (max_0340_05 + 1) & 0xFFFF or 1,
         "entity_next": {k: ((v + 1) & 0xFFFF or 1) for k, v in entity_max.items()},
+        "entity_channels": entity_channels,
         "entity_0300_next": {k: ((v + 1) & 0xFFFF or 1) for k, v in entity_0300_max.items()},
         "cell_id": cell_id,
         "x": float(x),

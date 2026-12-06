@@ -48,7 +48,7 @@ def build_open_bank_packet(session: "TurbineSession", combat_st: "LiveZoneCombat
     from .quest_rewards import build_rpc_sub_object
     from .world_combat import pack_combat_sub_objects
 
-    sub = build_rpc_sub_object(combat_st.next_sub_seq(), IFACE_BANK, METHOD_OPEN_BANK, b"")
+    sub = build_rpc_sub_object(combat_st.next_chat_seq(), IFACE_BANK, METHOD_OPEN_BANK, b"")
     return pack_combat_sub_objects(session, [sub])
 
 
@@ -58,14 +58,14 @@ def build_bank_tab_list_sub(combat_st: "LiveZoneCombatState", tab_group: int, ca
 
     tab_iid = struct.pack("<Q", _BANK_TAB_BASE + (tab_group & 0xFF))
     payload = struct.pack("<IIB", 0, tab_group & 0xFFFFFFFF, 1) + tab_iid + struct.pack("<HI", capacity & 0xFFFF, 0)
-    return build_rpc_sub_object(combat_st.next_sub_seq(), IFACE_BANK, METHOD_TAB_LIST, payload)
+    return build_rpc_sub_object(combat_st.next_chat_seq(), IFACE_BANK, METHOD_TAB_LIST, payload)
 
 
 def build_bank_refresh_ack_sub(combat_st: "LiveZoneCombatState") -> bytes:
     """Encode `S->C 0x895A/0x06` (0B) acknowledging bank state update."""
     from .quest_rewards import build_rpc_sub_object
 
-    return build_rpc_sub_object(combat_st.next_sub_seq(), IFACE_BANK, METHOD_ITEMS_UPDATED, b"")
+    return build_rpc_sub_object(combat_st.next_chat_seq(), IFACE_BANK, METHOD_ITEMS_UPDATED, b"")
 
 
 def handle_bank_rpc(

@@ -68,8 +68,8 @@ def _compact_len(prefix: bytes, n: int) -> bytes:
     return hdr + (b"\x00" if len(hdr) & 1 else b"")
 
 
-def item_sub_object(seq: int, item_iid: bytes, op: bytes, body: bytes) -> bytes:
-    prefix = b"\x04\x00\x02\x00" + struct.pack("<H", seq & 0xFFFF) + item_iid[:8] + op
+def item_sub_object(seq: int, item_iid: bytes, op: bytes, body: bytes, *, channel: int = 2) -> bytes:
+    prefix = b"\x04\x00" + bytes([channel & 0xFF, 0]) + struct.pack("<H", seq & 0xFFFF) + item_iid[:8] + op
     return _compact_len(prefix, len(body)) + body
 
 
@@ -101,6 +101,8 @@ def build_store_delivery(
         cs.register_item(iid, item_did, display_name, slot_id=SLOT_BACKPACK | slot, price=price)
     else:
         cs.registered_items[iid] = (item_did, display_name)
+    if hasattr(cs, "entity_channels"):
+        cs.entity_channels[iid[:8]] = 2
     if effect is not None:
         if not hasattr(cs, "item_effects"):
             cs.item_effects = {}
