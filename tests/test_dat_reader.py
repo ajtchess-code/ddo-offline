@@ -14,6 +14,9 @@ from ddo_offline.dat_reader import (
     TURBINE_PL_MAGIC,
     TurbineDatArchive,
     extract_printable_strings,
+    parse_dat_volume,
+    parse_dat_iteration_history,
+    parse_dat_aux_iteration_history,
 )
 
 
@@ -64,6 +67,30 @@ def _build_synthetic_turbine_dat(path: Path) -> None:
 
 
 class TestTurbineDatArchive(unittest.TestCase):
+    def test_auxiliary_iteration_history_decodes_singletons_and_runs(self) -> None:
+        tail = b"".join(struct.pack("<I8s", i, bytes(8)) for i in range(40, 51))
+        data = struct.pack("<iiIiiiI", 10, -9, 1, 12, -3, 15, 11) + tail
+        result = parse_dat_aux_iteration_history(data)
+        self.assertEqual(result.unlisted_ranges, (range(12, 13), range(15, 18)))
+        self.assertEqual(result.entries[-1][0], 50)
+        self.assertIsNone(parse_dat_aux_iteration_history(data[:-1]))
+
+    def test_primary_iteration_history_preserves_entry_tokens(self) -> None:
+        history = struct.pack("<iiIII8sI8s", 100, -100, 1, 2, 99, b"previous", 100, b"current!")
+        result = parse_dat_iteration_history(history)
+        self.assertEqual(result.iteration, 100)
+        self.assertEqual(result.entries, ((99, b"previous"), (100, b"current!")))
+        self.assertIsNone(parse_dat_iteration_history(history[:-1]))
+        self.assertIsNone(parse_dat_iteration_history(history[:28] + struct.pack("<I", 98) + history[32:]))
+
+    def test_split_archive_volume_descriptor(self) -> None:
+        guid = bytes.fromhex("e053ba3dabc2f645b055750560c049b8")
+        volumes = [parse_dat_volume(guid + struct.pack("<II", i, 2)) for i in (0, 1)]
+        self.assertEqual([v.index for v in volumes], [0, 1])
+        self.assertEqual(volumes[0].guid, "3dba53e0-c2ab-45f6-b055-750560c049b8")
+        self.assertEqual(volumes[0].guid, volumes[1].guid)
+        self.assertIsNone(parse_dat_volume(guid + struct.pack("<II", 2, 2)))
+
     def test_auxiliary_datx_can_have_32_bit_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "client_sound_aux_1.datx"

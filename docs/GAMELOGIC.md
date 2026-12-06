@@ -19,7 +19,7 @@ December 2026, from the player's own install. Decoders in `ddo_offline/` unless 
 | Objects placed in dungeon blocks | client_cell_N.dat | Partly, see [ROOMS.md](ROOMS.md) |
 | Animations (0x05) | client_anim.dat | Header and Havok animation metadata via `graphics_records.parse_animation` |
 | Meshes (0x06), 1,971 | client_mesh.dat | Material tables, geometry, vertex attributes, welded topology, and spatial payload framing for all indexed records. |
-| Map block metadata (0x801N), 260,100 | client_map_N.dat | Record lengths, block coordinates, and four raw metadata words via `graphics_records.parse_map_block` |
+| Map block metadata (0x801N), 260,100 | client_map_N.dat | Record lengths, block coordinates, and a verified Area_Data selector via `graphics_records.parse_map_block` |
 | Narration cues (0x2a) | client_general.dat | The 32-byte form links to a media DID at byte offset 28 |
 | Audio records (0x0a) | client_sound.dat, client_sound_aux_1.datx, client_local_English.dat | Ogg or RIFF/WAVE payload follows a little-endian DID and length, with eight trailing bytes whose meaning remains open |
 
@@ -29,6 +29,26 @@ files. The archive reader checks the header before falling back to the suffix,
 which exposes 4,359 records in the high-resolution auxiliary archive and 1,702
 in the sound auxiliary archive.
 
+Archive metadata record `0xFFFF0005` contains a 16-byte Windows-layout
+GUID, a little-endian u32 zero-based volume index, and a u32 volume
+count. Seventeen installed files carry the record and form 15 logical
+archives. Sound and high-resolution textures each share their GUID with
+an auxiliary volume at index 1. `client_mesh.dat` has no such record.
+
+Primary-volume metadata `0xFFFF0001` begins with the current iteration
+and its negation (both signed 32-bit), a u32 marker of 1, and a u32 entry
+count. Each entry holds a u32 iteration and an eight-byte token. All 15
+installed primary volumes with the record hold 11 ascending iterations
+ending at the current one. Both auxiliary records start with three
+32-bit words and end with an 11-entry history whose last iteration/token
+pair matches the primary volume. Between the header and history count
+is a signed word stream. A positive word names a single iteration. A
+negative word specifies a run length, followed by its first iteration.
+The decoded lists account for 269 absent iterations in high-resolution
+textures and 91 in sound. All are absent from the respective directory
+indexes. Seven other directory gaps are outside those lists. The
+token calculation and full meaning of the auxiliary header remain open.
+
 Use `tools/quest_dat_dump.py <install> 7000B56F --area 7000B569 --out <file>`
 to inspect the Misery's Peak story and dungeon templates alongside island
 placements, cell objects, and narration asset links. `DungeonEvent_ID` comes
@@ -36,6 +56,17 @@ from enum `0x23000129` in `client_general.dat`. Named placement matches and
 entrance candidates describe what is present in the client files. Scripted
 event producers and instance-layer activation still need tracing before those
 records can drive a quest.
+
+Use `tools/quest_catalog_dump.py <install> --out <directory>` for the
+full quest template catalog. It joins package 359 headers to their
+`0x79` properties, resolves English strings and enum values, and records
+DID candidates with their property paths and archive locations. On the
+installed build, all 2,586 quest templates decode through their declared
+property count, including 752 marked as dungeon quests. Among direct
+property reference candidates, 254 distinct IDs are absent from the
+searched game logic, general, English, and sound archives. These are
+150 sound cue IDs and 104 string table IDs. The catalog records static
+references. It does not establish which instance script fires a condition.
 
 ## Mesh geometry
 
@@ -74,6 +105,39 @@ references`). A presence byte introduces optional welded topology.
   wrapper contains three origin floats, a scale float, a u32 byte length, and
   opaque code. The reader extracts 2,172 such blocks. It retains the occasional
   `01` between sections or at the record end without interpreting it.
+
+The spatial code uses Havok MOPP opcodes. In the inspected
+`dndclient64.exe`, Ghidra's cross-references to `hkpMoppCommands`
+(`0x1412E3340`) identify a reflection descriptor at `0x1412E8B58`.
+It points to 92 entries at `0x1412E7BF0`. Each entry consists of a
+little-endian u32 opcode, four padding bytes, and a u64 name pointer.
+Use `python tools/mopp_opcodes.py <client-exe> 1412E8B58` to extract the
+table for this build. All 2,172 mesh payloads start with a reflected
+double-cut opcode (2 X, 62 Y, and 2,108 Z). At the root, each axis
+double cut is three bytes: opcode, lower byte, upper byte. The reader
+consumed 6,326 root cuts across the archive. Each payload uses each
+root axis at most once, and all lower bytes are at most their upper
+bytes. The offline inspector walks both forward branches for the
+supported split instructions and tracks terminal offsets. It verifies
+the terminal indices against the welded face table for 1,737 payloads
+with direct indices. Another 102 use grouped shape keys: upper bits
+select the ordinal in the section's group descriptors, and the lower
+20 bits select a triangle within that group. The decoder checks those
+keys against independent render-group triangle counts and the welded
+face total. Another 287 payloads point to valid triangles but omit some
+faces from the tree. At least one omitted face has nonzero area.
+Three more payloads have grouped keys that match their render-group
+ranges even though the render groups and welded face table have
+different totals. The 43 payloads with empty welded tables pass
+against the render groups. These checks cover all 2,172 payloads,
+but traversal does not evaluate spatial queries.
+
+Root cut coordinates convert to mesh coordinates as
+`axis_origin + encoded_byte * 65536 / scale`. The resulting interval
+encloses the full referenced render-group bounds for 6,325 of 6,326
+root cuts. The remaining cut is the Z interval of `0x0600622E`.
+It encloses every triangle referenced by the tree. The render-group
+vertices outside that interval belong to triangles omitted by the tree.
 
 ## Script library (WLIB)
 
@@ -265,11 +329,29 @@ server, so captures are the source for those.
 
 ## 99×99 tiles (0x805N XXYY)
 
-One per 3×3 block of landblocks (ids step by 3). `u32 did, u32 9801`, then 99 × 99 five-byte
-samples — a smoothly varying u16 and three bytes that look like a unit normal (0x7F = 0, 0xFF = 1,
-"up" in the second byte) — then a short tail with floats (bounds). The u16 doesn't line up with the
-terrain grid at any spacing or orientation tried, so this is probably a lower-detail or pre-lit
-terrain for far views. Not needed by the server.
+One per 3×3 block of landblocks (IDs step by 3). All 7,381 records start with a DID and
+a count of 9,801, followed by five bytes per sample. The first two bytes are a little-endian
+word. The next three are unsigned normalized vector components in stored order, with the
+middle component pointing up. Samples are stored in nine contiguous 33 × 33 blocks.
+The sample word uses the standard terrain height scale, confirmed against the minimum and maximum
+stored for all 66,429 primary landblock bounds.
+
+The last six words provide up to three render textures, up to two render surfaces, and a
+regional `0x27` record ID. All 7,458 distinct surface links and all regional links resolve.
+Of 7,702 distinct texture links, 7,636 resolve in the general archive. The intervening payload contains per-landblock bounds and four render LOD index ranges.
+There are 77 optional secondary grids, 888 water heights, and 83,806 instance records.
+Each water height key resolves through the region descriptor's `0x16` water table.
+The height floats match an 8-bit grid of `value × 1000 / 255` metres. Each water table entry
+links to a `0x31` material and `0x47` entity description. All 61 pairs resolve.
+All instance keys resolve in the associated regional companion. The last float and flag
+in each instance still need interpretation. The 172 regional records contain 1,325 entries of `u32 key, u16 index, f32, f32`,
+followed by two optional texture IDs and two floats. All 158 distinct companion textures resolve.
+The semantics of the companion keys and float pairs remain open.
+
+The corresponding `client_map_N.dat` water fields are an unsigned height byte and a water key
+at payload offsets 4 and 5. All 7,172 nonzero keys resolve. Of 6,220 keyed landblocks covered
+by a tile, 4,717 match an identical key and quantized height in the tile. Region 1 accounts for
+2,212 matches out of 2,229 covered landblocks. Some map and tile values differ.
 
 ## File reader fixes (December 2026)
 
@@ -296,11 +378,18 @@ and samples of the others). Readers in `graphics_records.py` and `havok_tagfile.
 | 0x1f | visual descriptions | 14,700 | Links to setups only; layout differs from AC2 |
 | 0x0e000006 | world places: area, object template and position of every map note, waypoint, random-encounter point, door, chest, prisoner, puzzle piece, NPC ... | 10,636 | 99.4% of entries (`parse_places_table`); label StringInfo in the tail decoded; NPC placements used by `npc_places.py` (see AREAS.md) |
 | 0x35000000 | game time: day length 7,347 s, 360-day year | 1 | Partly |
-| 0x0e, 0x0f, 0x11, 0x12, 0x14–0x19 | name/places/taboo tables, regions, scene, terrain, encounter, sky, water, fog, property, block-map descriptions | a few each | Identified only |
+| 0x0f | Region descriptors and linked regional tables | 4 | All eight links per descriptor resolve. Region 3 and 4 table suffixes vary by family. |
+| 0x14 | Encounter descriptions | 4 | All four contain the label `No Encounter`. Remaining fields are preserved. |
+| 0x19 | Named terrain materials and texture links | 4 | 1,417 named entries with resolving primary 0x40 texture DIDs. The optional second texture resolves for all 389 entries that carry it. Other per-entry fields remain open. |
+| 0x16 | Regional water descriptions | 4 | All 61 entries resolve their material and entity references. Across this install, the flags and 16-byte parameter block are zero and the trailing float is always 24.0. |
+| 0x18 | Regional property descriptions | 4 | All five value tables parse to the end. All 216 local-sky values resolve against enum `0x230001B8`, including `Korthos` in region 1. The 1,094 `Area_Data` values all resolve in the game-logic archive. Ceiling use, passability and encounter density are stored as additional value tables. The map block selects the Area_Data value through a u16 index at payload offset 9. Water height and key are at offsets 4 and 5. Other selectors and descriptor words remain open. |
+| 0x0e, 0x11, 0x12, 0x15, 0x17 | name/places/taboo tables, scene, terrain, sky and fog descriptions | a few each | Identified only |
 | 0x01, 0x02, 0x06 | room meshes (collision decoded, render part not), scenes, meshes | 556 / 484 / 1,971 | |
-| 0x1a, 0x1d, 0x20, 0x21, 0x28, 0x30, 0x32, 0x39, 0x42, 0x51 | day descriptions, keymaps, appearance tables, UI scenes, input mappers, material modifiers, motion interpolation, particle systems, fonts, action maps | | Identified only |
+| 0x1a, 0x1d, 0x20, 0x21, 0x28, 0x39, 0x42, 0x51 | day descriptions, keymaps, appearance tables, UI scenes, input mappers, particle systems, fonts, action maps | | Identified only |
 | 0x2b, 0x2d | render materials and shaders (compiled HLSL) | 375 / 4 | Identified only |
 | 0x66 | collision meshes: u8 vertex count, f32 x/y/z vertices, u16 triangle indices, then a Havok MOPP tree (byte code) for fast hit tests | 8,255 | Vertices and triangles; MOPP code not decoded (the server uses room floors and placed-object boxes instead) |
+| 0x30 | Material modifier fields with numeric keys and typed payloads | 12,535 | All 12,535 records parse to the end, yielding 50,619 fields. The numeric keys and footer semantics need verification. |
+| 0x32 | Render LOD class table keyed by enum 0x23000032 | 1 | All 22 rows decode. The eight values per row retain their stored order. |
 | 0x33 | UI layouts: rows of image pairs (0x41 icons, normal / highlighted) with x, y offsets and property ids | 39 | Identified |
 | 0x0e200000 | character-name rules: allowed characters, accented letters and their case pairs | 1 | Identified |
 

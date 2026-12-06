@@ -3,7 +3,7 @@
 Decodes official DDO item & DDO Store icons (`105x105` high-res Store art and `36x36`
 inventory icons) directly from the user's installed `client_surface.dat` with zero
 external dependencies (supports `D3DFMT_R8G8B8`, `D3DFMT_A8R8G8B8`, `D3DFMT_X8R8G8B8`,
-`DXT1`, `DXT3`, and `DXT5`).
+`D3DFMT_A8`, `DXT1`, `DXT3`, and `DXT5`).
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import struct
 import threading
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -19,6 +20,8 @@ from .dat_reader import TurbineDatArchive
 D3DFMT_R8G8B8 = 20
 D3DFMT_A8R8G8B8 = 21
 D3DFMT_X8R8G8B8 = 22
+D3DFMT_A8 = 28
+SURFACE_JPEG = 500
 D3DFMT_DXT1 = 0x31545844  # 'DXT1'
 D3DFMT_DXT3 = 0x33545844  # 'DXT3'
 D3DFMT_DXT5 = 0x35545844  # 'DXT5'
@@ -157,17 +160,52 @@ def _decode_dxt_blocks(width: int, height: int, data: bytes, fmt: int) -> bytear
     return out
 
 
+@dataclass(frozen=True)
+class SurfaceRecord:
+    did: int
+    flags: int
+    width: int
+    height: int
+    pixel_format: int
+    pixels: bytes
+
+
+def parse_surface_record(data: bytes) -> Optional[SurfaceRecord]:
+    """Read the 24-byte surface header and its exact payload."""
+    if len(data) < 24:
+        return None
+    did, flags, width, height, pixel_format, size = struct.unpack_from("<6I", data)
+    if did >> 24 != 0x41 or size != len(data) - 24:
+        return None
+    return SurfaceRecord(did, flags, width, height, pixel_format, data[24:])
+
+
+def extract_surface_jpeg(data: bytes) -> Optional[bytes]:
+    """Extract the original JPEG from a format-500 surface."""
+    surface = parse_surface_record(data)
+    if surface and surface.pixel_format == SURFACE_JPEG:
+        if surface.pixels.startswith(b"\xff\xd8\xff") and surface.pixels.endswith(b"\xff\xd9"):
+            return surface.pixels
+    return None
+
+
 def decode_surface_record_to_png(dec: bytes) -> Optional[bytes]:
     """Decode a decompressed `0x41xxxxxx` surface entry into PNG bytes."""
-    if len(dec) < 24:
-        return None
-    # Raw embedded PNG/JPEG passthrough if encountered
-    if dec[:8] == b"\x89PNG\r\n\x1a\n":
+    if dec.startswith(b"\x89PNG\r\n\x1a\n"):
         return dec
-    _did, _ver, width, height, d3dfmt, data_len = struct.unpack_from("<IIIIII", dec, 0)
+    surface = parse_surface_record(dec)
+    if surface is None:
+        return None
+    width, height = surface.width, surface.height
     if width == 0 or height == 0 or width > 2048 or height > 2048:
         return None
-    pix = dec[24 : 24 + data_len]
+    d3dfmt, pix = surface.pixel_format, surface.pixels
+    if d3dfmt == D3DFMT_A8:
+        if len(pix) != width * height:
+            return None
+        rgba = bytearray(len(pix) * 4)
+        rgba[3::4] = pix
+        return encode_rgba_to_png(width, height, rgba)
     if d3dfmt in (D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8):
         need = width * height * 4
         if len(pix) < need:
@@ -196,6 +234,10 @@ def decode_surface_record_to_png(dec: bytes) -> Optional[bytes]:
         rgba[3::4] = b"\xff" * (width * height)
         return encode_rgba_to_png(width, height, rgba)
     if d3dfmt in (D3DFMT_DXT1, D3DFMT_DXT3, D3DFMT_DXT5):
+        block_size = 8 if d3dfmt == D3DFMT_DXT1 else 16
+        required = ((width + 3) // 4) * ((height + 3) // 4) * block_size
+        if len(pix) < required:
+            return None
         rgba = _decode_dxt_blocks(width, height, pix, d3dfmt)
         return encode_rgba_to_png(width, height, rgba)
     return None
@@ -310,6 +352,7 @@ class DatIconProvider:
                     D3DFMT_R8G8B8,
                     D3DFMT_A8R8G8B8,
                     D3DFMT_X8R8G8B8,
+                    D3DFMT_A8,
                     D3DFMT_DXT1,
                     D3DFMT_DXT3,
                     D3DFMT_DXT5,
