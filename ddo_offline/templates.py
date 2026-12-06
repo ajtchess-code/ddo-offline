@@ -156,6 +156,28 @@ class TemplateReader:
             self._cache[did] = props
         return self._cache[did]
 
+    def header(self, entity_did: int):
+        """Full decoded 0x70 template header (links, WLIB payload, containers, property overrides)."""
+        from .gamelogic_records import parse_template_header_full
+
+        if (entity_did >> 24) != 0x70:
+            return None
+        if not hasattr(self, "_hdr_cache"):
+            self._hdr_cache: dict[int, Any] = {}
+        if entity_did not in self._hdr_cache:
+            hdr = None
+            try:
+                self._open()
+                if self._archive is not None:
+                    entry = self._archive.find_entry(entity_did)  # type: ignore[union-attr]
+                    if entry is not None:
+                        raw = self._archive.read_entry_data(entry, decompress=True)  # type: ignore[union-attr]
+                        hdr = parse_template_header_full(raw)
+            except Exception:
+                hdr = None
+            self._hdr_cache[entity_did] = hdr
+        return self._hdr_cache[entity_did]
+
     def definitions(self) -> dict:
         """Property definitions (0x34000000), empty without the client files."""
         try:
@@ -221,3 +243,16 @@ def monster_for(entity_did: int, fallback_name: str = "") -> Optional[MonsterSta
 def property_definitions() -> dict:
     """The client's property definitions, when configured with a DDO folder."""
     return _READER.definitions() if _READER is not None else {}
+
+
+def template_header_full(entity_did: int):
+    """Full 0x70 template header (links, containers, overrides) when configured with a DDO folder."""
+    if _READER is None or (entity_did >> 24) != 0x70:
+        return None
+    return _READER.header(entity_did)
+
+
+def template_containers(entity_did: int) -> tuple:
+    """Inventory/equipment container specs declared by a 0x70 template (empty if unavailable)."""
+    hdr = template_header_full(entity_did)
+    return hdr.containers if hdr is not None else ()
