@@ -551,6 +551,55 @@ def build_server_chat_packet(session: TurbineSession, text: str, seq_u16: int = 
 
 
 @dataclass
+class ActiveBuff:
+    name: str
+    stat: str  # "ac", "attack", "damage", "str", "dex", "con", "int", "wis", "cha"
+    bonus: int
+    expires_at: float
+
+
+# Hub / tavern zones where passive out-of-combat HP/SP regeneration ticks faster
+_SAFE_HUB_ZONES: frozenset[str] = frozenset({
+    "korthos_village", "harbor", "marketplace", "hall_of_heroes",
+    "house_jorasco", "house_kundarak", "house_cannith", "house_deneith",
+    "house_phiarlan", "shipwreck_shore",
+})
+
+# Recognised DDO buff spell name substrings -> (stat, bonus, duration_sec)
+_BUFF_SPELL_TABLE: tuple[tuple[str, str, int, float], ...] = (
+    ("mage armor", "ac", 4, 300.0),
+    ("shield of faith", "ac", 2, 300.0),
+    ("nightshield", "ac", 2, 300.0),
+    ("shield", "ac", 4, 300.0),
+    ("barkskin", "ac", 3, 300.0),
+    ("blur", "ac", 3, 180.0),
+    ("displacement", "ac", 5, 60.0),
+    ("haste", "attack", 2, 60.0),
+    ("heroism", "attack", 2, 300.0),
+    ("bless", "attack", 1, 180.0),
+    ("aid", "attack", 1, 180.0),
+    ("divine favor", "damage", 2, 120.0),
+    ("bull's strength", "str", 4, 300.0),
+    ("cat's grace", "dex", 4, 300.0),
+    ("bear's endurance", "con", 4, 300.0),
+    ("fox's cunning", "int", 4, 300.0),
+    ("owl's wisdom", "wis", 4, 300.0),
+    ("eagle's splendor", "cha", 4, 300.0),
+)
+
+OUT_OF_COMBAT_REGEN_SEC = 4.0
+DEFAULT_SPELL_COOLDOWN_SEC = 1.5
+
+
+def _match_buff_spell(spell_name: str) -> Optional[tuple[str, int, float]]:
+    low = (spell_name or "").lower()
+    for needle, stat, bonus, dur in _BUFF_SPELL_TABLE:
+        if needle in low:
+            return stat, bonus, dur
+    return None
+
+
+@dataclass
 class LiveMonster:
     iid: bytes
     entity_did: int
@@ -657,6 +706,12 @@ class LiveZoneCombatState:
     equipped_weapon_iid: bytes = b""
     equipped_ammo_iid: bytes = b""
     registered_items: dict[bytes, tuple[int, str]] = field(default_factory=dict)
+    backpack_slots: dict[int, bytes] = field(default_factory=dict)
+    backpack_capacity: int = 20
+    item_prices: dict[bytes, int] = field(default_factory=dict)
+    active_buffs: dict[str, ActiveBuff] = field(default_factory=dict)
+    spell_cooldowns: dict[int, float] = field(default_factory=dict)
+    last_regen_ts: float = 0.0
     store_items_delivered: int = 0
     # (action_did, item_iid, action_ts) -> wall time first seen; used to drop the client's resends.
     processed_equip_keys: dict[tuple[int, bytes, bytes], float] = field(default_factory=dict)
@@ -748,15 +803,128 @@ class LiveZoneCombatState:
         self.entity_0300_seqs[key] = (v + 1) & 0xFFFF or 1
         return v
 
-    def register_item(self, item_iid: bytes, item_did: int, name: str = "") -> None:
-        """Record an inventory item's entity DID & display name so live Equip sets the exact stance & damage."""
+    def register_item(
+        self,
+        item_iid: bytes,
+        item_did: int,
+        name: str = "",
+        *,
+        slot_id: Optional[int] = None,
+        price: int = 0,
+    ) -> None:
+        """Record an inventory item's entity DID, display name, backpack slot, and base price."""
         if len(item_iid) >= 8 and item_did:
-            self.registered_items[item_iid[:8]] = (int(item_did), str(name or ""))
+            key = item_iid[:8]
+            self.registered_items[key] = (int(item_did), str(name or ""))
+            if price > 0:
+                self.item_prices[key] = int(price)
+            if slot_id is not None:
+                self.backpack_slots[int(slot_id)] = key
 
-    def _alloc_backpack_slot(self) -> int:
+    def _alloc_backpack_slot(self, item_iid: Optional[bytes] = None) -> int:
+        cap = max(16, int(self.backpack_capacity or 20))
+        for offset in range(cap):
+            slot = SLOT_BACKPACK_BASE | (5 + offset)
+            if slot not in self.backpack_slots:
+                if item_iid is not None and len(item_iid) >= 8:
+                    self.backpack_slots[slot] = item_iid[:8]
+                self.next_backpack_slot = 5 + ((offset + 1) % cap)
+                return slot
         slot_num = self.next_backpack_slot
-        self.next_backpack_slot = 5 + ((self.next_backpack_slot - 4) % 16)
-        return SLOT_BACKPACK_BASE | slot_num
+        self.next_backpack_slot = 5 + ((self.next_backpack_slot - 4) % cap)
+        slot = SLOT_BACKPACK_BASE | slot_num
+        if item_iid is not None and len(item_iid) >= 8:
+            self.backpack_slots[slot] = item_iid[:8]
+        return slot
+
+    def inventory_lines(self) -> list[str]:
+        """Human-readable summary of equipped gear, gold, and backpack items for `!inv`."""
+        lines = [
+            f"[Inventory] Gold: {self.gold} gp | Equipped: {self.weapon_name} "
+            f"| Backpack: {len(self.registered_items)}/{self.backpack_capacity}"
+        ]
+        if not self.registered_items:
+            lines.append("[Inventory] Your backpack has no tracked offline items yet (buy with !shop / !buy).")
+            return lines
+        slot_by_iid = {iid: slot for slot, iid in self.backpack_slots.items()}
+        for idx, (iid, (did, name)) in enumerate(self.registered_items.items(), 1):
+            tag = " [EQUIPPED]" if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]) else ""
+            slot = slot_by_iid.get(iid)
+            slot_str = f"slot {slot & 0xFF}" if slot is not None else f"#{idx}"
+            base_price = self.item_prices.get(iid, 10)
+            sell_val = max(1, base_price // 2)
+            label = name or f"Item 0x{did:08X}"
+            lines.append(f"  {idx}. {label} ({slot_str}, sell {sell_val} gp){tag}")
+        return lines
+
+    def sell_item(self, query: str) -> Optional[tuple[bytes, str, int]]:
+        """Sell a non-equipped registered item by 1-based index or name substring.
+
+        Returns `(item_iid, item_name, gold_earned)` or None if not found / equipped.
+        """
+        q = (query or "").strip().lower()
+        if not q:
+            return None
+        items = list(self.registered_items.items())
+        chosen: Optional[tuple[bytes, tuple[int, str]]] = None
+        if q.isdigit():
+            idx = int(q) - 1
+            if 0 <= idx < len(items):
+                chosen = items[idx]
+        else:
+            for pair in items:
+                if q in (pair[1][1] or "").lower():
+                    chosen = pair
+                    break
+        if chosen is None:
+            return None
+        iid, (did, name) = chosen
+        if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]):
+            return None
+        self.registered_items.pop(iid, None)
+        for slot, siid in list(self.backpack_slots.items()):
+            if siid == iid:
+                self.backpack_slots.pop(slot, None)
+        base_price = self.item_prices.pop(iid, 10)
+        payout = max(1, base_price // 2)
+        self.gold += payout
+        return iid, (name or f"Item 0x{did:08X}"), payout
+
+    def effective_ability(self, key: str, now: Optional[float] = None) -> int:
+        now = time.time() if now is None else now
+        base = int(self.abilities.get(key.upper(), 10))
+        low = key.lower()
+        bonus = sum(b.bonus for b in self.active_buffs.values() if b.stat == low and b.expires_at > now)
+        return base + bonus
+
+    def effective_ac(self, now: Optional[float] = None) -> int:
+        now = time.time() if now is None else now
+        ac_bonus = sum(b.bonus for b in self.active_buffs.values() if b.stat == "ac" and b.expires_at > now)
+        dex_delta = (self.effective_ability("DEX", now) - self.abilities.get("DEX", 10)) // 2
+        return self.player_ac + ac_bonus + max(0, dex_delta)
+
+    def apply_buff(self, name: str, stat: str, bonus: int, duration_sec: float, now: Optional[float] = None) -> ActiveBuff:
+        now = time.time() if now is None else now
+        buff = ActiveBuff(name=name, stat=stat, bonus=bonus, expires_at=now + duration_sec)
+        self.active_buffs[name.lower()] = buff
+        return buff
+
+    def prune_expired_buffs(self, now: float) -> list[ActiveBuff]:
+        expired = [b for b in self.active_buffs.values() if b.expires_at <= now]
+        for b in expired:
+            self.active_buffs.pop(b.name.lower(), None)
+        return expired
+
+    def buff_lines(self, now: Optional[float] = None) -> list[str]:
+        now = time.time() if now is None else now
+        active = [b for b in self.active_buffs.values() if b.expires_at > now]
+        if not active:
+            return ["[Buffs] No active timed buffs."]
+        out = [f"[Buffs] Active ({len(active)}) | Effective AC {self.effective_ac(now)}:"]
+        for b in active:
+            rem = max(0, int(b.expires_at - now))
+            out.append(f"  - {b.name}: +{b.bonus} {b.stat.upper()} ({rem}s left)")
+        return out
 
     # ------------------------------------------------------------------ physics replies & rooms
 
@@ -1701,21 +1869,27 @@ class LiveZoneCombatState:
         crit_min, crit_mult, ranged = _WEAPON_CRIT_BY_DID.get(self.weapon_did, (20, 2, False))
         return crit_min, crit_mult, ranged, self.weapon_did in _TWO_HANDED_DIDS
 
-    def _attack_bonus_for(self, ranged: bool) -> int:
-        """Class BAB + STR (melee) or DEX (ranged / Rapier finesse) modifier, never below the profile value."""
-        str_mod = (self.abilities["STR"] - 10) // 2
-        dex_mod = (self.abilities["DEX"] - 10) // 2
+    def _attack_bonus_for(self, ranged: bool, now: Optional[float] = None) -> int:
+        """Class BAB + STR (melee) or DEX (ranged / Rapier finesse) modifier + active attack buffs."""
+        ts = time.time() if now is None else now
+        str_mod = (self.effective_ability("STR", ts) - 10) // 2
+        dex_mod = (self.effective_ability("DEX", ts) - 10) // 2
         mod = dex_mod if (ranged or self.weapon_did == 0x7000B8F4) else str_mod
         base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), self.level)
+        atk_buff = sum(b.bonus for b in self.active_buffs.values() if b.stat == "attack" and b.expires_at > ts)
         # `attack_bonus` holds the class profile's level-1 to-hit (already includes STR); keep it as a floor
         # for melee so existing characters never get weaker, and add level progression on top.
         if ranged or self.weapon_did == 0x7000B8F4:
-            return base + mod
+            return base + mod + atk_buff
         lvl1_base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 1)
-        return max(self.attack_bonus + (base - lvl1_base), base + mod)
+        return max(self.attack_bonus + (base - lvl1_base), base + mod) + atk_buff
 
-    def _roll_weapon_damage(self, r: random.Random, ranged: bool, two_handed: bool) -> int:
-        str_mod = (self.abilities["STR"] - 10) // 2
+    def _roll_weapon_damage(
+        self, r: random.Random, ranged: bool, two_handed: bool, now: Optional[float] = None
+    ) -> int:
+        ts = time.time() if now is None else now
+        str_mod = (self.effective_ability("STR", ts) - 10) // 2
+        dmg_buff = sum(b.bonus for b in self.active_buffs.values() if b.stat == "damage" and b.expires_at > ts)
         ws = self._weapon_stats()
         if ws is not None and rules.dice_max(ws.dice) > 0:
             dmg = rules.roll_dice(ws.dice, r)
@@ -1723,7 +1897,7 @@ class LiveZoneCombatState:
             dmg = r.randint(1, max(1, self.weapon_damage_max))
         if not ranged or (ws is not None and ws.thrown):
             dmg += int(str_mod * 1.5) if (two_handed and str_mod > 0) else str_mod
-        return max(1, dmg)
+        return max(1, dmg + dmg_buff)
 
     def _engage(self, mob: LiveMonster, now: float) -> None:
         mob.last_player_hit_ts = now
@@ -2004,6 +2178,44 @@ class LiveZoneCombatState:
                 subs.extend(self._monster_counter_attack(mob, r))
         if was_fighting and not any(m.alive and m.engaged for m in self.monsters.values()):
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"))
+
+        # Expire timed buffs cleanly
+        for expired in self.prune_expired_buffs(now):
+            subs.append(
+                build_server_chat_sub_object(
+                    self.next_chat_seq(),
+                    self.next_msg_seq(),
+                    f"[Buff] {expired.name} (+{expired.bonus} {expired.stat.upper()}) has worn off.",
+                )
+            )
+
+        # Out-of-combat passive HP/SP regeneration (faster in taverns / safe hub zones)
+        in_combat = any(m.alive and m.engaged for m in self.monsters.values())
+        if not in_combat and (self.hp < self.max_hp or (self.max_sp > 0 and self.sp < self.max_sp)):
+            if self.last_regen_ts <= 0.0:
+                self.last_regen_ts = now
+            elif (now - self.last_regen_ts) >= OUT_OF_COMBAT_REGEN_SEC:
+                self.last_regen_ts = now
+                in_hub = catalog_zone_slug(self.zone_slug) in _SAFE_HUB_ZONES
+                if self.hp < self.max_hp:
+                    hp_gain = max(2, self.max_hp // (5 if in_hub else 15))
+                    self.hp = min(self.max_hp, self.hp + hp_gain)
+                    subs.append(
+                        build_self_prop_sub_object(
+                            self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)
+                        )
+                    )
+                if self.max_sp > 0 and self.sp < self.max_sp:
+                    sp_gain = max(3, self.max_sp // (5 if in_hub else 20))
+                    self.sp = min(self.max_sp, self.sp + sp_gain)
+                    subs.append(
+                        build_self_prop_sub_object(
+                            self.next_sub_seq(), PROP_SPELL_POINTS, encode_signed_int32_wire(self.sp)
+                        )
+                    )
+        else:
+            self.last_regen_ts = now
+
         if not subs:
             return []
         packets: list[bytes] = []
@@ -2125,10 +2337,26 @@ class LiveZoneCombatState:
         ability_did: int,
         target_iid: bytes,
         rng: Optional[random.Random] = None,
+        now: Optional[float] = None,
     ) -> list[bytes]:
-        """Resolve a live 3D spell/feat activation (`0x8AE1`), deducting SP and applying heal or spell damage!"""
+        """Resolve a live 3D spell/feat activation (`0x8AE1`), enforcing cooldowns, deducting SP,
+        and applying offensive damage, healing, or timed buffs!"""
         r = rng or random
+        ts = time.time() if now is None else now
         from .spells import spell_info
+
+        # Enforce per-spell cooldown unless a deterministic test explicitly bypasses with rng
+        cd_until = self.spell_cooldowns.get(ability_did, 0.0)
+        if rng is None and ts < cd_until:
+            rem = max(0.1, cd_until - ts)
+            return [
+                build_server_chat_packet(
+                    session,
+                    f"[Spell] Ability is recharging ({rem:.1f}s remaining).",
+                    seq_u16=self.next_chat_seq(),
+                    msg_counter=self.next_msg_seq(),
+                )
+            ]
 
         spell = spell_info(ability_did, self.class_did)
         sp_cost = (spell.sp_cost if spell is not None else 10) if self.max_sp > 0 else 0
@@ -2142,6 +2370,7 @@ class LiveZoneCombatState:
                 )
             ]
 
+        self.spell_cooldowns[ability_did] = ts + DEFAULT_SPELL_COOLDOWN_SEC
         self.sp = max(0, self.sp - sp_cost)
         subs: list[bytes] = []
         if self.max_sp > 0:
@@ -2183,7 +2412,22 @@ class LiveZoneCombatState:
                 self._engage(mob, time.time())
             return [pack_combat_sub_objects(session, subs)]
 
-        # Otherwise treat as self-heal / buff!
+        # Recognised buff spell (or non-harmful spell with no healing dice) -> timed ActiveBuff!
+        buff_spec = _match_buff_spell(label) if (spell is None or not spell.harmful) else None
+        if buff_spec is not None or (spell is not None and not spell.harmful and not spell.dice):
+            stat, bonus, dur = buff_spec if buff_spec is not None else ("ac", 2, 180.0)
+            self.apply_buff(label, stat, bonus, dur, now=ts)
+            subs.append(
+                build_server_chat_sub_object(
+                    self.next_chat_seq(),
+                    self.next_msg_seq(),
+                    f"[Buff] {label} active: +{bonus} {stat.upper()} for {int(dur)}s "
+                    f"(Effective AC {self.effective_ac(ts)}, SP {self.sp}/{self.max_sp}).",
+                )
+            )
+            return [pack_combat_sub_objects(session, subs)]
+
+        # Otherwise treat as self-heal!
         heal = spell.roll(self.level, r) if (spell is not None and spell.dice) else r.randint(8, 16)
         self.hp = min(self.max_hp, self.hp + heal)
         subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)))
@@ -2235,15 +2479,16 @@ class LiveZoneCombatState:
         return out
 
     def _monster_counter_attack(self, mob: LiveMonster, r: random.Random) -> list[bytes]:
-        """One attack by `mob` against the player (d20 + its attack bonus vs your AC)."""
+        """One attack by `mob` against the player (d20 + its attack bonus vs your effective AC)."""
         m_roll = r.randint(1, 20)
         m_tot = m_roll + mob.attack_bonus
-        if m_roll == 1 or (m_roll != 20 and m_tot < self.player_ac):
+        ac = self.effective_ac(self.last_tick_now or time.time())
+        if m_roll == 1 or (m_roll != 20 and m_tot < ac):
             return [
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Combat] {mob.name} attacks you and misses (Roll {m_roll}+{mob.attack_bonus}={m_tot} vs AC {self.player_ac}).",
+                    f"[Combat] {mob.name} attacks you and misses (Roll {m_roll}+{mob.attack_bonus}={m_tot} vs AC {ac}).",
                 )
             ]
         m_dmg = r.randint(1, max(1, mob.damage_max))

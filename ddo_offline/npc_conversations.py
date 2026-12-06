@@ -179,3 +179,55 @@ def conversation_for(npc_template: int, npc_iid: bytes, name: Optional[tuple[int
         return None
     g = graph(gid)
     return Conversation(g, npc_iid, name) if g else None
+
+
+_HEALER_WORDS = ("healer", "cleric", "brother ", "sister ", "barkeep", "bartender", "tavern", "innkeeper", "spirit binder")
+_TRAINER_WORDS = ("trainer", "master of", "guild", "instructor")
+
+
+def npc_service_kind(npc_template: int, fallback_name: str = "") -> Optional[str]:
+    """Identify an NPC's offline service role (`'vendor'`, `'healer'`, `'trainer'`) from its template."""
+    from . import templates
+    from .vendors import vendor_for
+
+    v = vendor_for(npc_template)
+    if v is not None and v.stock:
+        return "vendor"
+    props = templates.template_properties(npc_template) or {}
+    nm = templates.resolve_string(props.get("Name")) or fallback_name or ""
+    low = nm.lower()
+    if any(w in low for w in _HEALER_WORDS):
+        return "healer"
+    if any(w in low for w in _TRAINER_WORDS):
+        return "trainer"
+    return None
+
+
+def dialogue_flow_lines(graph_did: int) -> list[tuple[str, str]]:
+    """Clean-room fallback: read `(kind, text)` flow of a 0x0C graph directly from DAT files
+    using `gamelogic_records.dialogue_flow` without needing dndclient64.exe."""
+    if _DDO_DIR is None or (graph_did >> 24) != 0x0C:
+        return []
+    from .dat_reader import TurbineDatArchive
+    from .gamelogic_records import dialogue_flow
+    from .starter_weapons import _LocalStrings
+
+    gl_path = _DDO_DIR / "client_gamelogic.dat"
+    loc_path = _DDO_DIR / "client_local_English.dat"
+    if not gl_path.exists() or not loc_path.exists():
+        return []
+    try:
+        with TurbineDatArchive(gl_path) as gl, _LocalStrings(loc_path) as strings:
+            entry = gl.find_entry(graph_did)
+            if entry is None:
+                return []
+            raw = gl.read_entry_data(entry, decompress=True)
+
+            class _Lookup(dict):
+                def get(self, key, default=None):
+                    tab, tok = key
+                    return strings.resolve(tab, tok) or default
+
+            return dialogue_flow(raw, _Lookup())
+    except Exception:
+        return []

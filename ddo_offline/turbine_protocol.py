@@ -14,6 +14,7 @@ import secrets
 import struct
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from .huffman import TurbineHuffmanDecoder
@@ -835,43 +836,120 @@ class TurbineHandshakeHandler:
             return session
         return self.sessions_by_endpoint.get((channel, addr))
 
+    def _name_validator(self):
+        if not hasattr(self, "_cached_name_validator"):
+            from . import templates
+            from .name_validation import NameValidator
+
+            ddo_dir = getattr(templates._READER, "path", None)
+            if ddo_dir is not None:
+                self._cached_name_validator = NameValidator.from_ddo_dir(Path(ddo_dir).parent)
+            else:
+                self._cached_name_validator = NameValidator()
+        return self._cached_name_validator
+
     def _start_npc_conversation(self, session, cs, iid: bytes) -> list[bytes]:
-        """Open the client-graph conversation of the NPC `iid`, if its template has one."""
+        """Open the client-graph conversation of the NPC `iid`, or run a live NPC service
+        (vendor stock greeting, healer HP/SP restoration, or trainer advancement summary)."""
         from . import npc_conversations, templates
-        from .world_combat import _stream_created_dids
+        from .vendors import vendor_for
+        from .world_combat import _stream_created_dids, build_server_chat_packet
 
         did = _stream_created_dids(cs.zone_slug).get(bytes(iid))
-        if not did or did not in npc_conversations.NPC_GRAPHS:
+        if not did:
+            did = cs.spawn_names.get(bytes(iid)[:8], (0, ""))[0]
+        if not did:
             return []
-        props = templates.template_properties(did) or {}
-        name = props.get("Name")
-        name_si = (int(name["token_id"], 16), int(name["table_did"], 16)) if isinstance(name, dict) else None
-        conv = npc_conversations.conversation_for(did, bytes(iid), name_si)
-        body = conv.start() if conv else None
-        if body is None:
-            return []
-        session.npc_conversation = conv
-        session.last_talk_iid = bytes(iid)
-        if not self.quiet:
-            print(f"  [ZONE:NPC] 0x{did:08X} talks (graph 0x{npc_conversations.NPC_GRAPHS[did]:08X})")
-        from .ddo_world_flow import build_npc_dialogue_packets
+        if did in npc_conversations.NPC_GRAPHS:
+            props = templates.template_properties(did) or {}
+            name = props.get("Name")
+            name_si = (int(name["token_id"], 16), int(name["table_did"], 16)) if isinstance(name, dict) else None
+            conv = npc_conversations.conversation_for(did, bytes(iid), name_si)
+            body = conv.start() if conv else None
+            if body is not None:
+                session.npc_conversation = conv
+                session.last_talk_iid = bytes(iid)
+                if not self.quiet:
+                    print(f"  [ZONE:NPC] 0x{did:08X} talks (graph 0x{npc_conversations.NPC_GRAPHS[did]:08X})")
+                from .ddo_world_flow import build_npc_dialogue_packets
 
-        return build_npc_dialogue_packets(session, session.zone_transfer, bytes(iid), body, cs)
+                return build_npc_dialogue_packets(session, session.zone_transfer, bytes(iid), body, cs)
+
+        # Fallback: interactive offline NPC services (vendor / healer / trainer)
+        fallback_name = cs.spawn_names.get(bytes(iid)[:8], (0, ""))[1]
+        service = npc_conversations.npc_service_kind(did, fallback_name=fallback_name)
+        if service == "vendor":
+            vendor = vendor_for(did)
+            if vendor is not None:
+                return [
+                    build_server_chat_packet(
+                        session,
+                        f"[Shop] {vendor.name}: {len(vendor.stock)} items available. "
+                        f"Say !shop to browse, !buy <#|name> to purchase, or !sell <#|name> to sell.",
+                        seq_u16=cs.next_chat_seq(),
+                        msg_counter=cs.next_msg_seq(),
+                    )
+                ]
+        elif service == "healer":
+            pkts = cs.build_rest_packets(session)
+            npc_label = fallback_name or f"Healer 0x{did:08X}"
+            pkts.append(
+                build_server_chat_packet(
+                    session,
+                    f"[Service] {npc_label} mends your wounds and restores your focus (HP {cs.hp}/{cs.max_hp}, SP {cs.sp}/{cs.max_sp}).",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+            return pkts
+        elif service == "trainer":
+            from .enhancements import total_action_points
+
+            ap_total = total_action_points(cs.level)
+            ap_free = max(0, ap_total - cs.ap_spent)
+            npc_label = fallback_name or f"Trainer 0x{did:08X}"
+            return [
+                build_server_chat_packet(
+                    session,
+                    f"[Trainer] {npc_label}: You are Level {cs.level} {cs.class_name} "
+                    f"(XP {cs.xp}, Action Points {ap_free}/{ap_total} available).",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            ]
+        return []
 
     def _vendor_command(self, session, cs, text: str) -> list[bytes]:
-        """`!shop` lists the targeted vendor's stock (from its template); `!buy <n|name>` buys one."""
+        """`!shop` lists the targeted vendor's stock; `!buy <n|name>` buys; `!sell <n|name>` sells."""
         from .vendors import stock_lines, vendor_for
-        from .world_combat import _stream_created_dids, pack_combat_sub_objects
+        from .world_combat import _stream_created_dids, build_server_chat_packet, pack_combat_sub_objects
 
         def say(line: str) -> bytes:
             return build_server_chat_packet(session, line, seq_u16=cs.next_chat_seq(), msg_counter=cs.next_msg_seq())
 
-        did = _stream_created_dids(cs.zone_slug).get(bytes(session.active_target_iid or b""))
+        target_key = bytes(session.active_target_iid or b"")
+        did = _stream_created_dids(cs.zone_slug).get(target_key) or cs.spawn_names.get(target_key[:8], (0, ""))[0]
         vendor = vendor_for(did) if did else None
         if vendor is None or not vendor.stock:
-            return [say("[Shop] Select a vendor first (click them), then say !shop.")]
-        if text.lower() == "!shop":
+            return [say("[Shop] Select a vendor first (click them), then say !shop, !buy, or !sell.")]
+        low = text.lower()
+        if low == "!shop":
             return [say(line) for line in stock_lines(vendor)]
+        if low.startswith("!sell "):
+            query = text.split(None, 1)[1].strip()
+            sold = cs.sell_item(query)
+            if sold is None:
+                return [say(f"[Shop] Couldn't sell {query!r} (not found or currently equipped). Say !inv to view items.")]
+            sold_iid, sname, payout = sold
+            out: list[bytes] = []
+            if session.zone_transfer is not None:
+                from .ddo_login_flow import update_roster_progress
+                from .store_delivery import remove_item_sub_object
+
+                out.append(pack_combat_sub_objects(session, [remove_item_sub_object(cs, sold_iid)]))
+                update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+            out.append(say(f"[Shop] Sold {sname} to {vendor.name} for {payout} gp ({cs.gold} gp total)."))
+            return out
         item = vendor.find(text.split(None, 1)[1])
         if item is None:
             return [say(f"[Shop] {vendor.name} doesn't sell {text.split(None, 1)[1]!r}. Say !shop for the list.")]
@@ -881,7 +959,14 @@ class TurbineHandshakeHandler:
         if session.zone_transfer is not None:
             from .store_delivery import build_store_delivery
 
-            subs = build_store_delivery(cs, item.template, session.zone_transfer.char_iid, turbine_server_time())
+            subs = build_store_delivery(
+                cs,
+                item.template,
+                session.zone_transfer.char_iid,
+                turbine_server_time(),
+                item_name=item.name,
+                price=item.price,
+            )
             if not subs:
                 return [say(f"[Shop] Couldn't make {item.name}.")]
             out.append(pack_combat_sub_objects(session, subs))
@@ -1376,6 +1461,12 @@ class TurbineHandshakeHandler:
 
                             if create_21_payload is not None:
                                 spec = parse_create_character_21(create_21_payload)
+                                name_check = self._name_validator().validate_character_name(spec.name)
+                                if not name_check.valid and not self.quiet:
+                                    print(
+                                        f"  [CHARGEN:WORLD] Name rule notice for {spec.name!r}: {name_check.reason} "
+                                        f"(allowed in offline mode)"
+                                    )
                                 char_iid = struct.pack("<II", 0x000814E0 + session.next_char_id, 0x022A0000)
                                 session.next_char_id += 1
                                 msg_id = session.next_roster_msg_id
@@ -2020,7 +2111,8 @@ class TurbineHandshakeHandler:
                                 if not low.startswith(("!", "/")):
                                     from .coop_world import relay_say_chat
 
-                                    self.coop_outbound.extend(relay_say_chat(self.sessions_by_id.values(), session, say_text))
+                                    filtered_say = self._name_validator().filter_chat_text(say_text)
+                                    self.coop_outbound.extend(relay_say_chat(self.sessions_by_id.values(), session, filtered_say))
                                 if (low.startswith("!tp ") or low.startswith("/tp ")) and session.zone_transfer is not None:
                                     target_q = say_text.split(None, 1)[1].strip()
                                     resolved = resolve_zone_alias(target_q)
@@ -2085,8 +2177,51 @@ class TurbineHandshakeHandler:
                                             msg_counter=combat_st.next_msg_seq(),
                                         )
                                     )
-                                elif (low == "!shop" or low.startswith("!buy ")) and combat_st is not None:
+                                elif (low == "!shop" or low.startswith("!buy ") or low.startswith("!sell ")) and combat_st is not None:
                                     replies.extend(self._vendor_command(session, combat_st, say_text))
+                                elif low in ("!inv", "/inv", "!bag", "/bag") and combat_st is not None:
+                                    for line in combat_st.inventory_lines():
+                                        replies.append(
+                                            build_server_chat_packet(
+                                                session,
+                                                line,
+                                                seq_u16=combat_st.next_chat_seq(),
+                                                msg_counter=combat_st.next_msg_seq(),
+                                            )
+                                        )
+                                elif low in ("!buffs", "/buffs") and combat_st is not None:
+                                    for line in combat_st.buff_lines():
+                                        replies.append(
+                                            build_server_chat_packet(
+                                                session,
+                                                line,
+                                                seq_u16=combat_st.next_chat_seq(),
+                                                msg_counter=combat_st.next_msg_seq(),
+                                            )
+                                        )
+                                elif low in ("!quest", "/quest") and combat_st is not None:
+                                    q_msg = (
+                                        f"[Quest] {session.quest_runner.status()}"
+                                        if session.quest_runner is not None
+                                        else f"[Quest] No active scripted quest in {combat_st.zone_slug}."
+                                    )
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            q_msg,
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
+                                elif low in ("!help", "/help") and combat_st is not None:
+                                    replies.append(
+                                        build_server_chat_packet(
+                                            session,
+                                            "[Offline] Commands: !stats | !inv | !buffs | !quest | !rest | !shop | !buy <item> | !sell <item> | !tp <zone> | !zones",
+                                            seq_u16=combat_st.next_chat_seq(),
+                                            msg_counter=combat_st.next_msg_seq(),
+                                        )
+                                    )
                                 elif low in ("!zones", "/zones") and combat_st is not None:
                                     replies.append(
                                         build_server_chat_packet(
