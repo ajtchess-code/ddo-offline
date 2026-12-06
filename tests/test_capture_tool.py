@@ -19,6 +19,19 @@ from ddo_offline.turbine_protocol import ACTION_DATA, TurbineHeader
 
 
 class QuestCaptureTests(unittest.TestCase):
+    def test_cannith_crystal_objective_counter_in_recorded_responses(self):
+        from ddo_offline.quest_script import load_quest_script
+
+        script = load_quest_script("the_cannith_crystal")
+        remaining = []
+        for beat in script["beats"]:
+            for entry in beat.get("response", []):
+                for h, d in entry["pieces"]:
+                    message = decode_ui_message(bytes.fromhex(h), bytes.fromhex(d))
+                    if message and "cultists_remaining" in message:
+                        remaining.append(message["cultists_remaining"])
+        self.assertEqual(remaining, list(range(14, 0, -1)))
+
     def test_quest_update_reports_the_same_quest_on_bestow_and_turn_in(self):
         bestow = bytes.fromhex("007300b5831400000001000000000000003529007001000000b1b60070")
         complete = bytes.fromhex("007300b5831400000001000000010000003529007000000000b1b60070")

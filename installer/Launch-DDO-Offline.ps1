@@ -365,7 +365,7 @@ $patchCanvas.Add_Paint({
         $g.DrawString($stClip, $F_REG, $fg, 78, $y + 2)
 
         # Classic white-track green-fill cell on right
-        $cellR = New-Object System.Drawing.Rectangle(224, $y + 1, 78, $rowH - 2)
+        $cellR = [System.Drawing.Rectangle]::new(224, ($y + 1), 78, ($rowH - 2))
         $g.FillRectangle([System.Drawing.Brushes]::White, $cellR)
         $fillW = [int]($cellR.Width * ([Math]::Min(100, [Math]::Max(0, $row.Pct)) / 100.0))
         if ($fillW -gt 0) {
@@ -623,8 +623,8 @@ $btnPlay.Add_Click({
 })
 
 $form.Add_Shown({
-    $splash.Close()
-    $splash.Dispose()
+    # Keep the splash alive until the modal launcher loop exits.
+    $splash.Hide()
     $form.WindowState = "Normal"
     $form.TopMost = $true
     $form.Activate()
@@ -637,4 +637,8 @@ $form.Add_Shown({
     }
 })
 
-[void]$form.ShowDialog()
+try {
+    [void]$form.ShowDialog()
+} finally {
+    $splash.Dispose()
+}

@@ -90,6 +90,75 @@ class DatFileEntry:
         return f"0x{self.did:08X}"
 
 
+@dataclass(frozen=True)
+class DatVolume:
+    guid: str
+    index: int
+    count: int
+
+
+def parse_dat_volume(data: bytes) -> Optional[DatVolume]:
+    """Decode the shared archive GUID and volume numbering in DID 0xFFFF0005."""
+    from uuid import UUID
+
+    if len(data) != 24:
+        return None
+    guid, index, count = struct.unpack("<16sII", data)
+    if index >= count:
+        return None
+    return DatVolume(str(UUID(bytes_le=guid)), index, count)
+
+
+@dataclass(frozen=True)
+class DatIterationHistory:
+    iteration: int
+    entries: tuple[tuple[int, bytes], ...]
+
+
+@dataclass(frozen=True)
+class DatAuxIterationHistory:
+    header_words: tuple[int, int, int]
+    unlisted_ranges: tuple[range, ...]
+    entries: tuple[tuple[int, bytes], ...]
+
+
+def parse_dat_aux_iteration_history(data: bytes) -> Optional[DatAuxIterationHistory]:
+    """Decode the observed auxiliary form of DID 0xFFFF0001."""
+    count = 11
+    history_offset = len(data) - 4 - 12 * count
+    if history_offset < 12 or history_offset % 4:
+        return None
+    header = struct.unpack_from("<iiI", data)
+    if header[1] >= 0 or header[2] != 1 or struct.unpack_from("<I", data, history_offset)[0] != count:
+        return None
+    words = iter(word for word, in struct.iter_unpack("<i", memoryview(data)[12:history_offset]))
+    ranges = []
+    for word in words:
+        size = -word if word < 0 else 1
+        start = next(words, -1) if word < 0 else word
+        if start < 0 or (ranges and start < ranges[-1].stop):
+            return None
+        ranges.append(range(start, start + size))
+    entries = tuple(struct.iter_unpack("<I8s", memoryview(data)[history_offset + 4:]))
+    if any(a[0] >= b[0] for a, b in zip(entries, entries[1:])):
+        return None
+    return DatAuxIterationHistory(header, tuple(ranges), entries)
+
+
+def parse_dat_iteration_history(data: bytes) -> Optional[DatIterationHistory]:
+    """Decode the primary-volume iteration history in DID 0xFFFF0001."""
+    if len(data) < 16:
+        return None
+    iteration, negated, marker, count = struct.unpack_from("<iiII", data)
+    if iteration < 0 or negated != -iteration or marker != 1 or len(data) != 16 + 12 * count:
+        return None
+    entries = tuple(struct.iter_unpack("<I8s", memoryview(data)[16:]))
+    if entries and (entries[-1][0] != iteration
+                    or any(a[0] >= b[0] for a, b in zip(entries, entries[1:]))):
+        return None
+    return DatIterationHistory(iteration, entries)
+
+
 class DatFormatError(ValueError):
     """Raised when a .dat file does not match expected Turbine binary structures."""
 

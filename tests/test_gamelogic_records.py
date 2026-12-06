@@ -2,7 +2,13 @@ import struct
 
 from ddo_offline.gamelogic_records import (
     WLIB_MARKER,
+    QuestPayloadPrefix,
+    QuestSlotTable,
+    QuestTemplateSection,
     parse_entity_desc,
+    parse_quest_dungeon_events,
+    parse_quest_payload_prefix,
+    parse_quest_slot_table,
     parse_template_header,
     parse_wlib,
     script_graph_text,
@@ -26,6 +32,132 @@ def test_template_header_kind_and_links():
     data = struct.pack("<II", 0x7000D62D, 1254) + bytes([2, 1]) + struct.pack("<II", 67, 0x7000D62E) + b"\0" * 8
     h = parse_template_header(data)
     assert h.package == 1254 and h.kind == "effect" and h.links == [0x7000D62E]
+
+
+def test_quest_template_section():
+    prefix = bytes.fromhex("35 29 00 70 67 01 00 00 02 00 00 00 00")
+    ids = tuple(range(128))
+    for count, expected_ids in ((b"\x03", (0, 3, 4)), (b"\x80\x80", ids)):
+        body = count + struct.pack(f"<{len(expected_ids)}I", *expected_ids) + b"\xaa\xff"
+        data = prefix + struct.pack("<I", len(body)) + body + b"\x00\x00"
+        header = parse_template_header(data)
+        assert header.kind == "quest"
+        assert header.quest_section.slot_ids == expected_ids
+        assert header.quest_section.payload_offset == len(data) - 4
+        assert header.quest_section.payload_size == 2
+        assert parse_template_header(data[:-1]).quest_section is None
+
+
+def test_quest_payload_prefix():
+    common = bytes.fromhex(
+        "67 01 02 00 a3 2c 08 09 01 83 6a ba 04 01 00 00 00 00 67 01 03 00 00 00"
+    )
+    for extra in ((), ((0x0FA32C09, 2), (0x05DC64CD, 0x82))):
+        start = struct.pack("<H", 2 if extra else 1)
+        if extra:
+            start += struct.pack("<HH", 1386, len(extra))
+            start += b"".join(struct.pack("<IB", *entry) for entry in extra)
+        body = start + common + struct.pack("<I", 4) + b"\xaa"
+        section = QuestTemplateSection((0, 3, 4), 0, len(body))
+        prefix = parse_quest_payload_prefix(body, section)
+        assert prefix.extra_entries == extra
+        assert prefix.max_slot_id == 4
+        assert prefix.remaining_offset == len(body) - 1
+        assert parse_quest_payload_prefix(body[:-2], section) is None
+
+
+def test_quest_slot_table():
+    slots = tuple(range(128))
+    entries = tuple((16, slot) for slot in slots)
+    data = bytes.fromhex("00 00 00 00 10 00 03 80 80")
+    data += b"".join(struct.pack("<II", *entry) for entry in entries)
+    prefix = QuestPayloadPrefix((), 127, 0)
+    section = QuestTemplateSection(slots, 0, len(data))
+    table = parse_quest_slot_table(data, section, prefix)
+    assert table.tag == 3
+    assert table.entries == entries
+    assert table.remaining_offset == len(data)
+    assert parse_quest_slot_table(data[:-1], section, prefix) is None
+    assert parse_quest_slot_table(data, QuestTemplateSection(slots[:-1], 0, len(data)), prefix) is None
+
+
+def test_quest_dungeon_event_agrees_with_slot_table():
+    body = bytearray(58)
+    body[4:10] = bytes.fromhex("6a 05 ff ff ff ff")
+    struct.pack_into("<I", body, 38, 0x70009F8C)
+    struct.pack_into("<I", body, 54, 2)
+    section = QuestTemplateSection((0, 4), 0, len(body))
+    table = QuestSlotTable(1, ((2, 4),), 0)
+    event, = parse_quest_dungeon_events(bytes(body), section, table)
+    assert (event.slot_id, event.event_id, event.source_did, event.offset) == (4, 2, 0x70009F8C, 4)
+    assert parse_quest_dungeon_events(bytes(body), section, QuestSlotTable(1, ((13, 4),), 0)) is None
+
+
+def test_quest_event_destination_and_keywords():
+    body = bytearray(66)
+    body[:6] = bytes.fromhex("6a 05 ff ff ff ff")
+    struct.pack_into("<I", body, 50, 16)
+    body += bytes.fromhex("6d 00 00 03 1e 12 00 10 1e 12 00 10 9d 27 00 70")
+    body += bytes.fromhex("8f 20 00 10 8f 20 00 10 09") + b"null_null"
+    body += bytes.fromhex("d2 1c 00 10 d2 1c 00 10 00")
+    body += bytes.fromhex("00 00 00 00 97 00 05") + "*boss".encode("utf-16-le")
+    section = QuestTemplateSection((4,), 0, len(body))
+    event, = parse_quest_dungeon_events(bytes(body), section, QuestSlotTable(1, ((16, 4),), 0))
+    assert event.destination_did == 0x7000279D
+    assert event.source_keyword == "*boss"
+    assert event.scripted_event_keyword == "null_null"
+    assert event.tagged_fields == {0x1000121E: 0x7000279D, 0x1000208F: "null_null", 0x10001CD2: 0}
+    assert event.delete_npc_on_arrival is False
+    body[74] ^= 1  # Break the duplicated tag.
+    invalid, = parse_quest_dungeon_events(bytes(body), section, QuestSlotTable(1, ((16, 4),), 0))
+    assert invalid.tagged_fields is None
+
+
+def test_quest_event_number_and_description_reference():
+    # Storehouse Templar description reference from 0x70002CE4.
+    body = bytearray(66)
+    body[:6] = bytes.fromhex("6a 05 ff ff ff ff")
+    struct.pack_into("<I", body, 6, 6)
+    struct.pack_into("<i", body, 14, 3)
+    struct.pack_into("<I", body, 50, 2)
+    struct.pack_into("<I", body, 54, 8)
+    body += bytes.fromhex("7f 00 00 81 b1 83 0b 4e 1d 00 25")
+    event, = parse_quest_dungeon_events(
+        bytes(body), QuestTemplateSection((4, 6, 8, 9), 0, len(body)), QuestSlotTable(1, ((2, 4),), 0)
+    )
+    assert event.event_number == 3
+    assert (event.header_slot_ref, event.last_slot_before_next_event) == (6, 8)
+    assert event.description_token_id == 0x0B83B181
+    assert event.description_table_did == 0x25001D4E
+
+
+def test_quest_event_text_slots():
+    body = bytearray(66)
+    body[:6] = bytes.fromhex("6a 05 ff ff ff ff")
+    struct.pack_into("<I", body, 50, 13)
+    struct.pack_into("<I", body, 54, 19)
+    body += bytes.fromhex("7f 00 00 51 ef 64 01 4e 1d 00 25 00 01 00 00 00 00 00")
+    body += bytes.fromhex("7f 00 00 61 40 6c 0f 4e 1d 00 25 00 01 00 00 00 00 00")
+    body += bytes.fromhex("97 00 00")
+    table = QuestSlotTable(1, ((13, 14),), 0)
+    section = QuestTemplateSection((14, 16, 17, 18, 19, 20), 0, len(body))
+    event, = parse_quest_dungeon_events(bytes(body), section, table)
+    assert [(ref.slot_id, ref.token_id) for ref in event.text_slots] == [(17, 0x0164EF51), (18, 0x0F6C4061)]
+
+
+def test_quest_event_inline_text_slot():
+    body = bytearray(66)
+    body[:6] = bytes.fromhex("6a 05 ff ff ff ff")
+    struct.pack_into("<I", body, 50, 13)
+    struct.pack_into("<I", body, 54, 44)
+    text = "A" * 127
+    body += bytes.fromhex("7f 00 01 7f") + text.encode("utf-16-le")
+    body += bytes.fromhex("00 01 00 00 00 00 00 97 00 00")
+    table = QuestSlotTable(1, ((13, 40),), 0)
+    section = QuestTemplateSection((40, 42, 43, 44, 45), 0, len(body))
+    event, = parse_quest_dungeon_events(bytes(body), section, table)
+    ref, = event.text_slots
+    assert (ref.slot_id, ref.text, ref.token_id, ref.table_did) == (43, text, None, None)
 
 
 def test_entity_desc_with_controller():

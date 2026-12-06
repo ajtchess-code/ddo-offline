@@ -305,6 +305,15 @@ def decode_ui_message(header: bytes, data: bytes) -> Optional[dict[str, Any]]:
         end = 9 + out["length"]
         if out["length"] >= 8 and end <= len(data):
             out["npc_iid"] = data[end - 8 : end].hex()
+    if (
+        mtype == 0x41
+        and data[:9] == bytes.fromhex("004100b583d1010000")
+        and len(data) == 436
+        and data[97:105] == bytes.fromhex("51ef64012e1a0025")
+        and data[143:151] == bytes.fromhex("b120bf0d2e1a0025")
+    ):
+        # The Cannith Crystal's recorded Korthos Hall objective layout.
+        out["cultists_remaining"] = struct.unpack_from("<I", data, 135)[0]
     return out
 
 

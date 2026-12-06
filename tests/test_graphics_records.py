@@ -55,6 +55,87 @@ def test_sound_material_texture():
     assert tex.levels == [0x4100443B, 0x4100443C] and tex.extra == struct.pack("<II", 0, 15)
 
 
+def test_render_texture_flag_and_six_surface_levels():
+    footer = struct.pack("<II", 0, 15)
+    flagged = struct.pack("<IBI", 0x400010C6, 2, 0x101) + struct.pack("<I", 0x4100A9A4)
+    ordinary = G.parse_render_texture(flagged + footer)
+    assert ordinary.levels == [0x4100A9A4]
+    assert ordinary.level_flags == 1
+
+    ids = tuple(range(0x41000001, 0x4100000D))
+    cube = struct.pack("<IBI12I", 0x400000A8, 4, 2, *ids)
+    texture = G.parse_render_texture(cube + footer)
+    assert texture.levels == list(ids)
+    assert texture.surfaces_per_level == 6 and texture.extra == footer
+    assert G.parse_render_texture(cube[:-1]) is None
+
+
+def test_material_modifier_extended_float_block():
+    footer = bytes(5)
+    data = struct.pack("<IIIHII10f", 0x300035B9, 1, 1043, 1000, 64, 10, *range(10))
+    data += footer + struct.pack("<I4f", 2, 1, 100, 2, 200) + footer
+    modifier, = G.parse_material_modifiers(data)
+    assert modifier.component_count == 10
+    assert modifier.value == tuple(range(10))
+    assert modifier.extra_pairs == ((1, 100), (2, 200))
+    assert G.parse_material_modifiers(data[:-1]) is None
+
+
+def test_region_description_preserves_table_permutations():
+    data = bytearray(124)
+    struct.pack_into("<III", data, 0, 0x0F000002, 3, 0x41000000)
+    links = (0x11000002, 0x12000003, 0x14000003, 0x15000002,
+             0x16000003, 0x17000003, 0x18000003, 0x19000003)
+    for offset, link in zip((54, 64, 74, 84, 94, 104, 114, 120), links):
+        struct.pack_into("<I", data, offset, link)
+    record = G.parse_region_description(bytes(data))
+    assert record.region == 3 and record.linked_tables == links
+    assert G.parse_region_description(bytes(data[:-1])) is None
+
+
+def test_regional_sky_table_has_repeated_property_ids():
+    data = struct.pack("<IIBBIIIBI", 0x18000000, 0, 1, 5, 1911, 1911, 267, 1, 2)
+    data += struct.pack("<4I", 1911, 0x10000010, 1911, 0x10000014)
+    record = G.parse_regional_local_sky(data + b"tail")
+    assert record.default_sky == 267
+    assert record.sky_values == (0x10000010, 0x10000014)
+    assert record.remaining == b"tail"
+    assert G.parse_regional_local_sky(data[:-1]) is None
+
+
+def test_regional_properties_decode_density_and_area_templates():
+    data = struct.pack("<IIBB", 0x18000000, 0, 1, 2)
+    data += struct.pack("<IIIBIIf", 59, 59, 258, 0, 1, 59, 2.5)
+    data += struct.pack("<IIIBIII", 1601, 1601, 521, 1, 1, 1601, 0x7000279D)
+    density, areas = G.parse_regional_properties(data)
+    assert (density.property_id, density.values) == (59, (2.5,))
+    assert (areas.property_id, areas.values) == (1601, (0x7000279D,))
+    assert G.parse_regional_properties(data + b"tail") is None
+    assert G.parse_regional_properties(data[:-1]) is None
+
+
+def test_water_description_links_material_and_entity():
+    header = struct.pack("<I", 0x16000000) + bytes(18) + bytes([1])
+    row = struct.pack("<IBI16sIf", 2, 0, 0x31000F77, bytes(16), 0x47001B5D, 24)
+    record = G.parse_water_description(header + row)
+    entry, = record.materials
+    assert (entry.key, entry.material_did, entry.entity_description_did, entry.value) == (
+        2, 0x31000F77, 0x47001B5D, 24,
+    )
+    assert G.parse_water_description(header + row[:-1]) is None
+
+
+def test_terrain_material_labels_and_texture_links():
+    name = b"Vale_Cliff_Top"
+    entry = struct.pack("<IB", 0, len(name)) + name
+    entry += struct.pack("<IIff", 328, 0x40000CFF, 0.125, 0.25) + b"\0" * 54
+    data = struct.pack("<II", 0x19000000, 1) + entry
+    material, = G.parse_terrain_materials(data)
+    assert (material.key, material.name, material.texture_did) == (0, "Vale_Cliff_Top", 0x40000CFF)
+    assert material.scale_values == (0.125, 0.25)
+    assert G.parse_terrain_materials(data[:8]) is None
+
+
 def test_places_table():
     head = struct.pack("<II", 0x0E000006, 2)
     with_rot = bytes([0x7B, 1, 0x01, 0x35]) + struct.pack("<H", 14) + struct.pack("<3f", -38.1, -44.7, -232.1)
@@ -65,3 +146,17 @@ def test_places_table():
     assert [(p.region, p.landblock, p.room, p.template) for p in places] == [
         (1, (0x01, 0x35), 14, 0x70005FD0), (2, (0x02, 0x93), 0, 0x70005FCD)]
     assert abs(places[0].rotation[0] - 0.92) < 1e-6 and places[1].rotation == (1.0, 0.0, 0.0, 0.0)
+
+def test_korthos_map_block_area_index_uses_two_little_endian_bytes():
+    data = bytes.fromhex("8b 67 11 80 10 00 00 00 00 00 00 00 35 02 00 00 00 61 01 06 00 00 15 00")
+    block = G.parse_map_block(data)
+    assert (block.region, block.landblock, block.area_index) == (1, (0x67, 0x8B), 353)
+    assert (block.water_key, block.water_height_byte) == (2, 53)
+    assert abs(block.water_height_m - 207.84313725490196) < 1e-8
+    water = G.WaterDescription(0x16000000, b"", (
+        G.WaterMaterial(2, 0, 0x31000F77, bytes(16), 0x47001B5D, 24.0),
+    ))
+    assert G.map_block_water_material(block, water).material_did == 0x31000F77
+    area = G.RegionalProperty(1601, 521, 1, (0x70000000,) * 353 + (0x7000B568,))
+    assert G.map_block_area_did(block, area) == 0x7000B568
+    assert G.map_block_area_did(block, G.RegionalProperty(1601, 521, 1, ())) is None

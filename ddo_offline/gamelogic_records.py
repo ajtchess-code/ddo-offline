@@ -53,10 +53,19 @@ PACKAGE_KINDS: dict[int, str] = {
 
 
 @dataclass
+class QuestTemplateSection:
+    slot_ids: tuple[int, ...]
+    payload_offset: int
+    payload_size: int
+
+
+@dataclass
 class TemplateHeader:
     did: int
     package: int
     links: list[int] = field(default_factory=list)  # other templates this one depends on
+
+    quest_section: Optional[QuestTemplateSection] = None
 
     @property
     def kind(self) -> str:
@@ -64,11 +73,13 @@ class TemplateHeader:
 
 
 def parse_template_header(data: bytes) -> Optional[TemplateHeader]:
-    """0x70 record: u32 did, u32 script package, u8 2, u8 n, then n links. Only links to other
-    templates (kind 67, a 0x70 id) are read; the rest of the record isn't decoded."""
+    """0x70 record: u32 did, u32 script package, u8 2, u8 n, then n links. Reads template links
+    (kind 67) and the slot directory in package-359 quest headers."""
     if len(data) < 10:
         return None
     did, package = struct.unpack_from("<II", data, 0)
+    if package == 359:
+        return TemplateHeader(did, package, quest_section=_parse_quest_template_section(data))
     links = []
     n = data[9]
     pos = 10
@@ -80,6 +91,289 @@ def parse_template_header(data: bytes) -> Optional[TemplateHeader]:
             links.append(ref)
         pos += 8
     return TemplateHeader(did, package, links)
+
+
+def _parse_quest_template_section(data: bytes) -> Optional[QuestTemplateSection]:
+    # The section starts with a packed count and a table of little-endian IDs.
+    if len(data) < 20 or data[8:13] != b"\x02\x00\x00\x00\x00":
+        return None
+    (size,) = struct.unpack_from("<I", data, 13)
+    end = 17 + size
+    if end != len(data) - 2 or data[end:] != b"\x00\x00":
+        return None
+    if size < (2 if data[17] & 0x80 else 1):
+        return None
+    count, offset = _read_varint(data, 17)
+    payload_offset = offset + count * 4
+    if payload_offset > end:
+        return None
+    ids = struct.unpack_from(f"<{count}I", data, offset)
+    return QuestTemplateSection(ids, payload_offset, end - payload_offset)
+
+
+@dataclass
+class QuestPayloadPrefix:
+    extra_entries: tuple[tuple[int, int], ...]
+    max_slot_id: int
+    remaining_offset: int
+
+
+# Fixed package-359 block shared by both observed payload variants.
+_QUEST_PACKAGE_BLOCK = bytes.fromhex(
+    "67 01 02 00 a3 2c 08 09 01 83 6a ba 04 01 00 00 00 00 67 01 03 00 00 00"
+)
+
+
+def parse_quest_payload_prefix(data: bytes, section: QuestTemplateSection) -> Optional[QuestPayloadPrefix]:
+    """Read the two observed prefixes, leaving entry semantics and the following body opaque."""
+    offset = section.payload_offset
+    end = offset + section.payload_size
+    if end > len(data) or offset + 2 > end or not section.slot_ids:
+        return None
+    (variant,) = struct.unpack_from("<H", data, offset)
+    offset += 2
+    entries = ()
+    if variant == 2:
+        if offset + 4 > end:
+            return None
+        tag, count = struct.unpack_from("<HH", data, offset)
+        offset += 4
+        entries_end = offset + count * 5
+        if tag != 1386 or entries_end > end:
+            return None
+        entries = tuple(struct.iter_unpack("<IB", data[offset:entries_end]))
+        offset = entries_end
+    elif variant != 1:
+        return None
+
+    block_end = offset + len(_QUEST_PACKAGE_BLOCK)
+    if block_end + 4 > end or data[offset:block_end] != _QUEST_PACKAGE_BLOCK:
+        return None
+    (max_slot_id,) = struct.unpack_from("<I", data, block_end)
+    if max_slot_id != max(section.slot_ids):
+        return None
+    return QuestPayloadPrefix(entries, max_slot_id, block_end + 4)
+
+
+@dataclass
+class QuestSlotTable:
+    tag: int
+    entries: tuple[tuple[int, int], ...]  # (code, slot ID)
+    remaining_offset: int
+
+
+def parse_quest_slot_table(
+    data: bytes, section: QuestTemplateSection, prefix: QuestPayloadPrefix
+) -> Optional[QuestSlotTable]:
+    """Read the slot cross-reference table after the package prefix."""
+    offset = prefix.remaining_offset
+    end = section.payload_offset + section.payload_size
+    if end > len(data) or offset + 8 > end:
+        return None
+    if data[offset:offset + 6] != b"\x00\x00\x00\x00\x10\x00":
+        return None
+    tag = data[offset + 6]
+    count_offset = offset + 7
+    count_size = 2 if data[count_offset] & 0x80 else 1
+    if count_offset + count_size > end:
+        return None
+    count, start = _read_varint(data, count_offset)
+    table_end = start + count * 8
+    if table_end > end:
+        return None
+    entries = tuple(struct.iter_unpack("<II", data[start:table_end]))
+    valid_slots = set(section.slot_ids)
+    if any(slot not in valid_slots for _, slot in entries):
+        return None
+    return QuestSlotTable(tag, entries, table_end)
+
+
+@dataclass
+class QuestEventTextSlot:
+    slot_id: int
+    token_id: Optional[int] = None
+    table_did: Optional[int] = None
+    text: Optional[str] = None
+
+
+@dataclass
+class QuestDungeonEvent:
+    slot_id: int
+    event_id: int
+    source_did: Optional[int]
+    offset: int
+    destination_did: Optional[int] = None
+    source_keyword: Optional[str] = None
+    scripted_event_keyword: Optional[str] = None
+    event_number: Optional[int] = None
+    header_slot_ref: Optional[int] = None
+    last_slot_before_next_event: Optional[int] = None
+    description_token_id: Optional[int] = None
+    description_table_did: Optional[int] = None
+    text_slots: list[QuestEventTextSlot] = field(default_factory=list)
+    tagged_fields: Optional[dict[int, int | str]] = None
+    delete_npc_on_arrival: Optional[bool] = None
+
+
+def _event_tag_value(data: bytes, tag: bytes, width: int) -> Optional[str]:
+    offset = data.find(tag)
+    if offset < 0:
+        return None
+    offset += len(tag)
+    if offset >= len(data) or (data[offset] & 0x80 and offset + 1 >= len(data)):
+        return None
+    count, start = _read_varint(data, offset)
+    end = start + width * count
+    if not count or end > len(data):
+        return None
+    encoding = "utf-16-le" if width == 2 else "utf-8"
+    try:
+        text = data[start:end].decode(encoding)
+    except UnicodeDecodeError:
+        return None
+    return text if text.isprintable() else None
+
+
+def _read_event_tagged_block(tail: bytes) -> Optional[tuple[dict[int, int | str], int]]:
+    if len(tail) < 4 or tail[:3] != b"\x6d\x00\x00":
+        return None
+    if tail[3] & 0x80 and len(tail) < 5:
+        return None
+    count, offset = _read_varint(tail, 3)
+    fields: dict[int, int | str] = {}
+    for _ in range(count):
+        if offset + 8 > len(tail):
+            return None
+        tag, duplicate = struct.unpack_from("<II", tail, offset)
+        offset += 8
+        if tag != duplicate or tag in fields:
+            return None
+        if tag == 0x1000208F:
+            if offset >= len(tail) or (tail[offset] & 0x80 and offset + 1 >= len(tail)):
+                return None
+            size, start = _read_varint(tail, offset)
+            offset = start + size
+            if offset > len(tail):
+                return None
+            try:
+                fields[tag] = tail[start:offset].decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+            continue
+        width = {0x10005EAA: 4, 0x1000121E: 4, 0x10001CD2: 1}.get(tag)
+        if width is None or offset + width > len(tail):
+            return None
+        fields[tag] = int.from_bytes(tail[offset:offset + width], "little")
+        offset += width
+    end = offset + 4
+    if tail[offset:end] != bytes(4) or tail[end:end + 2] not in (b"\x7f\x00", b"\x97\x00"):
+        return None
+    return fields, end
+
+
+def _read_event_text_slots(tail: bytes, event: QuestDungeonEvent) -> list[QuestEventTextSlot]:
+    last_slot = event.last_slot_before_next_event
+    first_slot = event.slot_id + 3
+    if last_slot is None or last_slot <= first_slot:
+        return []
+
+    # The text records are consecutive and precede the keyword.
+    start = tail.find(b"\x7f\x00")
+    if start < 0:
+        return []
+    footer = b"\x00\x01\x00\x00\x00\x00\x00"
+    slots = []
+    for slot in range(first_slot, last_slot):
+        if start + 3 > len(tail) or tail[start:start + 2] != b"\x7f\x00":
+            return []
+        flag = tail[start + 2]
+        value = start + 3
+        if flag == 0 and value + 8 <= len(tail):
+            token, table_did = struct.unpack_from("<II", tail, value)
+            if table_did >> 24 != 0x25:
+                return []
+            value_end = value + 8
+            entry = QuestEventTextSlot(slot, token, table_did)
+        elif flag == 1 and value < len(tail):
+            if tail[value] & 0x80 and value + 1 >= len(tail):
+                return []
+            count, text_start = _read_varint(tail, value)
+            value_end = text_start + count * 2
+            try:
+                text = tail[text_start:value_end].decode("utf-16-le")
+            except UnicodeDecodeError:
+                return []
+            entry = QuestEventTextSlot(slot, text=text)
+        else:
+            return []
+        start = value_end + len(footer)
+        if tail[value_end:start] != footer:
+            return []
+        slots.append(entry)
+    return slots if tail[start:start + 2] == b"\x97\x00" else []
+
+
+def parse_quest_dungeon_events(
+    data: bytes, section: QuestTemplateSection, table: QuestSlotTable
+) -> Optional[list[QuestDungeonEvent]]:
+    """Locate event records and cross-check their order and IDs against the slot table."""
+    end = section.payload_offset + section.payload_size
+    if end > len(data):
+        return None
+    marker = b"\x6a\x05\xff\xff\xff\xff"
+    offset = table.remaining_offset
+    events = []
+    for event_id, slot_id in table.entries:
+        start = data.find(marker, offset, end)
+        if start < 0 or start + 54 > end:
+            return None
+        (source_did,) = struct.unpack_from("<I", data, start + 34)
+        (observed_event_id,) = struct.unpack_from("<I", data, start + 50)
+        if observed_event_id != event_id:
+            return None
+        (header_slot_ref,) = struct.unpack_from("<I", data, start + 6)
+        (number,) = struct.unpack_from("<i", data, start + 14)
+        last_slot = None
+        if start + 58 <= end:
+            (last_slot,) = struct.unpack_from("<I", data, start + 54)
+        events.append(QuestDungeonEvent(
+            slot_id, event_id, source_did or None, start,
+            event_number=number if number >= 0 else None,
+            header_slot_ref=header_slot_ref if header_slot_ref == slot_id + 2 else None,
+            last_slot_before_next_event=last_slot,
+        ))
+        offset = start + 54
+    if data.find(marker, offset, end) >= 0:
+        return None
+    # Search only within this event. Some companion values are omitted from the header.
+    for index, event in enumerate(events):
+        next_offset = events[index + 1].offset if index + 1 < len(events) else end
+        next_slot = events[index + 1].slot_id if index + 1 < len(events) else max(section.slot_ids)
+        if event.last_slot_before_next_event != next_slot - 1:
+            event.last_slot_before_next_event = None
+        tail = data[event.offset + 66:next_offset]
+        tagged = _read_event_tagged_block(tail)
+        if tagged is not None:
+            event.tagged_fields, tagged_end = tagged
+            destination = event.tagged_fields.get(0x1000121E)
+            if isinstance(destination, int) and destination >> 24 == 0x70:
+                event.destination_did = destination
+            keyword = event.tagged_fields.get(0x1000208F)
+            if isinstance(keyword, str):
+                event.scripted_event_keyword = keyword
+            delete_on_arrival = event.tagged_fields.get(0x10001CD2)
+            if delete_on_arrival in (0, 1):
+                event.delete_npc_on_arrival = bool(delete_on_arrival)
+            tail = tail[tagged_end:]
+        description_offset = tail.find(b"\x7f\x00\x00")
+        if description_offset >= 0 and description_offset + 11 <= len(tail):
+            token, table_did = struct.unpack_from("<II", tail, description_offset + 3)
+            if table_did >> 24 == 0x25:
+                event.description_token_id = token
+                event.description_table_did = table_did
+        event.text_slots = _read_event_text_slots(tail, event)
+        event.source_keyword = _event_tag_value(tail, b"\x97\x00", 2)
+    return events
 
 
 def parse_property_record(data: bytes, prop_defs: dict, string_lookup=None, enum_lookup=None) -> dict[str, Any]:

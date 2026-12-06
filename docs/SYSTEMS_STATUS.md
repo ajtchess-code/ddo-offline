@@ -86,6 +86,16 @@ that session.
 | 2886.118–2886.131 | Completion and submission | The completion exchange includes `0x83B5/0x73` with `[1, 1, 0x70002935, 0, 0x7000B6B1]`. The client submits the container IID via `0x86F6/0x05`, followed by a zero IID call. |
 
 The capture decoder emits these quest state and reward container fields.
+The Cannith Crystal's `0x83B5/0x41` objective snapshot with a 465-byte
+declared body carries the remaining cultist count as a little-endian u32 at
+packet-body offset 135. The packaged fixture preserves the countdown from
+14 through 1. The live capture records a death just before each observed
+decrement. Eight of the fourteen death IIDs resolve from create packets to
+Devourer Minion (`0x7000B82C`) or Devourer Acolyte (`0x7000B82F`).
+The DAT completion condition requires 15 deaths and identifies a different
+source DID (`0x7000291F`) and keyword (`*brigand`). The captured variants
+are not listed in that source template's difficulty substitutions. The
+instance binding from live cultist templates to that event is still open.
 The same state-word pairs occur in this session for Heyton's Rest
 (bestowed at 1283.372, completed at 2054.068) and The Storehouse's Secret
 (bestowed at 2062.507, completed at 2529.102), with their own quest and bestower IDs.
