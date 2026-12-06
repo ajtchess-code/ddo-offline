@@ -21,8 +21,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("DDO Offline Open-Source Contributors")]
 [assembly: AssemblyProduct("Dungeons & Dragons Online - Offline Edition")]
 [assembly: AssemblyCopyright("GNU General Public License v3.0 (GPL-3.0-or-later)")]
-[assembly: AssemblyVersion("0.2.2.0")]
-[assembly: AssemblyFileVersion("0.2.2.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace DdoOfflineLauncher
 {
@@ -1681,7 +1681,7 @@ namespace DdoOfflineLauncher
                 {
                     using (var wc = new WebClient())
                     {
-                        wc.Headers.Add("User-Agent", "ddo-offline-launcher/0.2.2");
+                        wc.Headers.Add("User-Agent", "ddo-offline-launcher/0.3.0");
                         wc.Headers.Add("Accept", "application/vnd.github+json");
                         string json = wc.DownloadString("https://api.github.com/repos/" + Repo + "/commits?per_page=6");
                         var matches = Regex.Matches(json, "\"sha\"\\s*:\\s*\"([0-9a-f]{40})\".*?\"date\"\\s*:\\s*\"([^\"]+)\".*?\"message\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"", RegexOptions.Singleline);
