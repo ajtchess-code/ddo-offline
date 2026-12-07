@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -72,6 +73,44 @@ def _make_session_and_state(zone_slug: str = "korthos_village") -> tuple[Turbine
 
 
 class TestPart4OfflineSystems(unittest.TestCase):
+    def test_failed_chat_bank_transfers_leave_both_saves_intact(self) -> None:
+        handler = TurbineHandshakeHandler(quiet=True)
+        session, cs = _make_session_and_state()
+        char_iid = session.zone_transfer.char_iid
+        item_iid = b"item-id!"
+        cs.register_item(item_iid, 0x70002222, "Potion", slot_id=SLOT_BACKPACK_BASE | 6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "offline.db"
+            with patch.object(ddo_login_flow, "DEFAULT_DB_PATH", db):
+                handler._persist_inventory(session, cs)
+                with sqlite3.connect(db) as conn:
+                    conn.execute(
+                        "CREATE TRIGGER fail_deposit BEFORE INSERT ON character_bank "
+                        "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+                    )
+                packets = handler._bank_command(session, cs, "!deposit Potion")
+                self.assertIn("still in your backpack", _decode_utf16le_strings(b"".join(packets)))
+                self.assertIn(item_iid, cs.registered_items)
+                self.assertEqual(len(ddo_login_flow.load_character_inventory(char_iid)), 1)
+                self.assertEqual(ddo_login_flow.load_bank_items(char_iid), [])
+
+                with sqlite3.connect(db) as conn:
+                    conn.execute("DROP TRIGGER fail_deposit")
+                handler._bank_command(session, cs, "!deposit Potion")
+                bank_before = ddo_login_flow.load_bank_items(char_iid)
+                self.assertEqual(len(bank_before), 1)
+                with sqlite3.connect(db) as conn:
+                    conn.execute(
+                        "CREATE TRIGGER fail_withdraw BEFORE INSERT ON character_inventory "
+                        "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+                    )
+                packets = handler._bank_command(session, cs, "!withdraw 1")
+                self.assertIn("still in your vault", _decode_utf16le_strings(b"".join(packets)))
+                self.assertEqual(ddo_login_flow.load_bank_items(char_iid), bank_before)
+                self.assertEqual(ddo_login_flow.load_character_inventory(char_iid), [])
+                self.assertEqual(cs.registered_items, {})
+
     def test_sqlite_inventory_bank_enhancements_and_restore(self) -> None:
         handler = TurbineHandshakeHandler(quiet=True)
         session, cs = _make_session_and_state()

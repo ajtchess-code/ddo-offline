@@ -1133,8 +1133,8 @@ class LiveZoneCombatState:
             )
         return out
 
-    def remove_backpack_item(self, query: str) -> Optional[tuple[bytes, int, str, int]]:
-        """Remove a non-equipped registered item by 1-based index or name substring.
+    def find_backpack_item(self, query: str) -> Optional[tuple[bytes, int, str, int]]:
+        """Find a non-equipped registered item by 1-based index or name substring.
 
         Returns `(item_iid, item_did, item_name, base_price)` or None if not found / equipped.
         """
@@ -1157,12 +1157,20 @@ class LiveZoneCombatState:
         iid, (did, name) = chosen
         if iid in (self.equipped_weapon_iid[:8], self.equipped_ammo_iid[:8]) or iid in self.locked_items:
             return None
+        return iid, did, (name or f"Item 0x{did:08X}"), self.item_prices.get(iid, 10)
+
+    def discard_backpack_item(self, iid: bytes) -> None:
         self.registered_items.pop(iid, None)
+        self.item_prices.pop(iid, None)
         for slot, siid in list(self.backpack_slots.items()):
             if siid == iid:
-                self.backpack_slots.pop(slot, None)
-        base_price = self.item_prices.pop(iid, 10)
-        return iid, did, (name or f"Item 0x{did:08X}"), base_price
+                self.backpack_slots.pop(slot)
+
+    def remove_backpack_item(self, query: str) -> Optional[tuple[bytes, int, str, int]]:
+        item = self.find_backpack_item(query)
+        if item is not None:
+            self.discard_backpack_item(item[0])
+        return item
 
     def entity_channel_for(self, item_iid: bytes) -> int:
         """Sub-object channel for entity updates (`1` = zone-stream item e.g. Heart of Wood, `2` = delivered)."""

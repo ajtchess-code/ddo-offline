@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -81,7 +82,6 @@ class TestCaptureDatImprovements(unittest.TestCase):
         self.assertEqual(client_rpc.METHOD_NAMES[(0x8412, 0x41)], "sort_inventory")
 
     def test_native_bank_rpc_roundtrip(self) -> None:
-        handler = TurbineHandshakeHandler(quiet=True)
         session, cs = _make_session_and_state()
         assert session.zone_transfer is not None
         char_iid = session.zone_transfer.char_iid
@@ -91,7 +91,7 @@ class TestCaptureDatImprovements(unittest.TestCase):
 
         # Request tabs (0x895A/0x3C) -> replies with 0x895A/0x39
         tab_rpc = client_rpc.RpcCall(0x895A, 0x3C, struct.pack("<I", 2) + char_iid)
-        tab_pkts = bank_rpc.handle_bank_rpc(handler, session, cs, tab_rpc)
+        tab_pkts = bank_rpc.handle_bank_rpc(session, cs, tab_rpc)
         self.assertTrue(any(b"\x00\x39\x00\x5a\x89" in p for p in tab_pkts))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,14 +102,26 @@ class TestCaptureDatImprovements(unittest.TestCase):
 
                 # Deposit via native 0x895A/0x0B
                 dep_payload = struct.pack("<II", 0x80000000, 2) + ring_iid + char_iid
-                dep_pkts = bank_rpc.handle_bank_rpc(handler, session, cs, client_rpc.RpcCall(0x895A, 0x0B, dep_payload))
+                dep_pkts = bank_rpc.handle_bank_rpc(session, cs, client_rpc.RpcCall(0x895A, 0x0B, dep_payload))
                 self.assertNotIn(ring_iid, cs.registered_items)
                 self.assertEqual(len(ddo_login_flow.load_bank_items(char_iid, db)), 1)
                 self.assertIn("Deposited Ring of Water Breathing", _decode_utf16le_strings(b"".join(dep_pkts)))
 
                 # Withdraw via native 0x895A/0x0C
                 w_payload = b"\x00" * 8 + struct.pack("<I", 3) + ring_iid
-                w_pkts = bank_rpc.handle_bank_rpc(handler, session, cs, client_rpc.RpcCall(0x895A, 0x0C, w_payload))
+                with sqlite3.connect(db) as conn:
+                    conn.execute(
+                        "CREATE TRIGGER fail_withdraw BEFORE INSERT ON character_inventory "
+                        "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+                    )
+                rpc = client_rpc.RpcCall(0x895A, 0x0C, w_payload)
+                failed = bank_rpc.handle_bank_rpc(session, cs, rpc)
+                self.assertIn("still in your vault", _decode_utf16le_strings(b"".join(failed)))
+                self.assertEqual(len(ddo_login_flow.load_bank_items(char_iid, db)), 1)
+                self.assertEqual(cs.registered_items, {})
+                with sqlite3.connect(db) as conn:
+                    conn.execute("DROP TRIGGER fail_withdraw")
+                w_pkts = bank_rpc.handle_bank_rpc(session, cs, rpc)
                 self.assertEqual(len(ddo_login_flow.load_bank_items(char_iid, db)), 0)
                 self.assertIn("Withdrew Ring of Water Breathing", _decode_utf16le_strings(b"".join(w_pkts)))
 

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 from ddo_offline.coop_world import coop_tick, relay_say_chat
 from ddo_offline.ddo_world_flow import PendingZoneTransfer, parse_entity_53
@@ -290,6 +291,64 @@ class TestCoopHosting(unittest.TestCase):
             self.assertEqual(blob[1:9].hex(), "e014080000002a02")
         finally:
             host.stop()
+
+    def test_character_state_travels_both_directions_with_remapped_ids(self):
+        from ddo_offline import coop, ddo_login_flow as saves
+        from ddo_offline.config import OfflineConfig
+
+        home_id = bytes.fromhex("e014080000002a02")
+        host = coop.CoopHost(OfflineConfig(account_name="Alpha"), self.host_db, verify=lambda _: "Bravo")
+        item = {"item_iid": b"item-id!", "item_did": 7, "name": "Potion", "slot_id": 30, "price": 5}
+        saves.save_character_inventory(home_id, [item], self.guest_db)
+        saves.add_bank_item(home_id, 8, "Gem", db_path=self.guest_db)
+        saves.add_bank_item(home_id, 9, "Host gem", db_path=self.host_db)
+        saves.save_character_enhancements(home_id, {10: 1}, self.guest_db)
+        saves.save_character_quest(home_id, 11, 1, db_path=self.guest_db)
+        home = coop.export_bundle("DDO_OFFLINE_SUB", self.guest_db)
+        joined = host.join("127.0.0.1", "t" * 32, home)
+        [guest] = coop.export_bundle("Bravo", self.host_db)["characters"]
+        host_id = bytes.fromhex(guest["char_iid_hex"])
+        self.assertNotEqual(host_id, home_id)
+        self.assertEqual(guest["state"], home["characters"][0]["state"])
+
+        saves.save_character_inventory(host_id, [], self.host_db)
+        saves.add_bank_item(host_id, 12, "Co-Op loot", db_path=self.host_db)
+        saves.save_character_enhancements(host_id, {10: 2}, self.host_db)
+        saves.save_character_quest(host_id, 11, 3, completions=1, reward_claimed=1, db_path=self.host_db)
+        back = host.leave(joined["secret"])
+        self.assertEqual(coop.restore_home_bundle(back, back["mapping"], "DDO_OFFLINE_SUB", self.guest_db), 1)
+        self.assertEqual(saves.load_character_inventory(home_id, self.guest_db), [])
+        self.assertEqual([r["name"] for r in saves.load_bank_items(home_id, self.guest_db)], ["Gem", "Co-Op loot"])
+        self.assertEqual(saves.load_character_enhancements(home_id, self.guest_db), {10: 2})
+        self.assertEqual(saves.load_character_quests(home_id, self.guest_db)[11]["reward_claimed"], 1)
+        self.assertEqual([r["name"] for r in saves.load_bank_items(home_id, self.host_db)], ["Host gem"])
+
+    def test_legacy_bundle_keeps_existing_character_state(self):
+        from ddo_offline import coop, ddo_login_flow as saves
+
+        home_id = bytes.fromhex("e014080000002a02")
+        saves.add_bank_item(home_id, 8, "Gem", db_path=self.guest_db)
+        old_bundle = coop.export_bundle("DDO_OFFLINE_SUB", self.guest_db)
+        del old_bundle["characters"][0]["state"]
+        coop.restore_home_bundle(old_bundle, {}, "DDO_OFFLINE_SUB", self.guest_db)
+        self.assertEqual([r["name"] for r in saves.load_bank_items(home_id, self.guest_db)], ["Gem"])
+
+    def test_leave_can_retry_after_export_failure_or_lost_response(self):
+        from ddo_offline import coop
+        from ddo_offline.config import OfflineConfig
+
+        host = coop.CoopHost(OfflineConfig(account_name="Alpha"), self.host_db, verify=lambda _: "Bravo")
+        home = coop.export_bundle("DDO_OFFLINE_SUB", self.guest_db)
+        ip = "127.0.0.1"
+        joined = host.join(ip, "t" * 32, home)
+        with patch.object(coop, "export_bundle", side_effect=sqlite3.OperationalError("temporary failure")):
+            with self.assertRaisesRegex(coop.CoopError, "Try leaving again"):
+                host.leave(joined["secret"])
+        self.assertTrue(host.is_allowed(ip, "Bravo"))
+        bundle = host.leave(joined["secret"])
+        self.assertFalse(host.is_allowed(ip, "Bravo"))
+        with patch.object(coop, "export_bundle", side_effect=AssertionError("must reuse the snapshot")):
+            self.assertEqual(host.leave(joined["secret"]), bundle)
 
     def test_logins_from_other_pcs_need_a_join(self):
         from ddo_offline.turbine_protocol import TurbineHandshakeHandler

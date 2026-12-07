@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .action_script import _last_time_double
 
@@ -82,21 +82,42 @@ def build_store_delivery(
     *,
     item_name: str = "",
     price: int = 0,
+    commit_item: Optional[Callable[[dict], bool]] = None,
 ) -> list[bytes]:
     """Sub-objects that put a new `item_did` in `cs`'s backpack (cs: LiveZoneCombatState).
 
     `effect` = (effect, value, name) for items that do something when used from the inventory (tomes).
+    When supplied, `commit_item` must accept the prepared item before inventory or packets change.
     """
     from .wire_properties import encode_prop_id
 
     n = getattr(cs, "store_items_delivered", 0)
-    cs.store_items_delivered = n + 1
     iid = store_item_iid(n)
+    while commit_item is not None and iid in cs.registered_items:
+        n += 1
+        iid = store_item_iid(n)
     body = build_item_create_body(item_did, iid, owner_iid, game_time)
     if body is None:
         return []
     slot = STORE_SLOT_FIRST + (n % (STORE_SLOT_LAST - STORE_SLOT_FIRST + 1))
     display_name = item_name or (effect[2] if effect is not None else "")
+    if commit_item is not None:
+        # A bank withdrawal must fit without displacing an existing backpack item.
+        slots = range(STORE_SLOT_FIRST, STORE_SLOT_LAST + 1)
+        if (SLOT_BACKPACK | slot) in cs.backpack_slots:
+            slot = next((i for i in slots if (SLOT_BACKPACK | i) not in cs.backpack_slots), -1)
+            if slot < 0:
+                return []
+        if not commit_item({
+            "item_iid": iid,
+            "item_did": item_did,
+            "name": display_name,
+            "slot_id": SLOT_BACKPACK | slot,
+            "price": price,
+            "equipped_slot": "",
+        }):
+            return []
+    cs.store_items_delivered = n + 1
     if hasattr(cs, "register_item"):
         cs.register_item(iid, item_did, display_name, slot_id=SLOT_BACKPACK | slot, price=price)
     else:
