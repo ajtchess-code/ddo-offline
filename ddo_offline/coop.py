@@ -11,8 +11,8 @@ to, `community_api_url` in config.json):
 * joining asks the bot for a one-time **join ticket** for a host that added you. The host checks the
   ticket with the bot before it lets the guest in, so nobody else can join or use someone's characters.
 
-A guest brings their characters along: the launcher sends the host a save bundle (their roster rows
-and PANEL settings), plays on the host, then takes the updated bundle home when the game closes.
+A guest brings their characters along: the launcher sends the host a save bundle (their roster rows,
+character state, and PANEL settings), plays on the host, then takes the updated bundle home when the game closes.
 """
 
 from __future__ import annotations
@@ -44,6 +44,8 @@ RESERVED_ACCOUNT_NAMES = frozenset({"ddo_offline_sub", "offline_hero"})
 COOP_HTTP_PORT = 9010
 PRESENCE_INTERVAL_SEC = 60
 BUNDLE_VERSION = 1
+RETURNED_SAVE_RETRY_SECONDS = 60
+RETURNED_SAVE_CACHE_LIMIT = 16
 
 
 class CoopError(Exception):
@@ -240,8 +242,18 @@ def _roster_columns(conn: sqlite3.Connection) -> list[str]:
     return [r[1] for r in conn.execute("PRAGMA table_info(offline_roster)").fetchall()]
 
 
+# Wire fields are explicit so migrations and host-local IDs do not leak into bundles.
+_CHARACTER_STATE_COLUMNS = {
+    "character_inventory": ("item_iid_hex", "item_did", "name", "slot_id", "price", "equipped_slot"),
+    "character_bank": ("item_did", "name", "price", "created_at"),
+    "character_enhancements": ("enh_did", "cost"),
+    "character_quests": ("quest_did", "status", "completions", "reward_claimed"),
+}
+
+
 def export_bundle(subscription: str, db_path: Optional[Path] = None) -> dict[str, Any]:
-    """Every character of `subscription` plus its PANEL settings, ready to send to a Co-Op host."""
+    """Export the account roster, character state, and panel settings for Co-Op."""
+    from .ddo_login_flow import _ensure_character_state_tables
     from .server_settings import get_settings
 
     path = Path(db_path) if db_path else default_db_path()
@@ -249,10 +261,19 @@ def export_bundle(subscription: str, db_path: Optional[Path] = None) -> dict[str
     if path.exists():
         conn = sqlite3.connect(str(path))
         try:
+            _ensure_character_state_tables(conn)
             cols = _roster_columns(conn)
+            conn.execute("BEGIN")
             for r in conn.execute("SELECT * FROM offline_roster WHERE subscription = ? ORDER BY created_at", (subscription,)):
                 row = dict(zip(cols, r))
                 row["roster_34_blob"] = base64.b64encode(bytes(row["roster_34_blob"] or b"")).decode()
+                row["state"] = {}
+                for table, fields in _CHARACTER_STATE_COLUMNS.items():
+                    order = "id" if table == "character_bank" else fields[0]
+                    row["state"][table] = conn.execute(
+                        f"SELECT {', '.join(fields)} FROM {table} WHERE char_iid_hex = ? ORDER BY {order}",
+                        (row["char_iid_hex"],),
+                    ).fetchall()
                 rows.append(row)
         finally:
             conn.close()
@@ -278,9 +299,10 @@ def import_bundle(bundle: dict[str, Any], subscription: str, db_path: Optional[P
     Instance ids already used by another account here are renumbered; returns {new_iid: original_iid}
     so the guest's own ids can be put back when the bundle goes home.
     """
+    from .ddo_login_flow import _ensure_character_state_tables
     from .server_settings import save_settings
 
-    if not isinstance(bundle, dict) or int(bundle.get("version", 0)) != BUNDLE_VERSION:
+    if not isinstance(bundle, dict) or bundle.get("version") != BUNDLE_VERSION:
         raise CoopError("Unsupported save bundle.")
     chars = bundle.get("characters") or []
     if not isinstance(chars, list) or len(chars) > 100:
@@ -290,7 +312,12 @@ def import_bundle(bundle: dict[str, Any], subscription: str, db_path: Optional[P
     conn = sqlite3.connect(str(path))
     mapping: dict[str, str] = {}
     try:
+        _ensure_character_state_tables(conn)
         cols = _roster_columns(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        previous_ids = {
+            r[0] for r in conn.execute("SELECT char_iid_hex FROM offline_roster WHERE subscription = ?", (subscription,))
+        }
         conn.execute("DELETE FROM offline_roster WHERE subscription = ?", (subscription,))
         for row in chars:
             if not isinstance(row, dict):
@@ -303,6 +330,8 @@ def import_bundle(bundle: dict[str, Any], subscription: str, db_path: Optional[P
             if conn.execute("SELECT 1 FROM offline_roster WHERE char_iid_hex = ?", (orig,)).fetchone():
                 iid = _fresh_iid(conn)
                 blob = _set_blob_iid(blob, iid)
+            if orig in mapping.values():
+                raise CoopError("Duplicate character in the save bundle.")
             mapping[iid.hex()] = orig
             values = {c: row.get(c) for c in cols if c in row}
             values.update(char_iid_hex=iid.hex(), subscription=subscription, roster_34_blob=blob)
@@ -311,8 +340,31 @@ def import_bundle(bundle: dict[str, Any], subscription: str, db_path: Optional[P
                 f"INSERT INTO offline_roster ({', '.join(keys)}) VALUES ({', '.join('?' for _ in keys)})",
                 [values[k] for k in keys],
             )
+            if "state" in row:
+                state = row["state"]
+                if not isinstance(state, dict) or state.keys() != _CHARACTER_STATE_COLUMNS.keys():
+                    raise CoopError("Bad character state in the save bundle.")
+                for table, fields in _CHARACTER_STATE_COLUMNS.items():
+                    records = state[table]
+                    if not isinstance(records, list) or any(
+                        not isinstance(record, (list, tuple)) or len(record) != len(fields)
+                        for record in records
+                    ):
+                        raise CoopError("Bad character state in the save bundle.")
+                    conn.execute(f"DELETE FROM {table} WHERE char_iid_hex = ?", (iid.hex(),))
+                    placeholders = ", ".join("?" for _ in range(len(fields) + 1))
+                    conn.executemany(
+                        f"INSERT INTO {table} (char_iid_hex, {', '.join(fields)}) VALUES ({placeholders})",
+                        [(iid.hex(), *record) for record in records],
+                    )
+        for old_id in previous_ids - mapping.keys():
+            for table in _CHARACTER_STATE_COLUMNS:
+                conn.execute(f"DELETE FROM {table} WHERE char_iid_hex = ?", (old_id,))
         conn.commit()
-    except (ValueError, TypeError, sqlite3.Error) as exc:
+    except CoopError:
+        conn.rollback()
+        raise
+    except (ValueError, TypeError, OverflowError, sqlite3.Error) as exc:
         conn.rollback()
         raise CoopError(f"Bad save bundle: {exc}") from exc
     finally:
@@ -328,6 +380,8 @@ def import_bundle(bundle: dict[str, Any], subscription: str, db_path: Optional[P
 
 def restore_home_bundle(bundle: dict[str, Any], mapping: dict[str, str], subscription: str, db_path: Optional[Path] = None) -> int:
     """Put a bundle that came back from a host into the local save under `subscription`."""
+    if not isinstance(bundle, dict) or bundle.get("version", BUNDLE_VERSION) != BUNDLE_VERSION:
+        raise CoopError("Unsupported save bundle.")
     restored = []
     for row in bundle.get("characters") or []:
         row = dict(row)
@@ -365,6 +419,7 @@ class CoopHost:
         self.bind = bind
         self.verify = verify or (lambda ticket: str(call_service("/coop", {"action": "verify", "ticket": ticket}).get("account", "")))
         self.guests: dict[str, dict[str, Any]] = {}  # secret -> {account, ip, mapping}
+        self._returned_saves: dict[str, tuple[float, dict[str, Any]]] = {}
         # guest ip -> accounts joined from it (checked on UDP login; friends behind one router share an ip)
         self.allowed_ips: dict[str, set[str]] = {}
         self._lock = threading.Lock()
@@ -385,9 +440,9 @@ class CoopHost:
         if account.lower() == (self.cfg.subscription_name or "").lower():
             # The host's own characters are saved under this name: never overwrite them.
             raise CoopError("That account name can't join a Co-Op session.")
-        mapping = import_bundle(bundle, account, self.db_path)
         secret = secrets.token_urlsafe(32)
         with self._lock:
+            mapping = import_bundle(bundle, account, self.db_path)
             for k in [k for k, g in self.guests.items() if g["account"].lower() == account.lower()]:
                 self._forget_ip(self.guests.pop(k))
             self.guests[secret] = {"account": account, "ip": ip, "mapping": mapping}
@@ -408,13 +463,26 @@ class CoopHost:
 
     def leave(self, secret: str) -> dict[str, Any]:
         with self._lock:
-            guest = self.guests.pop(secret or "", None)
+            now = time.monotonic()
+            for key, (expiry, _) in list(self._returned_saves.items()):
+                if now >= expiry:
+                    del self._returned_saves[key]
+            if secret in self._returned_saves:
+                return self._returned_saves[secret][1]
+            guest = self.guests.get(secret or "")
             if guest is None:
                 raise CoopError("Unknown Co-Op session.")
+            try:
+                bundle = export_bundle(guest["account"], self.db_path)
+            except (OSError, sqlite3.Error) as exc:
+                raise CoopError("Could not export the Co-Op save. Try leaving again.") from exc
+            bundle["mapping"] = guest["mapping"]
+            self.guests.pop(secret)
             self._forget_ip(guest)
-        bundle = export_bundle(guest["account"], self.db_path)
-        bundle["mapping"] = guest["mapping"]
-        return bundle
+            if len(self._returned_saves) >= RETURNED_SAVE_CACHE_LIMIT:
+                del self._returned_saves[next(iter(self._returned_saves))]
+            self._returned_saves[secret] = (time.monotonic() + RETURNED_SAVE_RETRY_SECONDS, bundle)
+            return bundle
 
     def _handler(self):
         host = self
@@ -545,7 +613,10 @@ def join_session(host_account: str, cfg: OfflineConfig, db_path: Path) -> dict[s
 def leave_session(joined: dict[str, Any], cfg: OfflineConfig, db_path: Path) -> int:
     """Bring this player's updated characters home from the host."""
     bundle = _post_json(f"http://{joined['host']}:{joined['coop_port']}/coop/leave", {"secret": joined["secret"]})
-    return restore_home_bundle(bundle, dict(bundle.get("mapping") or {}), cfg.subscription_name, db_path)
+    try:
+        return restore_home_bundle(bundle, dict(bundle.get("mapping") or {}), cfg.subscription_name, db_path)
+    except (OSError, sqlite3.Error) as exc:
+        raise CoopError("Could not write the returned Co-Op save. Try leaving again.") from exc
 
 
 def cli_json(fn: Callable[[], Any]) -> str:
