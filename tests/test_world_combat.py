@@ -129,14 +129,23 @@ class TestWorldCombatAndPortals(unittest.TestCase):
         self.assertFalse(_is_other_online_player_sub_object(hdr_npc, my_iid))
 
     def test_extracted_stormreach_portals_and_character_delete(self) -> None:
-        # Verify real extracted Stormreach portals exist in data/ddo_offline.db
-        self.assertEqual(lookup_zone_portal("the_harbor", "1c00000b100c1404"), "the_marketplace")
-        self.assertEqual(lookup_zone_portal("the_marketplace", "16000004e0ec1204"), "house_jorasco_enclave")
-        self.assertEqual(lookup_zone_portal("shipwreck_shore", "02000057c0581604"), "the_grotto")
-
-        # Verify Character Delete (`0x22`) removes saved entry cleanly
         with tempfile.TemporaryDirectory() as td:
-            db_path = Path(td) / "test_del.db"
+            db_path = Path(td) / "test_world.db"
+            # The first lookup seeds a fresh save from the packaged zone catalog.
+            self.assertEqual(
+                lookup_zone_portal("the_harbor", "1c00000b100c1404", db_path=db_path),
+                "the_marketplace",
+            )
+            self.assertEqual(
+                lookup_zone_portal("the_marketplace", "16000004e0ec1204", db_path=db_path),
+                "house_jorasco_enclave",
+            )
+            self.assertEqual(
+                lookup_zone_portal("shipwreck_shore", "02000057c0581604", db_path=db_path),
+                "the_grotto",
+            )
+
+            # Verify Character Delete (`0x22`) removes a saved entry cleanly.
             spec = CreatedCharacterSpec(
                 name="TempHero",
                 species_enum=0xA3,
