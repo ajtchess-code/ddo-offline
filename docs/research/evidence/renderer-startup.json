@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-07",
+  "scenario": "Normal launcher startup to character selection",
+  "target": {
+    "image": "dndclient64.exe",
+    "architecture": "x86_64",
+    "sha256": "91d41f03cea1fbac801c646180e9d32081128ebcc71445a02b6aaa666f07c5c4"
+  },
+  "instrumentation": "Frida 17.31.0 with child gating and a renderer module observer",
+  "hooks_installed_before_resume": true,
+  "events": [
+    {
+      "event": "renderer_loaded",
+      "renderer": "D3D10GraphicsCore.dll"
+    },
+    {
+      "event": "exchange",
+      "version": 12,
+      "accepted": true,
+      "factoryProduced": true,
+      "renderer": "D3D10GraphicsCore.dll"
+    },
+    {
+      "event": "create_device",
+      "hresult": 0,
+      "deviceProduced": true,
+      "renderer": "D3D10GraphicsCore.dll"
+    },
+    {
+      "event": "renderer_loaded",
+      "renderer": "D3D11GraphicsCore.dll"
+    },
+    {
+      "event": "exchange",
+      "version": 12,
+      "accepted": true,
+      "factoryProduced": true,
+      "renderer": "D3D11GraphicsCore.dll"
+    },
+    {
+      "event": "create_device",
+      "hresult": 0,
+      "deviceProduced": true,
+      "renderer": "D3D11GraphicsCore.dll"
+    }
+  ]
+}

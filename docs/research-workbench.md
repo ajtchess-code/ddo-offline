@@ -1,5 +1,7 @@
 # DDO Offline Research Workbench
 
+See the [research master document](RESEARCH.md) for verified findings, archived evidence, and open questions. The [documentation index](README.md) lists the related guides and tools.
+
 ## Check what loads on zone entry
 
 Record separately for The Harbor. Enter and stand still in the first recording. Enter and visit the docks, vendors, and portals in the second. Mark the moment of entry in each run.
@@ -67,4 +69,3 @@ An optional `exclude` array lists partial combinations that should never run. Th
 Current exports include a schema version, decoder fingerprint, available local client fingerprints, packet statistics, markers, and SHA-256 checks for exported artifacts. Client fingerprints describe the local installation used to decode the recording. An older capture may have been recorded with a different version.
 
 Review the preview, including free-text notes and log files, before sharing. Use `--no-upload` to save locally or explicitly publish a reviewed directory later with `capture --upload SESSION`. Research reports and unrelated files in the same directory stay local.
-
