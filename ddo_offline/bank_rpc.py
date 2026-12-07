@@ -6,7 +6,8 @@ cross-referenced with `client_gamelogic.dat` DID `0x34000000` (`Bank_ERS_*` prop
   - `C->S 0x895A/0x3C` (12B): `<u32 tab_group><u64 char_iid>` request bank tabs
   - `S->C 0x895A/0x39` (23B): `<u32 0><u32 tab_group><u8 count><u64 tab_iid><u16 cap><u32 0>`
   - `C->S 0x895A/0x01` / `0x67` (85B): query/filter items (`Bank_ERS_TabIID`, search, sort, level range)
-  - `S->C 0x895A/0x06` (0B): bank items updated / refresh ack
+  - `S->C 0x895A/0x06`: item page response with a 39-byte empty form and larger item pages.
+    This handler currently uses an empty body as a refresh acknowledgment.
   - `C->S 0x895A/0x0B` (24B): `<u32 flags><u32 tab_group><u64 item_iid><u64 char_iid>` deposit item
   - `C->S 0x895A/0x0C` (20B): `<u64 tab_iid><u32 dest_slot><u64 item_iid>` withdraw item
 """
@@ -112,12 +113,21 @@ def handle_bank_rpc(
                 )
             )
         elif item_iid in combat_st.registered_items:
-            did, name = combat_st.registered_items.pop(item_iid)
-            price = combat_st.item_prices.pop(item_iid, 10)
+            did, name = combat_st.registered_items[item_iid]
+            price = combat_st.item_prices.get(item_iid, 10)
+            row_id = add_bank_item(char_iid, did, name, price=price)
+            if not row_id:
+                error = build_server_chat_sub_object(
+                    combat_st.next_chat_seq(),
+                    combat_st.next_msg_seq(),
+                    "[Kundarak Bank] Could not save the deposit. The item is still in your backpack.",
+                )
+                return [pack_combat_sub_objects(session, [error])]
+            combat_st.registered_items.pop(item_iid)
+            combat_st.item_prices.pop(item_iid, None)
             for sl, siid in list(combat_st.backpack_slots.items()):
                 if siid == item_iid:
                     combat_st.backpack_slots.pop(sl, None)
-            row_id = add_bank_item(char_iid, did, name, price=price)
             # Remember original wire IID -> SQLite bank row ID for immediate native withdraw in the same session.
             combat_st.__dict__.setdefault("bank_iid_to_row", {})[item_iid] = row_id
             handler._persist_inventory(session, combat_st)
