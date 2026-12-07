@@ -149,6 +149,42 @@ class KorthosQuestScriptTests(unittest.TestCase):
 
 
 class RunnerLogicTests(unittest.TestCase):
+    def test_kills_before_objective_unlock_are_awarded_once(self) -> None:
+        script = {"beats": [
+            {"id": "altar", "kind": "use", "iid": "aa"},
+            {"id": "first_group", "kind": "kills", "iids": ["01", "02"], "xp": 10},
+            {"id": "second_group", "kind": "kills", "iids": ["03"], "xp": 20},
+        ]}
+        runner = QuestScriptRunner(script=script)
+
+        self.assertFalse(runner.on_kill("01", 0))
+        self.assertFalse(runner.on_kill("03", 1))
+        self.assertFalse(runner.poll(2))
+        self.assertEqual(runner.on_use("aa", 3).completed, ["altar"])
+        self.assertFalse(runner.poll(4))
+
+        completed = runner.on_kill("02", 5)
+        self.assertEqual(completed.completed, ["first_group", "second_group"])
+        self.assertEqual(completed.xp, 30)
+        self.assertFalse(runner.on_kill("02", 6))
+        self.assertFalse(runner.poll(7))
+
+    def test_poll_completes_cannith_crystal_early_kill_after_entering_area(self) -> None:
+        runner = make_runner("the_cannith_crystal")
+        assert runner is not None
+        area_index = next(i for i, beat in enumerate(runner.beats)
+                          if beat["id"] == "step_7_area")
+        area = runner.beats[area_index]
+        objective = runner.beats[area_index + 1]
+        runner.done.update(beat["id"] for beat in runner.beats[:area_index])
+        runner.fired.update(runner.done)
+
+        self.assertFalse(runner.on_kill(objective["iids"][0], 0))
+        self.assertFalse(runner.poll(1))
+        self.assertEqual(runner.on_position(*area["pos"], 2).completed, [area["id"]])
+        self.assertEqual(runner.poll(3).completed, [objective["id"]])
+        self.assertNotIn(objective["id"], runner.poll(90).completed)
+
     def test_unordered_request_beat_waits_for_its_after_beat(self) -> None:
         script = {"beats": [
             {"id": "chest", "kind": "use", "iid": "cc", "response": []},
