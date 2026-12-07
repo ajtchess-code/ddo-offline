@@ -292,21 +292,30 @@ class QuestScriptRunner:
                 break
         return ev
 
+    def _complete_ready_kills(self, now: float, events: QuestEvents) -> None:
+        while self.killed:
+            for beat in self._eligible():
+                if beat["kind"] != "kills" or not beat.get("iids"):
+                    continue
+                targets = set(beat["iids"])
+                if len(targets & self.killed) >= beat.get("min_kills", len(targets)):
+                    self._fire(beat, now, events)
+                    break
+            else:
+                return
+
     def on_kill(self, iid_hex: str, now: float) -> QuestEvents:
         self.killed.add(iid_hex.lower())
         ev = QuestEvents()
-        for b in self._eligible():
-            if b["kind"] == "kills" and b.get("iids") and (
-                len(set(b["iids"]) & self.killed) >= b.get("min_kills", len(set(b["iids"])))
-            ):
-                self._fire(b, now, ev)
-                break
+        self._complete_ready_kills(now, ev)
         return ev
 
     def poll(self, now: float) -> QuestEvents:
         ev = QuestEvents()
         while self.scheduled and self.scheduled[0][0] <= now:
             ev.entries.append(self.scheduled.pop(0)[1])
+        # A door, dialogue, or area can unlock an objective whose targets already died.
+        self._complete_ready_kills(now, ev)
         return ev
 
     def status(self) -> str:
