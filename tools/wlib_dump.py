@@ -32,6 +32,8 @@ def main() -> int:
     ap.add_argument("--natives", type=Path, help="native_signatures.json from tools/ghidra_natives.py")
     ap.add_argument("--depth", type=int, default=0,
                     help="with --function: also show the functions it calls, this many levels deep")
+    ap.add_argument("--rpc-table", action="store_true",
+                    help="dump resolved S->C (0x8xxx, method) -> fn_<offset> static-ifun entries")
     args = ap.parse_args()
 
     data = args.wlib.read_bytes()
@@ -46,9 +48,31 @@ def main() -> int:
     prop_names = {pid: d.name for pid, d in prop_defs.items()}
     names = w.auto_names(funcs, prop_defs) if prop_defs else {}
     methods = {}
+    packages = {}
     if "functions" in lib.sections:
         c_off, c_size = lib.sections["functions"]
-        methods = w.method_signatures(w.vtables(data[c_off + 4: c_off + c_size], funcs), by_off)
+        try:
+            packages = w.parse_section16_packages(data[c_off : c_off + c_size])
+            tables = [(p.pkg_id, tuple(m & 0xFFFFFFFF for m in p.methods)) for p in packages.values()]
+        except ValueError:
+            tables = w.vtables(data[c_off + 4: c_off + c_size], funcs)
+        methods = w.method_signatures(tables, by_off)
+
+    if args.rpc_table:
+        out = open(args.out, "w", encoding="utf-8") if args.out else sys.stdout
+        total = 0
+        for pkg_id, pkg in sorted(packages.items()):
+            iface = 0x8000 | pkg_id
+            for meth_idx in range(len(pkg.ifuns)):
+                fn_off = w.resolve_sc_rpc(packages, iface, meth_idx)
+                if fn_off is not None:
+                    fn_name = names.get(fn_off, f"fn_{fn_off:x}")
+                    out.write(f"0x{iface:04x}/0x{meth_idx:02x} -> {fn_name} (@{fn_off:x})\n")
+                    total += 1
+        if args.out:
+            out.close()
+            print(f"{total} S->C RPC entries ({len(packages)} packages) -> {args.out}", file=sys.stderr)
+        return 0
 
     natives = {}
     if args.natives:

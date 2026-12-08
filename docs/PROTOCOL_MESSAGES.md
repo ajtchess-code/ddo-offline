@@ -77,22 +77,26 @@ Server → client, newly named (see `UI_MESSAGE_TYPES` in `capture_decode.py`):
 | `1e` | examine | reply to client `1d` (both class `38 8a`) |
 | `21` | companion command bar | companion order tooltips |
 | `23` | item info | item names + descriptions |
-| `3e` | quest list | DungeonMaster + quest names |
+| `3e` | quest list (`0x83b5/0x3e`) | DungeonMaster + quest names |
+| `3f` | remove effect (`0x84fa/0x3f`) | `<u32 effect_id>` removes buff/effect icon (`effect_bar.py`) |
+| `41` | objectives (`0x83b5/0x41`) | quest journal objective list |
+| `41` | add effect (`0x84fa/0x41`) | 90B effect/buff icon (`Effect_ID`, `Effect_Duration`, `Effect_ApplicationTimestamp`, `Effect_StackSize`) |
+| `42` | area info / quest summary | `0x83a5/0x42` area description; `0x83b5/0x42` quest summary |
 | `44` | XP popup | "+ XP" |
 | `46` | NPC speech | "Follow me.", "Go up the ladder…" |
+| `4a`/`4b`/`4c`/`5e`/`62`/`8d` | target quest/flag clears (`0x83b5`) | WLIB static-ifun stubs clear target quest/toggle/decay/reward/feat properties on `u64` target |
 | `b4` / `bb` / `c8` | social "who" feed | other players' names/guilds; not used offline |
 
-Client → server: `01` is **hover**, sent every ~0.34 s with the object under the cursor (`ffffffff` =
-nothing). The rest are listed in `CLIENT_REQUEST_TYPES`.
+Client → server: `0x8653/0x01` is **hover**, sent every ~0.34 s with the object under the cursor (`ffffffff` =
+nothing). The rest are listed in `CLIENT_REQUEST_TYPES` / `CLIENT_RPC_REQUEST_TYPES` (`capture_decode.py`).
 
 ## Still unidentified
 
 | What | Count | What we know | What would identify it |
 |---|---|---|---|
-| UI `4b`, `4c`, `5e`, `62` (class `b5 83`) | ~700 each | Always sent together ~0.1 s apart for the same monster; 17 bytes with the monster's iid | A capture of targeting/fighting one monster, with `!mark` notes |
-| UI `10` (class `18 85`) | 910 | Every ~0.4 s, distinct bodies; likely tied to the hover reports | Hovering objects with notes |
-| UI `0c` (class `aa 86`), `8b` (class `ab 83`) | ~400 each | Periodic every 1.5–2 s; `8b` carries an action DID | Long idle capture, then using abilities |
-| UI `8d`, `4a`, `63`, `90`, `73`, `89`, `5d`, `49`, `07`, `3f`, `28`, `33`, `22`, `38`, `43`, `32`, `31` | <500 each | Class known, no text | Captures of specific actions (trading, grouping, vendors) |
+| UI `10` (`0x8518/0x10`) | 910 | WLIB `fn_dce68 -> fn_5bc90` `(obj/str, u64)` -> `native_517_5` combat feedback | Combat log cross-reference |
+| UI `0c` (`0x86aa/0x0c`), `8b` (`0x83ab/0x8b`) | ~400 each | WLIB `0x86aa/0x0c` (`fn_e8250`), `0x83ab/0x8b` (`fn_e3214` `(f32, obj/str, u64)` Fellowship/Quest) | Group/quest captures |
+| UI `90`, `89`, `5d`, `49`, `07`, `28`, `33`, `22`, `38`, `43`, `32`, `31` | <500 each | WLIB static-ifun targets mapped (`tools/wlib_dump.py --rpc-table`) | Captures of trading, grouping, vendors |
 | Client `07`, `0e`, `28`, `7b`, `2b`, `0d`, `25`, `84`/`85`, `5f`, `08`, `2d`, `12`, `06`, `23` | <100 each | `7b` always pairs with `1d` examine (same DID); `0e` is 1.2 KB | Notes in a capture at the moment of each action |
 | Movement frame `act`/`extra`, action `0x1E699410` | 1,080 | Not jump (jump is `0x1EB88F10`) | |
 | Physics reply speed bits `0x10`/`0x20`, trailer stance bytes | | Small position corrections | |

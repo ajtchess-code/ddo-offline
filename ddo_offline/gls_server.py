@@ -15,6 +15,7 @@ import datetime
 import json
 import secrets
 import threading
+import time
 import xml.etree.ElementTree as ET
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -154,6 +155,8 @@ class LocalGLSServer:
         self.quiet = quiet
         self.web_router = web_router
         self.issued_tickets: dict[str, str] = {}
+        self._ticket_times: dict[str, float] = {}
+        self._ticket_lock = threading.Lock()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -296,7 +299,18 @@ class LocalGLSServer:
                 if "loginaccount" in soap_action or "authserver" in path:
                     username = _extract_xml_text(body, "username") or parent.config.account_name
                     ticket = generate_offline_ticket(username)
-                    parent.issued_tickets[ticket] = username
+                    now_t = time.time()
+                    with parent._ticket_lock:
+                        for old_t, ts in list(parent._ticket_times.items()):
+                            if (now_t - ts) > 3600.0:
+                                parent._ticket_times.pop(old_t, None)
+                                parent.issued_tickets.pop(old_t, None)
+                        while len(parent.issued_tickets) >= 512:
+                            evict = next(iter(parent.issued_tickets))
+                            parent.issued_tickets.pop(evict, None)
+                            parent._ticket_times.pop(evict, None)
+                        parent.issued_tickets[ticket] = username
+                        parent._ticket_times[ticket] = now_t
                     self._send(
                         HTTPStatus.OK,
                         "text/xml; charset=utf-8",

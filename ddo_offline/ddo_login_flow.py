@@ -214,6 +214,47 @@ def _ensure_character_state_tables(conn: sqlite3.Connection) -> None:
     )
 
 
+def allocate_next_char_iid(
+    db_path: Optional[Path] = None,
+    min_offset: int = 1,
+) -> tuple[bytes, int]:
+    """Allocate a fresh offline character IID that never collides with existing DB rows."""
+    db_path = db_path or DEFAULT_DB_PATH
+    base_lo = 0x000814E0
+    base_hi = 0x022A0000
+    max_offset = 0
+    if db_path.exists():
+        try:
+            conn = sqlite3.connect(str(db_path))
+            try:
+                for tbl in (
+                    "offline_roster",
+                    "character_inventory",
+                    "character_quests",
+                    "character_bank",
+                    "character_enhancements",
+                ):
+                    try:
+                        rows = conn.execute(f"SELECT DISTINCT char_iid_hex FROM {tbl}").fetchall()
+                    except sqlite3.OperationalError:
+                        continue
+                    for (cid_hex,) in rows:
+                        if not cid_hex or len(str(cid_hex)) != 16:
+                            continue
+                        try:
+                            lo, hi = struct.unpack("<II", bytes.fromhex(str(cid_hex)))
+                        except ValueError:
+                            continue
+                        if hi == base_hi and lo >= base_lo:
+                            max_offset = max(max_offset, lo - base_lo)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    offset = max(int(min_offset), max_offset + 1)
+    return struct.pack("<II", base_lo + offset, base_hi), offset + 1
+
+
 def save_roster_character(
     subscription: str,
     char_iid: bytes,

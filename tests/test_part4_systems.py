@@ -5,6 +5,7 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -84,27 +85,30 @@ class TestPart4OfflineSystems(unittest.TestCase):
             db = Path(tmp) / "offline.db"
             with patch.object(ddo_login_flow, "DEFAULT_DB_PATH", db):
                 handler._persist_inventory(session, cs)
-                with sqlite3.connect(db) as conn:
-                    conn.execute(
-                        "CREATE TRIGGER fail_deposit BEFORE INSERT ON character_bank "
-                        "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
-                    )
+                with closing(sqlite3.connect(db)) as conn:
+                    with conn:
+                        conn.execute(
+                            "CREATE TRIGGER fail_deposit BEFORE INSERT ON character_bank "
+                            "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+                        )
                 packets = handler._bank_command(session, cs, "!deposit Potion")
                 self.assertIn("still in your backpack", _decode_utf16le_strings(b"".join(packets)))
                 self.assertIn(item_iid, cs.registered_items)
                 self.assertEqual(len(ddo_login_flow.load_character_inventory(char_iid)), 1)
                 self.assertEqual(ddo_login_flow.load_bank_items(char_iid), [])
 
-                with sqlite3.connect(db) as conn:
-                    conn.execute("DROP TRIGGER fail_deposit")
+                with closing(sqlite3.connect(db)) as conn:
+                    with conn:
+                        conn.execute("DROP TRIGGER fail_deposit")
                 handler._bank_command(session, cs, "!deposit Potion")
                 bank_before = ddo_login_flow.load_bank_items(char_iid)
                 self.assertEqual(len(bank_before), 1)
-                with sqlite3.connect(db) as conn:
-                    conn.execute(
-                        "CREATE TRIGGER fail_withdraw BEFORE INSERT ON character_inventory "
-                        "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
-                    )
+                with closing(sqlite3.connect(db)) as conn:
+                    with conn:
+                        conn.execute(
+                            "CREATE TRIGGER fail_withdraw BEFORE INSERT ON character_inventory "
+                            "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+                        )
                 packets = handler._bank_command(session, cs, "!withdraw 1")
                 self.assertIn("still in your vault", _decode_utf16le_strings(b"".join(packets)))
                 self.assertEqual(ddo_login_flow.load_bank_items(char_iid), bank_before)

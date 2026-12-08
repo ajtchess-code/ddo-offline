@@ -5,6 +5,7 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -109,18 +110,20 @@ class TestCaptureDatImprovements(unittest.TestCase):
 
                 # Withdraw via native 0x895A/0x0C
                 w_payload = b"\x00" * 8 + struct.pack("<I", 3) + ring_iid
-                with sqlite3.connect(db) as conn:
-                    conn.execute(
-                        "CREATE TRIGGER fail_withdraw BEFORE INSERT ON character_inventory "
-                        "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
-                    )
+                with closing(sqlite3.connect(db)) as conn:
+                    with conn:
+                        conn.execute(
+                            "CREATE TRIGGER fail_withdraw BEFORE INSERT ON character_inventory "
+                            "BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+                        )
                 rpc = client_rpc.RpcCall(0x895A, 0x0C, w_payload)
                 failed = bank_rpc.handle_bank_rpc(session, cs, rpc)
                 self.assertIn("still in your vault", _decode_utf16le_strings(b"".join(failed)))
                 self.assertEqual(len(ddo_login_flow.load_bank_items(char_iid, db)), 1)
                 self.assertEqual(cs.registered_items, {})
-                with sqlite3.connect(db) as conn:
-                    conn.execute("DROP TRIGGER fail_withdraw")
+                with closing(sqlite3.connect(db)) as conn:
+                    with conn:
+                        conn.execute("DROP TRIGGER fail_withdraw")
                 w_pkts = bank_rpc.handle_bank_rpc(session, cs, rpc)
                 self.assertEqual(len(ddo_login_flow.load_bank_items(char_iid, db)), 0)
                 self.assertIn("Withdrew Ring of Water Breathing", _decode_utf16le_strings(b"".join(w_pkts)))

@@ -112,12 +112,22 @@ def decode_property_value(
             return None, end
         return bool(buf[pos]), pos + 1
 
-    if dt in (2, 8, 13):  # Int32 / Enum / TriState
+    if dt == 21:  # TriState
+        if pos + 1 > end:
+            return None, end
+        return buf[pos], pos + 1
+
+    if dt in (2, 8):  # Int32 / Enum
         if pos + 4 > end:
             return None, end
         return struct.unpack_from("<i", buf, pos)[0], pos + 4
 
-    if dt in (5, 9, 14):  # Color / DataID / BitField32
+    if dt == 13:  # Timestamp
+        if pos + 8 > end:
+            return None, end
+        return round(struct.unpack_from("<d", buf, pos)[0], 6), pos + 8
+
+    if dt in (5, 9, 14, 18):  # Color / DataID / BitField32 / StringToken
         if pos + 4 > end:
             return None, end
         val = struct.unpack_from("<I", buf, pos)[0]
@@ -186,7 +196,7 @@ def decode_property_value(
             fields[fdef.name if fdef else f"0x{f1:08X}"] = val
         return fields, pos
 
-    if dt == 19:  # listed as "Timestamp", but in the data files it names another property (enum 0x34000000)
+    if dt == 19:  # PropertyID (references another property ID in 0x34000000)
         if pos + 4 > end:
             return None, end
         ref = struct.unpack_from("<I", buf, pos)[0]

@@ -540,12 +540,12 @@ def with_map_note_npcs(zone_slug: str, stream: list[dict], data_dir: Path = DEFA
             if p.template not in present
         ] if area_id is not None else []
         if people:
-            cell = int(inspect_zone_stream_state(zone_slug, data_dir).get("cell_id", 0) or 0)
+            cell = int(inspect_zone_stream_state(zone_slug, data_dir, _augmented=False).get("cell_id", 0) or 0)
             instance = (cell >> 24) & 0xFF or 0x01
             out = list(stream) + [npc_places.npc_spawn_entry(0x100 + k, p, instance) for k, p in enumerate(people)]
     except Exception:
         out = stream
-    if zone_slug in ("the_grotto", "grotto"):
+    if is_shipwreck_shore_slug(zone_slug):
         from .shore_escort import place_talbron_at_camp
 
         out = place_talbron_at_camp(out, data_dir)
@@ -912,12 +912,17 @@ def build_enter_world_logon_packets(
 GROTTO_DUNGEON_SLUG = "the_grotto_dungeon"
 
 
+def is_shipwreck_shore_slug(zone_slug: str) -> bool:
+    """True for any stream slug that spawns on Shipwreck Shore (starting beach)."""
+    return (zone_slug or "").strip().lower() in ("", "the_grotto", "grotto", "shipwreck_shore")
+
+
 def catalog_zone_slug(stream_slug: str) -> str:
     """Zone name used by the zone catalog (spawns, portals) for a server stream slug."""
     slug = (stream_slug or "").strip().lower()
     if slug == GROTTO_DUNGEON_SLUG:
         return "the_grotto"          # the catalog's "the_grotto" rows are the dungeon
-    if slug in ("", "the_grotto"):
+    if is_shipwreck_shore_slug(slug):
         return "shipwreck_shore"     # the starting beach
     return slug
 
@@ -935,7 +940,7 @@ def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) 
         dungeon = data_dir / "zones" / "the_grotto.json.gz"
         if dungeon.exists():
             return dungeon
-    if slug in ("", "the_grotto", "grotto"):
+    if is_shipwreck_shore_slug(slug):
         return data_dir / "grotto_zone_spawn.json.gz"
     candidate = data_dir / "zones" / f"{slug}.json.gz"
     if candidate.exists():
@@ -1052,20 +1057,20 @@ def build_entity_move_53(
 
 
 _TRAILER_ANCHOR = b"\x10\x01"
+_LADDER_TRAILER_ANCHOR = b"\x00\x03\x02"
+_STANCE_TRAILER_ANCHOR = b"\x00\x02\x08"
 
 
 def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     """Decode the body of a server `03 40 05 <seq> 75` physics reply.
 
-    Layout (verified against ddo_korthos.pcapng and the 2026-12 live captures):
+    Layout (verified against `dndclient64.exe` `FUN_1404f5090` and live captures):
       `<u8 0><u8 vel_flags> <u32 tick> <u32 landblock> <u8 pos_flags> <pos_extra>`
       `<f32 x> <f32 y> <f32 z> <u8 yaw> <u8 contact> <f32 per velocity flag bit 0x02..0x40> <trailer>`
-    In most dungeons `pos_flags` is 0x08 and `pos_extra` is the u16 room (EnvCell) the player is
-    standing in; outdoors it is usually 0 with no extra bytes. Some areas use other values (0x1f,
-    0x3c, 0xb0, and 0 with a 2-byte extra in the Hall of Heroes) whose extra length isn't implied by
-    the flag, so the length is found from the trailer, which always starts `10 01`.
-    Velocity bits: 0x02 vx, 0x04 vy, 0x40 vertical speed while airborne; 0x08/0x10/0x20 are rarer
-    extras (one f32 each).
+    Velocity bits: 0x01 boolean ground flag, 0x02 vx, 0x04 vy, 0x08 ladder climb_vz,
+    0x10/0x20 correction/speed floats, 0x40 vertical speed (jump/fall/swim).
+    Trailers: `10 01 ...` (20/21/22/24/25B standard), `00 03 02 ...` (25B ladder climb),
+    `00 02 08 ...` (17B stance/airborne).
     """
     if len(data) < 26:
         return None
@@ -1077,7 +1082,12 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     extra = default_extra
     for cand in [default_extra] + [k for k in range(0, 5) if k != default_extra]:
         t = 11 + cand + 14 + 4 * nvel
-        if data[t : t + 2] == _TRAILER_ANCHOR and len(data) - t in (20, 21, 22, 24, 25):
+        rem = len(data) - t
+        if t + 3 <= len(data) and (
+            (data[t : t + 2] == _TRAILER_ANCHOR and rem in (20, 21, 22, 24, 25))
+            or (data[t : t + 3] == _LADDER_TRAILER_ANCHOR and rem == 25)
+            or (data[t : t + 3] == _STANCE_TRAILER_ANCHOR and rem == 17)
+        ):
             extra = cand
             break
     p = 11
@@ -1091,19 +1101,23 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     yaw = data[p]
     contact = data[p + 1]
     p += 2
-    vz: Optional[float] = None
-    climb_vz: Optional[float] = None
+    vel_floats: dict[int, float] = {}
     for bit in (0x02, 0x04, 0x08, 0x10, 0x20, 0x40):
         if vel_flags & bit:
-            if bit == 0x08 and p + 4 <= len(data):
-                climb_vz = struct.unpack_from("<f", data, p)[0]
-            if bit == 0x40 and p + 4 <= len(data):
-                vz = struct.unpack_from("<f", data, p)[0]
+            if p + 4 <= len(data):
+                vel_floats[bit] = float(struct.unpack_from("<f", data, p)[0])
             p += 4
     trailer = bytes(data[p:])
-    airborne = (trailer[9] == 0x03) if len(trailer) >= 20 else bool(vel_flags & 0x40)
+    is_ladder = len(trailer) == 25 and trailer[:3] == _LADDER_TRAILER_ANCHOR
+    if is_ladder:
+        airborne = False
+    elif len(trailer) >= 10:
+        airborne = trailer[9] == 0x03
+    else:
+        airborne = bool(vel_flags & 0x40)
     return {
         "vel_flags": vel_flags,
+        "ground_flag": bool(vel_flags & 0x01),
         "tick": tick,
         "landblock": landblock,
         "pos_flags": pos_flags,
@@ -1114,22 +1128,27 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
         "z": float(z),
         "yaw": yaw,
         "contact": contact,
+        "vx": vel_floats.get(0x02),
+        "vy": vel_floats.get(0x04),
+        "vel_10": vel_floats.get(0x10),
+        "vel_20": vel_floats.get(0x20),
         "trailer": trailer,
-        "vz": vz,
-        "swim_vz": vz if len(trailer) >= 20 and trailer[9] == 0x06 else None,
-        "climb_vz": climb_vz if len(trailer) == 25 and trailer[:3] == b"\x00\x03\x02" else None,
+        "vz": vel_floats.get(0x40),
+        "swim_vz": vel_floats.get(0x40) if len(trailer) >= 20 and trailer[9] == 0x06 else None,
+        "climb_vz": vel_floats.get(0x08) if is_ladder else None,
         "airborne": airborne,
     }
 
 
-def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, object]:
+def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR, *, _augmented: bool = True) -> dict[str, object]:
     """Scan a zone stream to extract exact ending sub-channel sequence counters and player spawn pose.
 
     Also returns the zone's physics-reply template (position flags, room, contact byte, trailers)
     and every (room, x, y, z) the real server reported along the captured walkthrough, which the
     server uses to know which dungeon room the player is in and how high the floor is.
     """
-    stream = _load_stream(resolve_zone_stream_path(zone_slug, data_dir=data_dir))
+    raw_stream = _load_stream(resolve_zone_stream_path(zone_slug, data_dir=data_dir))
+    stream = with_map_note_npcs(zone_slug, raw_stream, data_dir) if _augmented else raw_stream
     max_0440 = 0
     max_0240 = 0
     max_0340_05 = 0

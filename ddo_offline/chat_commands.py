@@ -176,7 +176,8 @@ def dispatch_say_command(
 
         sort_subs = combat_st.sort_backpack_items()
         if sort_subs:
-            replies.append(pack_combat_sub_objects(session, sort_subs))
+            for i in range(0, len(sort_subs), 8):
+                replies.append(pack_combat_sub_objects(session, sort_subs[i : i + 8]))
             handler._persist_inventory(session, combat_st)
         say("[Inventory] Backpack sorted alphabetically.")
     elif low in ("!help", "/help"):
