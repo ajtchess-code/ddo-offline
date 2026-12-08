@@ -451,6 +451,31 @@ def load_roster_progress(char_iid: bytes, db_path: Optional[Path] = None) -> Opt
     }
 
 
+def _replace_inventory(conn: sqlite3.Connection, cid: str, items: list[dict]) -> None:
+    conn.execute("DELETE FROM character_inventory WHERE char_iid_hex = ?", (cid,))
+    for it in items:
+        iid_raw = it.get("item_iid")
+        iid_hex = iid_raw[:8].hex() if isinstance(iid_raw, (bytes, bytearray)) else str(it.get("item_iid_hex") or "")
+        if not iid_hex:
+            continue
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO character_inventory
+                (char_iid_hex, item_iid_hex, item_did, name, slot_id, price, equipped_slot)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cid,
+                iid_hex,
+                int(it.get("item_did", 0)),
+                str(it.get("name", "")),
+                int(it.get("slot_id", 0)),
+                int(it.get("price", 0)),
+                str(it.get("equipped_slot", "")),
+            ),
+        )
+
+
 def save_character_inventory(
     char_iid: bytes,
     items: list[dict],
@@ -464,34 +489,51 @@ def save_character_inventory(
         conn = sqlite3.connect(str(db_path))
         try:
             _ensure_character_state_tables(conn)
-            cid = char_iid[:8].hex()
-            conn.execute("DELETE FROM character_inventory WHERE char_iid_hex = ?", (cid,))
-            for it in items:
-                iid_raw = it.get("item_iid")
-                iid_hex = iid_raw[:8].hex() if isinstance(iid_raw, (bytes, bytearray)) else str(it.get("item_iid_hex") or "")
-                if not iid_hex:
-                    continue
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO character_inventory
-                        (char_iid_hex, item_iid_hex, item_did, name, slot_id, price, equipped_slot)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        cid,
-                        iid_hex,
-                        int(it.get("item_did", 0)),
-                        str(it.get("name", "")),
-                        int(it.get("slot_id", 0)),
-                        int(it.get("price", 0)),
-                        str(it.get("equipped_slot", "")),
-                    ),
-                )
+            _replace_inventory(conn, char_iid[:8].hex(), items)
             conn.commit()
         finally:
             conn.close()
     except sqlite3.Error:
         pass
+
+
+def save_bank_transfer(
+    char_iid: bytes,
+    inventory: list[dict],
+    *,
+    deposit: Optional[tuple[int, str, int]] = None,
+    withdraw_id: Optional[int] = None,
+) -> int:
+    """Commit the vault change and replacement backpack snapshot together."""
+    if not DEFAULT_DB_PATH.parent.exists():
+        return 0
+    cid = char_iid[:8].hex()
+    try:
+        conn = sqlite3.connect(str(DEFAULT_DB_PATH))
+        try:
+            _ensure_character_state_tables(conn)
+            with conn:
+                if deposit is not None:
+                    cursor = conn.execute(
+                        "INSERT INTO character_bank (char_iid_hex, item_did, name, price) VALUES (?, ?, ?, ?)",
+                        (cid, *deposit),
+                    )
+                    if cursor.rowcount != 1:
+                        return 0
+                    row_id = int(cursor.lastrowid or 0)
+                else:
+                    cursor = conn.execute(
+                        "DELETE FROM character_bank WHERE char_iid_hex = ? AND id = ?", (cid, withdraw_id)
+                    )
+                    if cursor.rowcount != 1:
+                        return 0
+                    row_id = withdraw_id
+                _replace_inventory(conn, cid, inventory)
+            return row_id or 0
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return 0
 
 
 def load_character_inventory(char_iid: bytes, db_path: Optional[Path] = None) -> list[dict]:

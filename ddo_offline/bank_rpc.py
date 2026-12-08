@@ -68,16 +68,47 @@ def build_bank_refresh_ack_sub(combat_st: "LiveZoneCombatState") -> bytes:
     return build_rpc_sub_object(combat_st.next_chat_seq(), IFACE_BANK, METHOD_ITEMS_UPDATED, b"\x00" * 28)
 
 
+def deposit_backpack_item(session, combat_st, item_iid: bytes, did: int, name: str, price: int) -> int:
+    from .ddo_login_flow import save_bank_transfer
+
+    inventory = [
+        item for item in combat_st.inventory_snapshot()
+        if item["item_iid"] not in (item_iid, session.grotto_key_iid)
+    ]
+    row_id = save_bank_transfer(session.zone_transfer.char_iid, inventory, deposit=(did, name, price))
+    if row_id:
+        combat_st.discard_backpack_item(item_iid)
+    return row_id
+
+
+def withdraw_bank_item(session, combat_st, bank_item: dict) -> list[bytes]:
+    from .ddo_login_flow import save_bank_transfer
+    from .store_delivery import build_store_delivery
+    from .turbine_protocol import turbine_server_time
+
+    char_iid = session.zone_transfer.char_iid
+    inventory = [
+        item for item in combat_st.inventory_snapshot()
+        if item["item_iid"] != session.grotto_key_iid
+    ]
+
+    def commit_item(item: dict) -> bool:
+        return bool(save_bank_transfer(char_iid, [*inventory, item], withdraw_id=bank_item["id"]))
+
+    return build_store_delivery(
+        combat_st, bank_item["item_did"], char_iid, turbine_server_time(),
+        item_name=bank_item["name"], price=bank_item["price"], commit_item=commit_item,
+    )
+
+
 def handle_bank_rpc(
-    handler,
     session: "TurbineSession",
     combat_st: "LiveZoneCombatState",
     rpc: RpcCall,
 ) -> list[bytes]:
     """Handle incoming `C->S 0x895A` ERS Bank RPC calls backed by SQLite `character_bank`."""
-    from .ddo_login_flow import add_bank_item, load_bank_items, remove_bank_item
-    from .store_delivery import build_store_delivery, remove_item_sub_object
-    from .turbine_protocol import turbine_server_time
+    from .ddo_login_flow import load_bank_items
+    from .store_delivery import remove_item_sub_object
     from .world_combat import build_server_chat_sub_object, pack_combat_sub_objects
 
     if session.zone_transfer is None:
@@ -103,7 +134,7 @@ def handle_bank_rpc(
                     "[Kundarak Bank] Unlock that item before depositing it.",
                 )
             )
-        elif item_iid == combat_st.equipped_weapon_iid:
+        elif item_iid in (combat_st.equipped_weapon_iid, combat_st.equipped_ammo_iid):
             subs.append(
                 build_server_chat_sub_object(
                     combat_st.next_chat_seq(),
@@ -112,15 +143,18 @@ def handle_bank_rpc(
                 )
             )
         elif item_iid in combat_st.registered_items:
-            did, name = combat_st.registered_items.pop(item_iid)
-            price = combat_st.item_prices.pop(item_iid, 10)
-            for sl, siid in list(combat_st.backpack_slots.items()):
-                if siid == item_iid:
-                    combat_st.backpack_slots.pop(sl, None)
-            row_id = add_bank_item(char_iid, did, name, price=price)
+            did, name = combat_st.registered_items[item_iid]
+            price = combat_st.item_prices.get(item_iid, 10)
+            row_id = deposit_backpack_item(session, combat_st, item_iid, did, name, price)
+            if not row_id:
+                error = build_server_chat_sub_object(
+                    combat_st.next_chat_seq(),
+                    combat_st.next_msg_seq(),
+                    "[Kundarak Bank] Could not save the deposit. The item is still in your backpack.",
+                )
+                return [pack_combat_sub_objects(session, [error])]
             # Remember original wire IID -> SQLite bank row ID for immediate native withdraw in the same session.
             combat_st.__dict__.setdefault("bank_iid_to_row", {})[item_iid] = row_id
-            handler._persist_inventory(session, combat_st)
             subs.append(remove_item_sub_object(combat_st, item_iid))
             subs.append(build_bank_refresh_ack_sub(combat_st))
             subs.append(
@@ -136,7 +170,7 @@ def handle_bank_rpc(
     elif rpc.method == METHOD_WITHDRAW_ITEM and len(rpc.payload) >= 20:
         req_iid = rpc.payload[12:20]
         iid_map: dict[bytes, int] = combat_st.__dict__.setdefault("bank_iid_to_row", {})
-        target_row_id = iid_map.pop(req_iid, None)
+        target_row_id = iid_map.get(req_iid)
         rows = load_bank_items(char_iid)
         match = None
         if target_row_id is not None:
@@ -144,28 +178,19 @@ def handle_bank_rpc(
         if match is None:
             match = next((r for r in rows if bank_row_iid(r["id"]) == req_iid), None)
         if match is not None:
-            withdrawn = remove_bank_item(char_iid, match["id"])
-            if withdrawn is not None:
-                deliv_subs = build_store_delivery(
-                    combat_st,
-                    withdrawn["item_did"],
-                    char_iid,
-                    turbine_server_time(),
-                    item_name=withdrawn["name"],
-                    price=withdrawn["price"],
-                )
-                handler._persist_inventory(session, combat_st)
-                subs.extend(deliv_subs)
-                subs.append(build_bank_refresh_ack_sub(combat_st))
-                subs.append(
-                    build_server_chat_sub_object(
-                        combat_st.next_chat_seq(),
-                        combat_st.next_msg_seq(),
-                        f"[Kundarak Bank] Withdrew {withdrawn['name']} to your backpack.",
-                    )
-                )
-        else:
-            subs.append(build_bank_refresh_ack_sub(combat_st))
+            delivery = withdraw_bank_item(session, combat_st, match)
+            if delivery:
+                for iid, row_id in list(iid_map.items()):
+                    if row_id == match["id"]:
+                        iid_map.pop(iid)
+                subs.extend(delivery)
+                message = f"[Kundarak Bank] Withdrew {match['name']} to your backpack."
+            else:
+                message = "[Kundarak Bank] Could not withdraw the item. It is still in your vault."
+            subs.append(build_server_chat_sub_object(
+                combat_st.next_chat_seq(), combat_st.next_msg_seq(), message,
+            ))
+        subs.append(build_bank_refresh_ack_sub(combat_st))
     else:
         subs.append(build_bank_refresh_ack_sub(combat_st))
 

@@ -71,7 +71,6 @@ class TestMultiRpcAndEffectBar(unittest.TestCase):
         calls = client_rpc.find_all_rpcs(combined)
         self.assertEqual([(c.interface, c.method) for c in calls], [(0x8653, 0x01), (0x895A, 0x3C)])
 
-        handler = TurbineHandshakeHandler(quiet=True)
         sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 50000), session_id=0x4444)
         sess.seq_server = 40
         sess.zone_spawn_done = True
@@ -89,7 +88,7 @@ class TestMultiRpcAndEffectBar(unittest.TestCase):
         sess.combat_state = cs
         # Build synthetic decrypted world packet (`action=ACTION_DATA`, body=`combined`) through bank_rpc dispatch path
         from ddo_offline.bank_rpc import handle_bank_rpc
-        replies = handle_bank_rpc(handler, sess, cs, calls[1])
+        replies = handle_bank_rpc(sess, cs, calls[1])
         self.assertTrue(any(b"\x00\x39\x00\x5a\x89" in r for r in replies))
 
     def test_add_effect_payload_matches_live_capture_exact(self) -> None:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .action_script import _last_time_double
 
@@ -83,16 +83,20 @@ def build_store_delivery(
     item_name: str = "",
     price: int = 0,
     slot_id: Optional[int] = None,
+    commit_item: Optional[Callable[[dict], bool]] = None,
 ) -> list[bytes]:
     """Sub-objects that put a new `item_did` in `cs`'s backpack (cs: LiveZoneCombatState).
 
     `effect` = (effect, value, name) for items that do something when used from the inventory (tomes).
+    When supplied, `commit_item` must accept the prepared item before inventory or packets change.
     """
     from .wire_properties import encode_prop_id
 
     n = getattr(cs, "store_items_delivered", 0)
-    cs.store_items_delivered = n + 1
     iid = store_item_iid(n)
+    while commit_item is not None and iid in cs.registered_items:
+        n += 1
+        iid = store_item_iid(n)
     body = build_item_create_body(item_did, iid, owner_iid, game_time)
     if body is None:
         return []
@@ -111,11 +115,25 @@ def build_store_delivery(
                 full_slot = cand
                 break
     if full_slot is None:
+        if commit_item is not None:
+            # A bank withdrawal must fit without displacing an existing backpack item.
+            return []
         if hasattr(cs, "_alloc_backpack_slot"):
             full_slot = cs._alloc_backpack_slot(iid)
         else:
             full_slot = SLOT_BACKPACK | (STORE_SLOT_FIRST + (n % span))
     display_name = item_name or (effect[2] if effect is not None else "")
+    if commit_item is not None:
+        if not commit_item({
+            "item_iid": iid,
+            "item_did": item_did,
+            "name": display_name,
+            "slot_id": full_slot,
+            "price": price,
+            "equipped_slot": "",
+        }):
+            return []
+    cs.store_items_delivered = n + 1
     if hasattr(cs, "register_item"):
         cs.register_item(iid, item_did, display_name, slot_id=full_slot, price=price)
     else:

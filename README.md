@@ -192,6 +192,8 @@ After decoding, the tool also:
 
 From a terminal: `python -m ddo_offline capture --offline|--live|--decode FILE|--upload FOLDER|--checklist`.
 
+See the [research master document](docs/RESEARCH.md) for verified findings and open questions,
+and the [documentation index](docs/README.md) to locate subsystem notes, tools, and tests.
 Use the [Research Workbench guide](docs/research-workbench.md) to compare zone coverage and quest events,
 review quest drafts, and verify changes with headless scenarios. Open **Research** in the local dashboard
 to view or annotate the generated reports.

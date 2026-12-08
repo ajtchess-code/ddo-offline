@@ -1058,8 +1058,9 @@ class TurbineHandshakeHandler:
 
     def _bank_command(self, session: "TurbineSession", cs, text: str) -> list[bytes]:
         """`!bank` lists vault items; `!deposit <#|name>` stores an item; `!withdraw <#|name>` retrieves one."""
-        from .ddo_login_flow import add_bank_item, load_bank_items, remove_bank_item
-        from .store_delivery import build_store_delivery, remove_item_sub_object
+        from .bank_rpc import deposit_backpack_item, withdraw_bank_item
+        from .ddo_login_flow import load_bank_items
+        from .store_delivery import remove_item_sub_object
         from .world_combat import build_server_chat_packet, pack_combat_sub_objects
 
         def say(line: str) -> bytes:
@@ -1087,12 +1088,12 @@ class TurbineHandshakeHandler:
             return [say(ln) for ln in lines]
         if low.startswith("!deposit ") or low.startswith("/deposit "):
             query = text.split(None, 1)[1].strip()
-            removed = cs.remove_backpack_item(query)
-            if removed is None:
+            item = cs.find_backpack_item(query)
+            if item is None:
                 return [say(f"[Bank] Couldn't deposit {query!r} (not found or currently equipped). Say !inv to view items.")]
-            iid, item_did, item_name, price = removed
-            add_bank_item(char_iid, item_did, item_name, price=price)
-            self._persist_inventory(session, cs)
+            iid, item_did, item_name, price = item
+            if not deposit_backpack_item(session, cs, iid, item_did, item_name, price):
+                return [say("[Bank] Could not save the deposit. The item is still in your backpack.")]
             return [
                 pack_combat_sub_objects(session, [remove_item_sub_object(cs, iid)]),
                 say(f"[Bank] Deposited {item_name} into your Kundarak vault."),
@@ -1113,23 +1114,13 @@ class TurbineHandshakeHandler:
                         break
             if chosen is None:
                 return [say(f"[Bank] No banked item matching {query!r}. Say !bank to view your vault.")]
-            pulled = remove_bank_item(char_iid, chosen["id"])
-            if pulled is None:
-                return [say(f"[Bank] Couldn't withdraw {query!r}.")]
-            subs = build_store_delivery(
-                cs,
-                pulled["item_did"],
-                char_iid,
-                turbine_server_time(),
-                item_name=pulled["name"],
-                price=pulled["price"],
-            )
-            self._persist_inventory(session, cs)
-            out: list[bytes] = []
-            if subs:
-                out.append(pack_combat_sub_objects(session, subs))
-            out.append(say(f"[Bank] Withdrew {pulled['name']} into your backpack."))
-            return out
+            subs = withdraw_bank_item(session, cs, chosen)
+            if not subs:
+                return [say(f"[Bank] Couldn't withdraw {query!r}. The item is still in your vault.")]
+            return [
+                pack_combat_sub_objects(session, subs),
+                say(f"[Bank] Withdrew {chosen['name']} into your backpack."),
+            ]
         return []
 
     def _handle_quest_giver(self, session: "TurbineSession", cs, qspec) -> list[bytes]:
@@ -2521,7 +2512,7 @@ class TurbineHandshakeHandler:
                                     if rpc.interface == 0x895A and combat_st is not None:
                                         if not self.quiet:
                                             print(f"  [ZONE:BANK] C->S {rpc.name} ({len(rpc.payload)}B)")
-                                        replies.extend(handle_bank_rpc(self, session, combat_st, rpc))
+                                        replies.extend(handle_bank_rpc(session, combat_st, rpc))
                                         handled = True
                                     # Live drag-and-drop inventory / equipment move (`Container.move_item` 0x8412/0x11)
                                     elif (
