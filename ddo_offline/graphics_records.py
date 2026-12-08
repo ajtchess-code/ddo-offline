@@ -302,6 +302,27 @@ class MapBlock:
     metadata_words: tuple[int, int, int, int]
 
     @property
+    def raw_payload(self) -> bytes:
+        """The 16-byte landblock metadata payload (`uint8 data[16]`) loaded as DBType 99 (`0x63`)."""
+        return struct.pack("<4I", *self.metadata_words)
+
+    def read_slice(self, descriptor: int) -> Optional[int]:
+        """Read a packed 1- or 2-byte slice via `(len_code << 8) | offset` (`FUN_1404aeb90`)."""
+        len_code = (descriptor >> 8) & 3
+        offset = descriptor & 0xFF
+        raw = self.raw_payload
+        if len_code == 1 and offset < 16:
+            return raw[offset]
+        if len_code == 2 and offset + 2 <= 16:
+            return struct.unpack_from("<H", raw, offset)[0]
+        return None
+
+    @property
+    def secondary_layer_flag(self) -> bool:
+        """Boolean byte at payload offset +6 (`0x106` slice read in `FUN_1405db070`)."""
+        return bool(self.read_slice(0x106))
+
+    @property
     def area_index(self) -> int:
         """Zero-based Area_Data index at payload offsets 9 and 10."""
         return (self.metadata_words[2] >> 8) & 0xFFFF

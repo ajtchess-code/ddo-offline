@@ -179,20 +179,60 @@ UI_MESSAGE_TYPES: dict[int, str] = {
     0xc8: "social_feed",      # server-wide who/social feed (~7,000 per session; not used offline)
 }
 
+# Exact `(interface, method)` UI/RPC message classifications (avoids method-ID collisions across interfaces).
+UI_RPC_TYPES: dict[tuple[int, int], str] = {
+    (0x83A1, 0x07): "banner_did",
+    (0x83A1, 0x09): "banner",
+    (0x83A5, 0x1B): "system_text",
+    (0x83A5, 0x42): "area_info",
+    (0x83A5, 0x46): "npc_speech",
+    (0x83AB, 0x8B): "controller_update",
+    (0x83B5, 0x3E): "quest_list",
+    (0x83B5, 0x41): "objectives",
+    (0x83B5, 0x42): "quest_summary",
+    (0x83B5, 0x4A): "set_quest_flags",
+    (0x83B5, 0x4B): "clear_quest_flags",
+    (0x83B5, 0x4C): "clear_target_prop",
+    (0x83B5, 0x5E): "clear_target_decay",
+    (0x83B5, 0x62): "clear_target_reward",
+    (0x83B5, 0x73): "quest_state",
+    (0x83B5, 0x8D): "clear_target_trap_feat",
+    (0x84FA, 0x3F): "effect_remove",
+    (0x84FA, 0x41): "effect_add",
+    (0x8518, 0x10): "combat_update",
+    (0x8573, 0x06): "dialogue",
+    (0x8573, 0x0A): "dialogue_close",
+    (0x86AA, 0x0C): "area_update",
+    (0x8A38, 0x1E): "examine",
+    (0x8B26, 0x0D): "description",
+}
+
 # Client requests on `02 40 .. 80 bd` (body `00 <u16 type> <u16 class> ...`), see docs/PROTOCOL_MESSAGES.md.
 CLIENT_REQUEST_TYPES: dict[int, str] = {
-    0x01: "hover",            # every ~0.34 s: the object under the cursor (iid, or ffffffff for none)
+    0x01: "hover",            # 0x8653/0x01 cursor hover
     0x03: "target",
     0x04: "quest_panel",
     0x05: "tooltip",
     0x09: "use_timed_object",
-    0x0b: "description_request",
+    0x0B: "description_request",
     0x10: "quest_entrance",
     0x11: "move_item",
     0x1d: "examine_request",
     0x21: "equip_or_use",
     0x33: "take_item",
     0x39: "select_item",
+}
+
+CLIENT_RPC_REQUEST_TYPES: dict[tuple[int, int], str] = {
+    (0x8573, 0x01): "dialogue_click",
+    (0x895A, 0x01): "bank_query_items",
+    (0x895A, 0x0B): "bank_deposit",
+    (0x895A, 0x0C): "bank_withdraw",
+    (0x895A, 0x3C): "bank_request_tabs",
+    (0x895A, 0x67): "bank_query_page",
+    (0x879E, 0x01): "set_item_locked",
+    (0x8412, 0x41): "sort_inventory",
+    (0x8AE1, 0x0B): "activate_ability",
 }
 
 # Per-object operations (`04 00 <channel> <seq> <iid> <op>`, `04 40` for the player's own object, and
@@ -205,7 +245,7 @@ OBJECT_OPS: dict[str, str] = {
     "4d": "script_start",             # 00 <3-byte script> <instance> ... (action/effect bundle)
     "7a": "script_progress",          # 00 <3-byte script> <instance> <f32 0..1>
     "4e": "script_end",               # 00 <3-byte script> <instance> <f64 time>
-    "80ab": "unidentified_timed",     # 00 <u32 count> <ids...> <f64 server time>
+    "80ab": "listener_bitfields",     # 00 <u32 count> (<u32 sys> <u32 sub> <bits> <f64 server time>)...
     "80bd": "ui_message",
 }
 PLAYER_CHANNEL_OPS: dict[str, str] = {
@@ -295,16 +335,36 @@ def decode_ui_message(header: bytes, data: bytes) -> Optional[dict[str, Any]]:
     """Classify a `02 40` / `02 50` UI message (first fragment only for `02 50`)."""
     if header[:2] not in (b"\x02\x40", b"\x02\x50") or len(data) < 9 or data[0] != 0:
         return None
-    mtype = struct.unpack_from("<H", data, 1)[0]
-    if mtype not in UI_MESSAGE_TYPES:
+    mtype, iface = struct.unpack_from("<HH", data, 1)
+    if not (iface & 0x8000):
         return None
-    out: dict[str, Any] = {"type": mtype, "kind": UI_MESSAGE_TYPES[mtype], "length": struct.unpack_from("<I", data, 5)[0]}
-    if mtype == 0x06:
-        if data[3:5] != b"\x73\x85":
+    kind = UI_RPC_TYPES.get((iface, mtype))
+    if kind is None:
+        if mtype == 0x06 or mtype not in UI_MESSAGE_TYPES:
             return None
-        end = 9 + out["length"]
-        if out["length"] >= 8 and end <= len(data):
+        kind = UI_MESSAGE_TYPES[mtype]
+    length = struct.unpack_from("<I", data, 5)[0]
+    out: dict[str, Any] = {"type": mtype, "kind": kind, "length": length}
+    if (iface, mtype) == (0x8573, 0x06):
+        end = 9 + length
+        if length >= 8 and end <= len(data):
             out["npc_iid"] = data[end - 8 : end].hex()
+    elif (iface, mtype) == (0x84FA, 0x41) and 9 + length <= len(data):
+        from .effect_bar import parse_add_effect_payload
+
+        eff = parse_add_effect_payload(data[9 : 9 + length])
+        if eff is not None:
+            out["effect_did"] = f"0x{int(eff['effect_did']):08x}"
+            if "effect_id" in eff:
+                out["effect_id"] = eff["effect_id"]
+            if "duration" in eff:
+                out["duration"] = eff["duration"]
+    elif (iface, mtype) == (0x84FA, 0x3F) and 9 + length <= len(data):
+        from .effect_bar import parse_remove_effect_payload
+
+        eid = parse_remove_effect_payload(data[9 : 9 + length])
+        if eid is not None:
+            out["effect_id"] = eid
     if (
         mtype == 0x41
         and data[:9] == bytes.fromhex("004100b583d1010000")
@@ -375,9 +435,17 @@ def annotate(
                 ph["pos_extra"] = bytes(ph["pos_extra"]).hex()  # type: ignore[arg-type]
                 notes.setdefault("physics", []).append(ph)
         if direction == "C->S" and h[:2] == b"\x02\x40" and h[6:8] == b"\x80\xbd" and len(d) >= 5:
-            rtype = struct.unpack_from("<H", d, 1)[0]
-            if rtype in CLIENT_REQUEST_TYPES and rtype != 0x01:  # hover is ~3/s: not worth a note each
-                notes.setdefault("requests", []).append({"type": rtype, "kind": CLIENT_REQUEST_TYPES[rtype]})
+            call = parse_rpc(d)
+            if call is not None and (call.interface, call.method) != (0x8653, 0x01):
+                kind = CLIENT_RPC_REQUEST_TYPES.get((call.interface, call.method))
+                if kind is None and call.method != 0x01:
+                    kind = CLIENT_REQUEST_TYPES.get(call.method)
+                if kind is not None:
+                    notes.setdefault("requests", []).append({
+                        "type": call.method,
+                        "interface": f"0x{call.interface:04x}",
+                        "kind": kind,
+                    })
         if direction == "C->S" and h[:3] == b"\x03\x40\x02" and len(h) >= 6 and h[5] == 0x27:
             mv = decode_move_frame(d)
             if mv is not None:
@@ -642,7 +710,10 @@ def resplit_records(records: list[dict[str, Any]], scrubber: Optional["Scrubber"
         out["packets"] += 1
         framed = scrubber.scrub(bytes.fromhex(rec["hex"]))
         rec["hex"] = framed.hex()
-        for key in ("pieces", "split_error", "entity_moves", "ui", "spawn", "physics", "move", "texts", "messages"):
+        for key in (
+            "pieces", "split_error", "entity_moves", "ui", "spawn", "physics",
+            "move", "texts", "messages", "requests", "quest_state", "quest_rewards", "strings",
+        ):
             rec.pop(key, None)
         hdr = TurbineHeader.unpack_raw20(framed[:20])
         if hdr is None:

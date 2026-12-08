@@ -25,10 +25,12 @@ capture through `client_rpc.find_rpc`, and look the calls up here. The client si
 the capture tells which interface is which and what the server answers.
 
 Each interface record also lists every method number it has, in both directions. Taking away the
-client's own requests leaves the **server → client methods: 915 on 84 interfaces**. Every server call
-seen in the captures (115 distinct) is in that set, and every client call seen (50) is in the request
-list, so the catalog is complete for these interfaces. Which client function reads each server method
-is not mapped yet.
+client's own requests leaves the **server → client methods**. `PTR_FUN_1410e27a8` (`0xbd`/`0x80bd`)
+deserializes `(iface << 16) | method` via `FUN_1404cb2d0`, validates against `DAT_141904690 + 0x40`,
+and dispatches through `FUN_14037c470` (`VM::CallStaticIFun`) into `WLIB.bin` Section 16 (`functions`,
+1,240 populated packages indexed by `pkg_id = iface & 0x7FFF`). `wlib_disasm.parse_section16_packages`
+and `tools/wlib_dump.py --rpc-table` recover all static-ifun targets and their `RPCBuffer` (`0x61`)
+reader signatures directly.
 
 Counts are from the two shared captures (client → server / server → client).
 
@@ -36,7 +38,7 @@ Counts are from the two shared captures (client → server / server → client).
 |---|---|---|---|---|---|
 | `839e` |  | `8`(props,u32,u64), `17`(u32), `21`(u64,u32), `37`(u32,u64), `50`(u32,u64), `6a`(props), `74`(u32), `76`(u64), `7d`(u64,u32,u64), `87`(u32), `8a`(u32,u32), `12c`(props), `135`(), `136`(u32), `137`(u32), `138`(), `139`(), `13f`(), `140`(u32), `143`(props), `145`(u32,props), `146`(u32,props,props), `14c`(u32), `150`(), `152`(), `154`() | `39`, `b9`, `bf`, `ca`, `da`, `e7`, `ed`, `f1`, `fe`, `101`, `102`, `103`, `106`, `109`, `12b`, `12f`, `130`, `13a`, `13b`, `13c`, `13d`, `13e`, `141`, `142`, `144`, `147`, `148`, `14d`, `151`, `153`, `155` |  |  |
 | `839f` |  | `23`(props), `29`(), `36`(u32,props), `3b`(u32,props), `3f`(props), `49`(props), `4b`() | `24`, `27`, `28`, `2a`, `2e`, `32`, `33`, `34`, `38`, `39`, `3a`, `3e`, `40`, `42`, `44`, `45`, `48`, `4a`, `4c`, `4d` | `23`×1 | `27`×1, `28`×37, `2e`×1, `32`×3, `33`×36, `44`×15, `45`×1 |
-| `83a1` |  |  | ? |  | `7`×150, `9`×267 |
+| `83a1` | Banner |  | `7`(u32 DID), `9`(u32 banner) |  | `7`×150, `9`×267 |
 | `83a5` | GameText | `5`(props,props), `d`(props,u32), `49`(u32), `5e`(props), `6a`(props), `6b`(props), `76`(props,u32), `79`(props), `7d`(props,props), `82`(), `86`(props), `89`(props,props), `8e`(props,u64) | `18`, `19`, `1b`, `1f`, `21`, `25`, `2e`, `42`, `46`, `4a`, `5f`, `68`, `6c`, `6d`, `6e`, `6f`, `77`, `78`, `7a`, `7b`, `7c`, `7e`, `83`, `84`, `87`, `8b`, `8c`, `8d`, `8f`, `91` |  | `1b`×2216, `1f`×2, `42`×88, `46`×177, `6c`×2, `7c`×1 |
 | `83a9` | UseItem | `21`(u32,u64), `31`(u64) | `23`, `24`, `2f`, `32` | `21`×36 | `23`×35 |
 | `83aa` |  | `5`(u8), `6`(), `7`(), `b`(u64) | `4`, `8`, `9`, `a`, `c` |  | `4`×292 |
@@ -50,8 +52,8 @@ Counts are from the two shared captures (client → server / server → client).
 | `84ae` |  | `1`(props,u32) | `2`, `4`, `5` | `1`×210 |  |
 | `84b6` |  | `d`(u32), `f`(u32), `13`(u32), `14`(props), `1b`(), `1d`(props), `23`(u32), `27`(u32,u32), `29`(u32) | `7`, `a`, `c`, `10`, `12`, `15`, `16`, `1c`, `1e`, `1f`, `22`, `24`, `28`, `2a` |  | `22`×36 |
 | `84da` |  | `1`(props,u64) | `6` |  |  |
-| `84fa` |  | `12`(props,u64), `1b`(u32,u64), `27`(u64,u32,u64), `2d`(u32,u64), `47`(u32,u32), `5d`(u64), `6a`(props,u64) | `17`, `1d`, `28`, `30`, `3f`, `41`, `44`, `46`, `48`, `52`, `56`, `59`, `5a`, `5b`, `5e`, `6b` |  | `3f`×137, `41`×142 |
-| `8518` |  | `1c`(u64), `1e`(u64) | `10`, `1b`, `1d` |  | `10`×797 |
+| `84fa` | EffectBar | `12`(props,u64), `1b`(u32,u64), `27`(u64,u32,u64), `2d`(u32,u64), `47`(u32,u32), `5d`(u64), `6a`(props,u64) | `17`, `1d`, `28`, `30`, `3f`(u32 effect_id), `41`(PropertyCollection effect), `44`, `46`, `48`, `52`, `56`, `59`, `5a`, `5b`, `5e`, `6b` |  | `3f`×137, `41`×142 |
+| `8518` | CombatFeedback | `1c`(u64), `1e`(u64) | `10`(obj/str, u64), `1b`, `1d` |  | `10`×797 |
 | `853a` |  | `3`(u32) | `2`, `4` |  |  |
 | `8573` | Conversation | `1`(u32,u32), `b`() | `5`, `6`, `a`, `c` | `1`×115 | `6`×89, `a`×57 |
 | `85af` | SocialFeed | `23`(u64), `24`(u32,u32,u64), `25`(u64), `3b`(u32), `51`(props), `5f`(props), `64`(), `73`(u32), `75`(props,u32), `84`(), `85`() | `2b`, `2c`, `2d`, `2e`, `3c`, `43`, `48`, `4e`, `54`, `58`, `62`, `67`, `6a`, `6c`, `6e`, `74`, `76`, `7b`, `7d`, `87`, `88`, `a7`, `a9`, `ab`, `ac`, `b2`, `b4`, `b6`, `b7`, `bb`, `be`, `bf`, `c3`, `c6`, `c8`, `d4` | `5f`×2, `84`×3, `85`×2 | `7b`×2, `7d`×1, `ab`×2, `ac`×830, `b2`×2, `b4`×245, `b6`×675, `bb`×1015, `be`×79, `bf`×2, `c8`×7247 |
@@ -61,8 +63,8 @@ Counts are from the two shared captures (client → server / server → client).
 | `85f8` |  | `3`() | `4` |  |  |
 | `862b` |  | `3`(), `7`() | `4`, `5`, `6`, `8` | `3`×110 |  |
 | `862d` |  | `1`(u64), `3`(), `4`(u64), `5`(), `6`(u32), `7`(u64), `11`(u32,u32) | `2`, `8`, `9`, `a`, `b`, `c`, `f`, `10`, `12` |  |  |
-| `8648` |  | `5`(props) | `4`, `6`, `7` |  | `4`×441, `7`×1 |
-| `8653` |  | `1`(props), `8`(u32) | `2`, `9` | `1`×863 |  |
+| `8648` | DungeonAlert | `5`(props) | `4`, `6`, `7` |  | `4`×441, `7`×1 |
+| `8653` | CursorHover | `1`(props), `8`(u32) | `2`, `9` | `1`×863 |  |
 | `865d` |  |  | ? |  | `2`×81, `4`×79 |
 | `86aa` | QuestDifficulty | `3`(props,props,u32), `4`(u32) | `2`, `6`, `7`, `8`, `c`, `e`, `10`, `12`, `14`, `16`, `1a` | `3`×12, `4`×25 | `2`×14, `6`×22, `c`×395, `e`×14, `12`×4, `14`×4, `16`×4, `1a`×9 |
 | `86ad` | QuestEntrance | `10`(u32,u32,u32,u32,u32,u32), `42`(u64,props), `6e`(), `91`(props), `9b`(props), `b1`(props,props,u64), `d7`(u32) | `39`, `4b`, `4f`, `57`, `58`, `73`, `92`, `9c`, `b4`, `d8` | `10`×13 | `4b`×10, `4f`×2 |
@@ -102,7 +104,7 @@ Counts are from the two shared captures (client → server / server → client).
 | `8ab5` |  | `1`(), `5`(u32), `9`(u32), `b`(), `f`(u32,u32), `13`(props,u32), `1b`(u32,u32,u64) | `2`, `4`, `6`, `a`, `d`, `e`, `10`, `11`, `14`, `18`, `1c` | `1`×2, `b`×2 | `4`×2, `d`×1 |
 | `8ac5` |  | `3`(u64), `5`(u64,u64), `9`(props) | `1`, `4`, `6`, `7`, `a` |  |  |
 | `8ac8` |  | `1`(u64,props) | `2` |  |  |
-| `8ae1` |  | `3`(props,u32), `9`(u32,u32), `b`(u32,u32), `15`(u32,u32), `1b`(props,u32), `1e`(u32,u32), `20`(u32,u32), `21`(u32,u32) | `1`, `2`, `4`, `6`, `7`, `a`, `c`, `e`, `f`, `11`, `13`, `16`, `18`, `19`, `1d`, `22`, `25`, `28`, `29`, `2a`, `2b`, `2c`, `2d`, `2e`, `2f`, `30`, `31` | `3`×7 | `6`×3, `7`×7, `e`×4, `13`×7, `28`×1 |
+| `8ae1` | Ability | `3`(props,u32), `9`(u32,u32), `b`(u32,u32), `15`(u32,u32), `1b`(props,u32), `1e`(u32,u32), `20`(u32,u32), `21`(u32,u32) | `1`, `2`, `4`, `6`, `7`, `a`, `c`, `e`, `f`, `11`, `13`, `16`, `18`, `19`, `1d`, `22`, `25`, `28`, `29`, `2a`, `2b`, `2c`, `2d`, `2e`, `2f`, `30`, `31` | `3`×7 | `6`×3, `7`×7, `e`×4, `13`×7, `28`×1 |
 | `8ae7` |  | `5`(), `6`() | `3`, `7`, `8` |  |  |
 | `8b10` |  | `1`(props,u32), `3`(u32), `7`(u32), `9`(u32,u32), `b`(u64,u32,u32), `f`(u64,u32,u32) | `2`, `4`, `5`, `8`, `a`, `c`, `e`, `10`, `11` |  |  |
 | `8b1a` |  | `7`(u32), `a`(props,u64,u32,u32) | `8`, `b`, `c` |  |  |

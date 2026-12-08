@@ -614,16 +614,19 @@ def build_physics_ack_75_sub_object(
         pos_ref += pos_extra
     elif pos_flags & 0x08 or pos_extra is not None:
         pos_ref += struct.pack("<H", (room or 0) & 0xFFFF)
-    if contact is not None or ground_trailer is not None or move_trailer is not None or vz is not None or swim_vz is not None:
+    if contact is not None or ground_trailer is not None or move_trailer is not None or vz is not None or swim_vz is not None or ladder_iid is not None:
         c = bytes([(contact if contact is not None else 1) & 0xFF])
         vel_flags = (0x02 if has_vx else 0x00) | (0x04 if has_vy else 0x00)
         vel_bytes = (struct.pack("<f", float(vx)) if has_vx else b"") + (struct.pack("<f", float(vy)) if has_vy else b"")
-        if swim_vz:
-            vel_flags |= 0x08 if ladder_iid else 0x40
-            vel_bytes += struct.pack("<f", swim_vz)
+        if swim_vz and ladder_iid:
+            vel_flags |= 0x08
+            vel_bytes += struct.pack("<f", float(swim_vz))
         if vz is not None:
             vel_flags |= 0x40
             vel_bytes += struct.pack("<f", float(vz))
+        elif swim_vz and not ladder_iid:
+            vel_flags |= 0x40
+            vel_bytes += struct.pack("<f", float(swim_vz))
         trailer = (move_trailer if (has_vx or has_vy) else ground_trailer)
         if trailer is None:
             trailer = _PHYSICS_75_MOVING_TRAILER if (has_vx or has_vy) else _PHYSICS_75_GROUND_TRAILER[1:]
@@ -691,13 +694,17 @@ class ActiveBuff:
     stat: str  # "ac", "attack", "damage", "str", "dex", "con", "int", "wis", "cha"
     bonus: int
     expires_at: float
+    effect_id: int = 0
+    effect_did: int = 0
 
 
 # Hub / tavern zones where passive out-of-combat HP/SP regeneration ticks faster
 _SAFE_HUB_ZONES: frozenset[str] = frozenset({
-    "korthos_village", "harbor", "marketplace", "hall_of_heroes",
-    "house_jorasco", "house_kundarak", "house_cannith", "house_deneith",
-    "house_phiarlan", "shipwreck_shore",
+    "korthos_village", "harbor", "the_harbor", "marketplace", "the_marketplace",
+    "hall_of_heroes", "hall_of_heroes_eberron", "house_jorasco", "house_jorasco_enclave",
+    "house_kundarak", "house_kundarak_enclave", "house_cannith", "house_cannith_enclave",
+    "house_deneith", "house_deneith_enclave", "house_phiarlan", "house_phiarlan_enclave",
+    "shipwreck_shore", "the_leaky_dinghy", "the_wavecrest_tavern",
 })
 
 # Recognised DDO buff spell name substrings -> (stat, bonus, duration_sec)
@@ -1011,6 +1018,13 @@ class LiveZoneCombatState:
     weapon_finesse: bool = False
     weapon_enhancement: int = 0
     action_toggle_counter: int = 0
+    next_effect_id: int = 1
+    stealth_effect_id: int = 0
+
+    def alloc_effect_id(self) -> int:
+        eid = self.next_effect_id
+        self.next_effect_id = (self.next_effect_id + 1) & 0x7FFF or 1
+        return eid
 
     def next_sub_seq(self) -> int:
         """Next contiguous `04 40` player property-delta sub-channel sequence number."""
@@ -1298,6 +1312,8 @@ class LiveZoneCombatState:
         enabled: Optional[bool] = None,
     ) -> list[bytes]:
         """Toggle stealth (`Movement_Sneak`, `StealthLevel`, `Being_Stealthy`, speed, and toggle counter)."""
+        from .effect_bar import EFFECT_DID_SNEAKING, build_add_effect_sub, build_remove_effect_sub
+
         target = (not self.stealth_active) if enabled is None else bool(enabled)
         if target == self.stealth_active:
             return []
@@ -1310,6 +1326,12 @@ class LiveZoneCombatState:
                 )
             )
         subs.extend(self._stealth_prop_subs(target))
+        if target:
+            self.stealth_effect_id = self.alloc_effect_id()
+            subs.append(build_add_effect_sub(self.next_chat_seq(), EFFECT_DID_SNEAKING, self.stealth_effect_id, duration_sec=-1.0))
+        elif self.stealth_effect_id:
+            subs.append(build_remove_effect_sub(self.next_chat_seq(), self.stealth_effect_id))
+            self.stealth_effect_id = 0
         state = "enabled (first hit adds +1d6 Sneak Attack)" if target else "disabled"
         subs.append(
             build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), f"[Stealth] Sneak mode {state}.")
@@ -1493,9 +1515,22 @@ class LiveZoneCombatState:
         stance_ac = 2 if self.defensive_fighting else 0
         return self.player_ac + ac_bonus + max(0, dex_delta) + stance_ac
 
-    def apply_buff(self, name: str, stat: str, bonus: int, duration_sec: float, now: Optional[float] = None) -> ActiveBuff:
+    def apply_buff(
+        self,
+        name: str,
+        stat: str,
+        bonus: int,
+        duration_sec: float,
+        now: Optional[float] = None,
+        *,
+        effect_id: int = 0,
+        effect_did: int = 0,
+    ) -> ActiveBuff:
         now = time.time() if now is None else now
-        buff = ActiveBuff(name=name, stat=stat, bonus=bonus, expires_at=now + duration_sec)
+        prev = self.active_buffs.get(name.lower())
+        eid = effect_id or (prev.effect_id if prev is not None else 0)
+        edid = effect_did or (prev.effect_did if prev is not None else 0)
+        buff = ActiveBuff(name=name, stat=stat, bonus=bonus, expires_at=now + duration_sec, effect_id=eid, effect_did=edid)
         self.active_buffs[name.lower()] = buff
         return buff
 
@@ -3068,6 +3103,11 @@ class LiveZoneCombatState:
         if was_sneaking:
             self.stealth_active = False
             subs.extend(self._stealth_prop_subs(False))
+            if self.stealth_effect_id:
+                from .effect_bar import build_remove_effect_sub
+
+                subs.append(build_remove_effect_sub(self.next_chat_seq(), self.stealth_effect_id))
+                self.stealth_effect_id = 0
         self._engage(mob, now)
         verb = "shoot at" if ranged else "swing at"
 
@@ -3172,6 +3212,10 @@ class LiveZoneCombatState:
 
         # Expire timed buffs cleanly
         for expired in self.prune_expired_buffs(now):
+            if expired.effect_id:
+                from .effect_bar import build_remove_effect_sub
+
+                subs.append(build_remove_effect_sub(self.next_chat_seq(), expired.effect_id))
             subs.append(
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
@@ -3498,8 +3542,17 @@ class LiveZoneCombatState:
         # Recognised buff spell (or non-harmful spell with no healing dice) -> timed ActiveBuff!
         buff_spec = _match_buff_spell(label) if (spell is None or not spell.harmful) else None
         if buff_spec is not None or (spell is not None and not spell.harmful and not spell.dice):
+            from .effect_bar import build_add_effect_sub, build_remove_effect_sub, effect_did_for_buff
+
             stat, bonus, dur = buff_spec if buff_spec is not None else ("ac", 2, 180.0)
-            self.apply_buff(label, stat, bonus, dur, now=ts)
+            prev_buff = self.active_buffs.get(label.lower())
+            if prev_buff is not None and prev_buff.effect_id:
+                subs.append(build_remove_effect_sub(self.next_chat_seq(), prev_buff.effect_id))
+            edid = effect_did_for_buff(label) or (ability_did if (ability_did >> 24) == 0x70 else 0)
+            eid = self.alloc_effect_id() if edid else 0
+            self.apply_buff(label, stat, bonus, dur, now=ts, effect_id=eid, effect_did=edid)
+            if edid and eid:
+                subs.append(build_add_effect_sub(self.next_chat_seq(), edid, eid, duration_sec=dur, applied_at=turbine_server_time()))
             subs.append(
                 build_server_chat_sub_object(
                     self.next_chat_seq(),

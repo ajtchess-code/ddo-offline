@@ -399,7 +399,7 @@ def read_prop_value(
         return struct.unpack_from("<f", buf, pos)[0], pos + 4
     if type_name in ("Double", "Timestamp"):
         return struct.unpack_from("<d", buf, pos)[0], pos + 8
-    if type_name in ("DataID", "BitField32"):
+    if type_name in ("DataID", "BitField32", "PropertyID", "StringToken"):
         return struct.unpack_from("<I", buf, pos)[0], pos + 4
     if type_name in ("InstanceID", "BitField64", "EnumMapper"):
         # EnumMapper: a 64-bit set of enum flags (e.g. Feat.SpecialAttack@Agent::m_eAttackHistory),
@@ -455,10 +455,12 @@ def encode_prop(pid: int, type_name: str, val: Any) -> bytes:
         return head + struct.pack("<f", float(val))
     if type_name in ("Double", "Timestamp"):
         return head + struct.pack("<d", float(val))
-    if type_name in ("DataID", "BitField32"):
+    if type_name in ("DataID", "BitField32", "PropertyID", "StringToken"):
         return head + struct.pack("<I", int(val) & 0xFFFFFFFF)
-    if type_name in ("InstanceID", "BitField64"):
+    if type_name in ("InstanceID", "BitField64", "EnumMapper"):
         return head + struct.pack("<Q", int(val) & 0xFFFFFFFFFFFFFFFF)
+    if type_name == "Vector3":
+        return head + struct.pack("<fff", float(val[0]), float(val[1]), float(val[2]))
     if type_name == "Color":
         if isinstance(val, (bytes, bytearray)) and len(val) == 4:
             return head + bytes(val)

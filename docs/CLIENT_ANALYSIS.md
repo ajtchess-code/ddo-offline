@@ -35,13 +35,14 @@ end of the client's command line.
 ## Wire-data hook
 
 At start-up and when it connects, the client calls `LoadLibraryA("dndpl.dll")`, falling back to
-`"pl.dll"`. If either loads, it looks up two exports with `GetProcAddress`, `LogWireDataReceived`
-and `LogWireDataSent`, and hands them to its network layer. Neither DLL ships with the game, so
-normally nothing happens. A small DLL with those two exports, placed next to the client, would be
-handed every packet the client sends and receives: a capture that needs no packet sniffer and sees
-exactly what the client sees. The argument layout still has to be worked out (the network layer
-calls them through an object, so the call sites need tracing in a disassembler). This is only for
-the offline server and the player's own client; it shouldn't be used against the live game.
+`"plc.dll"` (`FUN_1408bf120`) or `"pl.dll"` (`FUN_1402c3b80`). If either loads, it looks up
+`LogWireDataReceived` and `LogWireDataSent`, storing them into `net_conn + 0x1c0..0x1e0` via
+`FUN_140ca2850`. Both hooks use the Win64 ABI (`RCX = const TurbineWirePacketInfo *pkt`,
+`RDX = void *user_ctx`, returning `void`) and capture raw UDP datagrams (pre-decrypt `recvfrom` at
+`0x140ca0585`; post-encrypt `sendto` at `0x140ca190e`). See `tools/dndpl_wire_hook_abi.h` for the
+exact `TurbineWirePacketInfo` struct (`+0x00=0x40`, `+0x08=sockaddr*`, `+0x10=first_len`,
+`+0x18=first_buf`, `+0x20=WSABUF*`, `+0x28=buffer_count`). This is only for the offline server
+and the player's own client; it shouldn't be used against the live game.
 
 ## Libraries and middleware
 
@@ -103,9 +104,10 @@ AC2RE's `DbTypeDef` gives the id range of every data type, and DDO's files match
 | `0x80 4N XXYY` | dungeon map texture id | `client_cell_N.dat` |
 | `0x80 5N XXYY` | 99 × 99 compressed tiles | `client_cell_N.dat` |
 
-`client_map_N.dat` holds 65,025 records per region. Each record has a little-endian
-u32 DID, a u32 payload length of 16, and four metadata words. The DID encodes
-region N and block coordinates XX, YY. The first three metadata words are
-usually zero. The final word varies across nearby blocks. Its role and those
-of the first three words remain open. The map artwork lives in separate
-surface records.
+`client_map_N.dat` holds 65,025 landblock records (`0x80100000..0x801fffff`, DBType `99` / `0x63`
+registered by `FUN_1405b6860`). Each record has a little-endian `u32` DID, `u32` length (`16`), and
+16 bytes stored in `uint8 data[16]` (`u32 metadata_words[4]`), queried as sub-word slices via
+`FUN_1404aeb90(landblock, (len_code << 8) | offset, &out)` (`MapBlock.read_slice`). Byte `+6`
+(`0x106`, `MapBlock.secondary_layer_flag`) enables secondary cell/minimap layers (`FUN_1405db070`,
+`FUN_1404b37d0`), word 1 low bytes (`+4..+5`) hold water height/key, word 2 holds `area_index`, and
+word 3 holds minimap RGBA-like color words. Map artwork lives in separate surface records.

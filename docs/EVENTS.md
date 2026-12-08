@@ -268,3 +268,19 @@ Jumping is one of the action bundles; reading which action DID it carries needs 
 
 Message `9e` (client → server, about 70 per session) is a u64 object plus one script bundle: the
 client asking to start an action on an object.
+
+## Decoded Nested Structs (`dndclient64.exe`)
+
+All 35 `struct@140...` serializers above match exact virtual addresses in `dndclient64.exe`:
+
+- **Physics `0x75` (`FUN_1404f5090`):** header bitmask `vel_flags` (`0x01` ground/bool flag, then
+  `u32` + `vec3` (`FUN_140321650`) + `quat` (`FUN_140c619e0`) + `u8` contact), conditional `f32`
+  fields in bit order `0x02`, `0x04`, `0x08`, `0x10`, `0x20`, `0x40`, then `u8` high byte + compressed
+  `u32` + boolean bitfield + optional `0x80` (`u64 parent_iid` + `FUN_140318120`) + `u32 len` + `len`
+  trailing stance/attachment bytes.
+- **`0x140313b90`:** two `u32` fields (`*param_1`, `param_1[1]`).
+- **`0x1403c1200`:** `u32 count` followed by `count * u32` vector entries (`FUN_1402bcfd0`).
+- **`0x1402fe590`:** `u32 byte_len` followed by `byte_len` raw bytes.
+- **`0x1402d1e30`:** internal refcounted `wchar_t*` string helper (zero wire bytes on its own; wire
+  `WString` in `0x1405c2b20` uses `FUN_1402ccc70` after conditional `i32` / `i32` / `u64`).
+- **`0x1408cc7d0`:** allocates `0x140`-byte chat metadata object (`FUN_1408cdf00`) via virtual codec.

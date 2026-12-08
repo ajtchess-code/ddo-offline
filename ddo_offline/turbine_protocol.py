@@ -2419,94 +2419,114 @@ class TurbineHandshakeHandler:
                             if session.quest_runner is not None:
                                 replies.extend(self._quest_emit(session, session.quest_runner.on_request(sub_body, now_ts)))
 
-                            # 2c-rpc) Objects used through an RPC call rather than the movement frame: the rest
-                            # shrine is TimedUse.use_timed_object (u32 DID, u64 object, ...). Resting heals.
+                            # 2c-rpc) Objects & UI RPCs (`0x80BD`): parse EVERY RPC in the datagram so hover
+                            # reports (`0x8653/0x01`) cannot mask Bank/Sort/Potion/Lock/Reward RPCs.
+                            unhandled_rpcs = []
                             if b"\x80\xbd" in sub_body:
-                                from .client_rpc import find_rpc, used_object
+                                from .bank_rpc import handle_bank_rpc
+                                from .client_rpc import find_all_rpcs, used_object
+                                from .enhancements import enhancements_in
+                                from .world_combat import pack_combat_sub_objects
 
-                                rpc = find_rpc(sub_body)
-                                obj = used_object(rpc) if rpc is not None else None
-                                if obj is not None:
-                                    session.last_talk_iid = obj
-                                    if session.quest_runner is not None:
-                                        pos = (combat_st.pos_x, combat_st.pos_y, combat_st.pos_z) if combat_st is not None else None
-                                        replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts, position=pos)))
-                                    if rpc.interface == 0x879E and combat_st is not None:
-                                        replies.extend(combat_st.build_rest_packets(session))
-                                # Live drag-and-drop inventory slot move (`Container.move_item` 0x8412/0x11)
-                                if (
-                                    rpc is not None
-                                    and combat_st is not None
-                                    and (rpc.interface, rpc.method) == (0x8412, 0x11)
-                                    and len(rpc.payload) >= 263
-                                ):
-                                    from .world_combat import pack_combat_sub_objects
-
-                                    mv_iid = rpc.payload[43:47] + rpc.payload[51:55]
-                                    dest_slot = struct.unpack_from("<I", rpc.payload, 259)[0]
-                                    if mv_iid != b"\x00" * 8 and (dest_slot & 0xC0000000):
-                                        mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
-                                        replies.append(pack_combat_sub_objects(session, mv_subs))
-                                        self._persist_inventory(session, combat_st)
-                                # Live inventory sort (`Container.sort_inventory` 0x8412/0x41)
-                                if (
-                                    rpc is not None
-                                    and combat_st is not None
-                                    and (rpc.interface, rpc.method) == (0x8412, 0x41)
-                                ):
-                                    from .world_combat import pack_combat_sub_objects
-
-                                    sort_subs = combat_st.sort_backpack_items()
-                                    if sort_subs:
-                                        replies.append(pack_combat_sub_objects(session, sort_subs))
-                                        self._persist_inventory(session, combat_st)
-                                # Live healing potion use (`UseItem.use` 0x83A9/0x21)
-                                if (
-                                    rpc is not None
-                                    and combat_st is not None
-                                    and (rpc.interface, rpc.method) == (0x83A9, 0x21)
-                                    and len(rpc.payload) >= 12
-                                ):
-                                    pot_iid = rpc.payload[4:12]
-                                    replies.extend(combat_st.use_healing_potion(session, pot_iid))
-                                # Live item lock / unlock (`TimedUse.set_item_locked` 0x879E/0x01)
-                                if (
-                                    rpc is not None
-                                    and combat_st is not None
-                                    and (rpc.interface, rpc.method) == (0x879E, 0x01)
-                                    and len(rpc.payload) >= 12
-                                ):
-                                    from .world_combat import pack_combat_sub_objects
-
-                                    locked_flag = struct.unpack_from("<I", rpc.payload, 0)[0] != 0
-                                    lock_iid = rpc.payload[4:12]
-                                    if lock_iid != b"\x00" * 8:
-                                        lock_subs = combat_st.set_item_locked(lock_iid, locked_flag)
-                                        replies.append(pack_combat_sub_objects(session, lock_subs))
-                                # Quest end-reward selection (`0x8412/0x39`) & submission (`0x86F6/0x05`)
-                                if (
-                                    rpc is not None
-                                    and combat_st is not None
-                                    and session.pending_reward_offer is not None
-                                ):
-                                    if (rpc.interface, rpc.method) == (0x8412, 0x39) and len(rpc.payload) >= 8:
-                                        offer = session.pending_reward_offer
-                                        if any(iid == rpc.payload[:8] for iid, _ in offer.offered_items):
-                                            offer.selected_item_iid = rpc.payload[:8]
-                                    elif (rpc.interface, rpc.method) == (0x86F6, 0x05) and len(rpc.payload) >= 8:
-                                        cid = rpc.payload[:8]
-                                        if cid == session.pending_reward_offer.container_iid:
-                                            replies.extend(self._claim_pending_reward(session, combat_st))
-                                # A request naming enhancement ranks (the enhancement window): train them.
-                                if rpc is not None and rpc.payload and combat_st is not None and obj is None:
-                                    from .enhancements import enhancements_in
-
-                                    ranks = enhancements_in(rpc.payload)
-                                    if ranks:
+                                for rpc in find_all_rpcs(sub_body):
+                                    handled = False
+                                    obj = used_object(rpc)
+                                    if obj is not None:
+                                        session.last_talk_iid = obj
+                                        if session.quest_runner is not None:
+                                            pos = (combat_st.pos_x, combat_st.pos_y, combat_st.pos_z) if combat_st is not None else None
+                                            replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts, position=pos)))
+                                        if rpc.interface == 0x879E and combat_st is not None:
+                                            replies.extend(combat_st.build_rest_packets(session))
+                                        handled = True
+                                    # Native ERS Bank Window RPC (`0x895A`)
+                                    if rpc.interface == 0x895A and combat_st is not None:
                                         if not self.quiet:
-                                            print(f"  [ENH] {rpc.name} names {', '.join(f'{e.name} r{e.rank}' for e in ranks)}")
-                                        replies.extend(combat_st.build_train_enhancements(session, ranks))
-                                        self._persist_enhancements(session, combat_st)
+                                            print(f"  [ZONE:BANK] C->S {rpc.name} ({len(rpc.payload)}B)")
+                                        replies.extend(handle_bank_rpc(self, session, combat_st, rpc))
+                                        handled = True
+                                    # Live drag-and-drop inventory slot move (`Container.move_item` 0x8412/0x11)
+                                    elif (
+                                        combat_st is not None
+                                        and (rpc.interface, rpc.method) == (0x8412, 0x11)
+                                        and len(rpc.payload) >= 263
+                                    ):
+                                        mv_iid = rpc.payload[43:47] + rpc.payload[51:55]
+                                        dest_slot = struct.unpack_from("<I", rpc.payload, 259)[0]
+                                        if mv_iid != b"\x00" * 8 and (dest_slot & 0xC0000000):
+                                            mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
+                                            replies.append(pack_combat_sub_objects(session, mv_subs))
+                                            self._persist_inventory(session, combat_st)
+                                        handled = True
+                                    # Live inventory sort (`Container.sort_inventory` 0x8412/0x41)
+                                    elif combat_st is not None and (rpc.interface, rpc.method) == (0x8412, 0x41):
+                                        sort_subs = combat_st.sort_backpack_items()
+                                        if sort_subs:
+                                            replies.append(pack_combat_sub_objects(session, sort_subs))
+                                            self._persist_inventory(session, combat_st)
+                                        handled = True
+                                    # Live healing potion use (`UseItem.use` 0x83A9/0x21)
+                                    elif (
+                                        combat_st is not None
+                                        and (rpc.interface, rpc.method) == (0x83A9, 0x21)
+                                        and len(rpc.payload) >= 12
+                                    ):
+                                        pot_iid = rpc.payload[4:12]
+                                        replies.extend(combat_st.use_healing_potion(session, pot_iid))
+                                        handled = True
+                                    # Live item lock / unlock (`TimedUse.set_item_locked` 0x879E/0x01)
+                                    elif (
+                                        combat_st is not None
+                                        and (rpc.interface, rpc.method) == (0x879E, 0x01)
+                                        and len(rpc.payload) >= 12
+                                    ):
+                                        locked_flag = struct.unpack_from("<I", rpc.payload, 0)[0] != 0
+                                        lock_iid = rpc.payload[4:12]
+                                        if lock_iid != b"\x00" * 8:
+                                            lock_subs = combat_st.set_item_locked(lock_iid, locked_flag)
+                                            replies.append(pack_combat_sub_objects(session, lock_subs))
+                                        handled = True
+                                    # Quest end-reward selection (`0x8412/0x39`) & submission (`0x86F6/0x05`)
+                                    elif (
+                                        combat_st is not None
+                                        and session.pending_reward_offer is not None
+                                        and (rpc.interface, rpc.method) in ((0x8412, 0x39), (0x86F6, 0x05))
+                                        and len(rpc.payload) >= 8
+                                    ):
+                                        if (rpc.interface, rpc.method) == (0x8412, 0x39):
+                                            offer = session.pending_reward_offer
+                                            if any(iid == rpc.payload[:8] for iid, _ in offer.offered_items):
+                                                offer.selected_item_iid = rpc.payload[:8]
+                                        else:
+                                            cid = rpc.payload[:8]
+                                            if cid == session.pending_reward_offer.container_iid:
+                                                replies.extend(self._claim_pending_reward(session, combat_st))
+                                        handled = True
+                                    # A request naming enhancement ranks (the enhancement window): train them.
+                                    if not handled and rpc.payload and combat_st is not None and obj is None:
+                                        ranks = enhancements_in(rpc.payload)
+                                        if ranks:
+                                            if not self.quiet:
+                                                print(f"  [ENH] {rpc.name} names {', '.join(f'{e.name} r{e.rank}' for e in ranks)}")
+                                            replies.extend(combat_st.build_train_enhancements(session, ranks))
+                                            self._persist_enhancements(session, combat_st)
+                                            handled = True
+                                    if (
+                                        not handled
+                                        and (rpc.interface, rpc.method)
+                                        not in (
+                                            (0x8653, 0x01),
+                                            (0x8AE1, 0x0B),
+                                            (0x8573, 0x01),
+                                            (0x8A3B, 0x03),
+                                            (0x86AD, 0x10),
+                                            (0x83A5, 0x8E),
+                                            (0x8412, 0x21),
+                                            (0x8412, 0x33),
+                                            (0x8412, 0x39),
+                                        )
+                                    ):
+                                        unhandled_rpcs.append(rpc)
 
                             # 2d-quest) Dialogue click inside a recorded quest conversation (Grotto: Cellimas, Jeets)
                             quest_click = sub_body.find(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00")
@@ -2662,22 +2682,9 @@ class TurbineHandshakeHandler:
                                             combat_st.gold,
                                         )
                                         replies.extend(cast_pkts)
-                            elif b"\x5a\x89" in sub_body and combat_st is not None:
-                                # Native ERS Bank Window RPC (`0x895A`)
-                                from .bank_rpc import handle_bank_rpc
-                                from .client_rpc import find_rpc
-
-                                bank_rpc = find_rpc(sub_body)
-                                if bank_rpc is not None and bank_rpc.interface == 0x895A:
-                                    if not self.quiet:
-                                        print(f"  [ZONE:BANK] C->S {bank_rpc.name} ({len(bank_rpc.payload)}B)")
-                                    replies.extend(handle_bank_rpc(self, session, combat_st, bank_rpc))
-                            elif b"\x80\xbd" in sub_body and not self.quiet and b"\x00\x01\x00\x53\x86" not in sub_body:
-                                from .client_rpc import find_rpc
-
-                                call = find_rpc(sub_body)
-                                label = f"{call.name} ({len(call.payload)}B payload)" if call else f"{len(sub_body)}B"
-                                print(f"  [ZONE:RPC] C->S {label}: {sub_body[:48].hex()}")
+                            if unhandled_rpcs and not self.quiet:
+                                for ucall in unhandled_rpcs:
+                                    print(f"  [ZONE:RPC] C->S {ucall.name} ({len(ucall.payload)}B payload): {ucall.payload[:32].hex()}")
 
                     elif rec.channel == "chat":
                         idx_ping = spayload.find(b"\x00\x06\x81\x3e\x09\x00")

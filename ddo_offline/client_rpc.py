@@ -35,6 +35,14 @@ INTERFACE_NAMES: dict[int, str] = {
     0x85AF: "SocialFeed",
     0x83A5: "GameText",
     0x83B5: "TargetStatus",
+    0x84FA: "EffectBar",
+    0x83A1: "Banner",
+    0x8AE1: "Ability",
+    0x83AB: "Fellowship",
+    0x8518: "CombatFeedback",
+    0x8653: "CursorHover",
+    0x8648: "DungeonAlert",
+    0x8AC5: "Trade",
 }
 
 METHOD_NAMES: dict[tuple[int, int], str] = {
@@ -61,8 +69,10 @@ METHOD_NAMES: dict[tuple[int, int], str] = {
     (0x8A38, 0x1E): "proxy_item_info",
     (0x83A9, 0x21): "use",  # u32 count, u64 item
     (0x8A3B, 0x03): "set_target",
+    (0x86CB, 0x04): "tooltip_info",
     (0x86CB, 0x05): "request_tooltip",
     (0x8B26, 0x0B): "request_description",
+    (0x8B26, 0x0D): "description_info",
     (0x879E, 0x01): "set_item_locked",
     (0x879E, 0x09): "use_timed_object",
     (0x86F6, 0x01): "offer_reward",
@@ -72,8 +82,27 @@ METHOD_NAMES: dict[tuple[int, int], str] = {
     (0x86AA, 0x04): "choose_difficulty",
     (0x86AA, 0x02): "enter_area",
     (0x86AA, 0x06): "set_area",
+    (0x86AA, 0x0C): "area_update",
     (0x83A5, 0x1B): "system_text",
     (0x83A5, 0x42): "area_info",
+    (0x84FA, 0x3F): "remove_effect",
+    (0x84FA, 0x41): "add_effect",
+    (0x83A1, 0x07): "show_banner_did",
+    (0x83A1, 0x09): "show_banner",
+    (0x8653, 0x01): "hover_entity",
+    (0x8AE1, 0x0B): "activate_ability",
+    (0x8518, 0x10): "combat_update",
+    (0x83AB, 0x8B): "controller_update",
+    (0x83B5, 0x3E): "quest_list",
+    (0x83B5, 0x41): "objectives",
+    (0x83B5, 0x42): "quest_summary",
+    (0x83B5, 0x4A): "set_quest_flags",
+    (0x83B5, 0x4B): "clear_quest_flags",
+    (0x83B5, 0x4C): "clear_target_prop_12d2",
+    (0x83B5, 0x5E): "clear_target_decay_flag",
+    (0x83B5, 0x62): "clear_target_reward_flag",
+    (0x83B5, 0x73): "quest_state",
+    (0x83B5, 0x8D): "clear_target_trap_feat_flags",
 }
 
 
@@ -113,13 +142,22 @@ def used_object(call: RpcCall) -> Optional[bytes]:
     return None
 
 
-def find_rpc(sub_body: bytes) -> Optional[RpcCall]:
-    """Find and parse the first `80 bd` call in a message (header bytes, then the body)."""
-    # The op is followed by a 2-byte length (`09 00`, or packed `81 b4`), then the body.
+def find_all_rpcs(sub_body: bytes) -> list[RpcCall]:
+    """Find and parse every `80 bd` RPC call in a message buffer."""
+    calls: list[RpcCall] = []
     i = sub_body.find(b"\x80\xbd")
     while i != -1:
         call = parse_rpc(sub_body[i + 4 :])
         if call is not None:
-            return call
-        i = sub_body.find(b"\x80\xbd", i + 2)
-    return None
+            calls.append(call)
+            step = 13 + len(call.payload) if call.payload else 9
+            i = sub_body.find(b"\x80\xbd", i + step)
+        else:
+            i = sub_body.find(b"\x80\xbd", i + 2)
+    return calls
+
+
+def find_rpc(sub_body: bytes) -> Optional[RpcCall]:
+    """Find and parse the first `80 bd` call in a message (header bytes, then the body)."""
+    calls = find_all_rpcs(sub_body)
+    return calls[0] if calls else None

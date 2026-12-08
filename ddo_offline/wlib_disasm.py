@@ -269,6 +269,85 @@ def function_signature(fn: Function) -> tuple[int, int]:
     return args, ret
 
 
+@dataclass(frozen=True)
+class WlibPackage:
+    """One package record from WLIB section 16 (`functions`, `FUN_140c4d820` / `FUN_140c4fb10`)."""
+
+    pkg_id: int
+    parent_id: int
+    n_8byte: int
+    fields: tuple[int, ...]
+    methods: tuple[int, ...]
+    ifuns: tuple[int, ...]
+
+
+def _read_varint_u32(buf: bytes, pos: int) -> tuple[int, int]:
+    val = buf[pos]
+    pos += 1
+    if val & 0x80:
+        if pos >= len(buf):
+            return val & 0x7F, pos
+        val = ((val & 0x7F) << 8) | buf[pos]
+        pos += 1
+    return val, pos
+
+
+def parse_section16_packages(section: bytes) -> dict[int, WlibPackage]:
+    """Decode WLIB section 16 (`functions`) into exact `{pkg_id: WlibPackage}` records.
+
+    Matches `dndclient64.exe` `FUN_140c4d820` & `FUN_140c4fb10` (`pos == len(section)` on full `WLIB.bin`).
+    """
+    if not section:
+        return {}
+    count, pos = _read_varint_u32(section, 0)
+    packages: dict[int, WlibPackage] = {}
+    for idx in range(count):
+        if pos >= len(section):
+            raise ValueError(f"Truncated section 16 at package {idx}/{count}")
+        present = section[pos]
+        pos += 1
+        if present == 0:
+            continue
+        if present != 1:
+            raise ValueError(f"Invalid section 16 present byte {present} at package {idx}, pos={pos - 1}")
+        parent_id, n_8byte = struct.unpack_from("<hH", section, pos)
+        pos += 4
+        (blob_len,) = struct.unpack_from("<I", section, pos)
+        pos += 4 + blob_len
+        n_fields, pos = _read_varint_u32(section, pos)
+        fields = struct.unpack_from(f"<{n_fields}H", section, pos)
+        pos += 2 * n_fields
+        n_methods, pos = _read_varint_u32(section, pos)
+        methods = struct.unpack_from(f"<{n_methods}i", section, pos)
+        pos += 4 * n_methods
+        n_ifuns, pos = _read_varint_u32(section, pos)
+        ifuns = struct.unpack_from(f"<{n_ifuns}h", section, pos)
+        pos += 2 * n_ifuns
+        packages[idx] = WlibPackage(
+            pkg_id=idx,
+            parent_id=parent_id,
+            n_8byte=n_8byte,
+            fields=fields,
+            methods=methods,
+            ifuns=ifuns,
+        )
+    if pos != len(section):
+        raise ValueError(f"Section 16 trailing bytes: consumed {pos}/{len(section)}")
+    return packages
+
+
+def resolve_sc_rpc(packages: dict[int, WlibPackage], interface: int, method: int) -> Optional[int]:
+    """Resolve an S->C `(interface, method)` pair to its WLIB bytecode offset (`FUN_14037c470`)."""
+    pkg = packages.get(interface & 0x7FFF)
+    if pkg is None or method < 0 or method >= len(pkg.ifuns):
+        return None
+    slot = pkg.ifuns[method]
+    if slot < 0 or slot >= len(pkg.methods):
+        return None
+    off = pkg.methods[slot]
+    return off if off >= 0 else None
+
+
 def vtables(section: bytes, funcs: list[Function]) -> list[tuple[int, tuple[int, ...]]]:
     """Method tables in the WLIB class section (type 16).
 
@@ -540,11 +619,20 @@ NATIVE_NAMES = {
 }
 
 
-# Other groups, named from how the bytecode uses them (arguments it passes, results it tests);
-# "?" marks the less certain ones. The exe registers natives by number only.
-NATIVE_GROUPS = {0x53: "math", 0x96: "str", 0x97: "text", 0x102: "prop", 0x6D: "rec",
-                 0x3C4: "cmd", 0x7F: "sinfo"}
+# Other groups, named from how the bytecode uses them (arguments it passes, results it tests)
+# and verified against `dndclient64.exe` native handlers (`0x61` RPCBuffer, `0x5b2` NetEngine).
+NATIVE_GROUPS = {0x53: "math", 0x61: "rpc", 0x96: "str", 0x97: "text", 0x102: "prop", 0x6D: "rec",
+                 0x3C4: "cmd", 0x7F: "sinfo", 0x5B2: "net"}
 NATIVE_NAMES.update({
+    0x610001: "rpc.write_u32", 0x610002: "rpc.write_f32", 0x610003: "rpc.write_f64",
+    0x610004: "rpc.write_u64", 0x610005: "rpc.write_obj_ref",
+    0x610006: "rpc.read_u32", 0x610007: "rpc.read_f32", 0x610008: "rpc.read_f64",
+    0x610009: "rpc.read_u64", 0x61000A: "rpc.read_obj_or_str", 0x61000B: "rpc.has_more?",
+    0x61000D: "rpc.begin_read",
+    0x5B20001: "net.send_ifun_1", 0x5B20002: "net.send_ifun_2", 0x5B20003: "net.send_ifun_3",
+    0x5B20005: "net.send_ifun_5", 0x5B20006: "net.send_ifun_6", 0x5B20007: "net.send_ifun_7",
+    0x5B20008: "net.send_ifun_8", 0x5B20009: "net.send_ifun_9", 0x5B2000A: "net.send_ifun_a",
+    0x5B2000B: "net.send_ifun_b", 0x5B2000C: "net.send_ifun_c", 0x5B2000D: "net.send_ifun_d",
     0x960001: "str.from_object?", 0x960002: "str.from_int", 0x960006: "str.concat_int?",
     0x960009: "str.concat", 0x96000D: "str.append",
     0x970005: "text.append_line?", 0x97000D: "text.equals_nocase?",
