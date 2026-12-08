@@ -45,7 +45,7 @@ from .action_script import (
 from .water import (
     BREATH_SECONDS, CLIMB_SPEED, GROTTO_DRY_LADDER, SWIM_FORWARD_SPEED, ZONE_WATER_VOLUMES, Ladder, WaterVolume,
 )
-from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, pack_world_packet
+from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, is_shipwreck_shore_slug, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
 from . import rules
@@ -221,6 +221,7 @@ ACTION_EQUIP_DIDS: frozenset[int] = frozenset({
     0x700029BF,  # Variant equip action
     0x7000459C,  # Variant equip action
     0x70005D79,  # Action_Equip_Bow (2026-12-06)
+    0x70005D7B,  # Variant equip action
 })
 
 # Verified C->S action DIDs from 2026-12-06 Grotto playthrough + client_gamelogic.dat
@@ -397,10 +398,12 @@ def build_entity_prop_sub_object(
     entity_iid: bytes,
     prop_id: int,
     value_bytes: bytes,
+    *,
+    channel: int = 1,
 ) -> bytes:
-    """Build a `04 00 <4B> <8B entity_iid> 5f <len> 00 <prop_id> <val>` sub-object updating any 3D entity."""
+    """Build a `04 00 <ch> 00 <2B seq> <8B entity_iid> 5f <len> 00 <prop_id> <val>` sub-object updating any 3D entity."""
     data = b"\x00" + encode_prop_id(prop_id) + value_bytes
-    prefix = b"\x04\x00\x01\x00" + struct.pack("<H", seq_u16 & 0xFFFF) + entity_iid[:8] + b"\x5F"
+    prefix = b"\x04\x00" + bytes([channel & 0xFF, 0x00]) + struct.pack("<H", seq_u16 & 0xFFFF) + entity_iid[:8] + b"\x5F"
     return _encode_compact_len_5f(prefix, len(data)) + data
 
 
@@ -1209,14 +1212,15 @@ class LiveZoneCombatState:
                 channel=self.entity_channel_for(key),
             ),
         ]
-        if displaced is not None and displaced != key and old_slot is not None:
-            self.backpack_slots[old_slot] = displaced
+        if displaced is not None and displaced != key:
+            swap_slot = old_slot if old_slot is not None else self._alloc_backpack_slot(displaced)
+            self.backpack_slots[swap_slot] = displaced
             subs.append(
                 item_sub_object(
                     self.next_entity_seq(displaced),
                     displaced,
                     b"\x5f",
-                    b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(old_slot) & 0xFFFFFFFF),
+                    b"\x00" + encode_prop_id(PROP_CONTAINER_SLOT) + struct.pack("<I", int(swap_slot) & 0xFFFFFFFF),
                     channel=self.entity_channel_for(displaced),
                 )
             )
@@ -1415,12 +1419,18 @@ class LiveZoneCombatState:
         rng: Optional[random.Random] = None,
     ) -> list[bytes]:
         """Drink a registered healing potion (Cure Light/Moderate/Serious Wounds) and restore HP."""
+        if self.life_state != LIFE_ALIVE:
+            return []
         key = item_iid[:8]
+        if key in getattr(self, "item_effects", {}):
+            return []
         info = self.registered_items.get(key)
         if info is None:
             return []
         _did, name = info
         low = (name or "").lower()
+        if any(bad in low for bad in ("xp", "experience", "sovereign")):
+            return []
         if not any(k in low for k in ("potion", "cure", "heal", "elixir")):
             return []
         r = rng or random
@@ -2072,7 +2082,7 @@ class LiveZoneCombatState:
                 if self.dungeon is not None and (self.cell_id & 0xFF) == 0x5F:
                     # Dungeon walls (the rooms' collision shells): stop or slide along them.
                     cdx, cdy = self.dungeon.clip_move(self.pos_x, self.pos_y, self.pos_z, dx, dy, airborne=self.airborne)  # type: ignore[attr-defined]
-                elif self.terrain is not None and self.zone_slug in ("the_grotto", "grotto"):
+                elif self.terrain is not None and is_shipwreck_shore_slug(self.zone_slug):
                     cdx, cdy = self.terrain.clip_shore_move(self.cell_id, self.pos_x, self.pos_y, self.pos_z, dx, dy)  # type: ignore[attr-defined]
                 if cdx != dx:
                     nvx = 0.0
@@ -2146,6 +2156,30 @@ class LiveZoneCombatState:
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), 0x05B3, iid))
         return pack_combat_sub_objects(session, subs)
 
+    def _lookup_item_meta(self, item_iid: bytes) -> tuple[int, str]:
+        """Resolve `(item_did, display_name)` from registered items, spawns, zone stream, or templates."""
+        key = item_iid[:8]
+        item_did, reg_name = self.registered_items.get(key, (0, ""))
+        if not item_did or not reg_name:
+            sp_did, sp_name = self.spawn_names.get(key, (0, ""))
+            if not item_did and sp_did:
+                item_did = sp_did
+            if not reg_name and sp_name:
+                reg_name = sp_name
+        if not item_did:
+            item_did = _stream_created_dids(self.zone_slug).get(key, 0)
+        if item_did and not reg_name:
+            try:
+                from .templates import resolve_string, template_properties
+
+                props = template_properties(item_did) or {}
+                nm = resolve_string(props.get("Name"))
+                if nm:
+                    reg_name = nm
+            except Exception:
+                pass
+        return int(item_did or 0), str(reg_name or "")
+
     def _resolve_weapon_style(
         self, item_did: int, reg_name: str, adid: int, *, is_ammo: bool = False
     ) -> tuple[int, int, int, bool, bool, int, str]:
@@ -2191,20 +2225,30 @@ class LiveZoneCombatState:
         low = (reg_name or "").lower()
         if "great axe" in low or "greataxe" in low:
             return 3, COMBAT_STYLE_AXE, 12, True, False, enh, reg_name or "Great Axe"
+        if "maul" in low or "greatclub" in low or "great club" in low or "orc double axe" in low:
+            return 3, COMBAT_STYLE_AXE, 10, True, False, enh, reg_name or "Great Weapon"
         if "greatsword" in low or "falchion" in low:
             return 14, COMBAT_STYLE_2H_SWORD, 12, True, False, enh, reg_name or "Greatsword"
+        if "polearm" in low or "halberd" in low or "glaive" in low:
+            return 17, COMBAT_STYLE_POLEARM, 10, True, False, enh, reg_name or "Polearm"
         if "quarterstaff" in low or "staff" in low:
             return 11, COMBAT_STYLE_STAFF, 8, True, False, enh, reg_name or "Quarterstaff"
+        if "repeating" in low and "crossbow" in low:
+            return 8, COMBAT_STYLE_REPEATING_CROSSBOW, 8, True, False, enh, reg_name or "Repeating Crossbow"
         if "crossbow" in low:
             return 8, COMBAT_STYLE_CROSSBOW, 8, True, False, enh, reg_name or "Crossbow"
         if "bow" in low:
             return 5, COMBAT_STYLE_BOW, 8, True, False, enh, reg_name or "Longbow"
+        if any(k in low for k in ("shuriken", "dart", "javelin", "throwing")):
+            return 12, COMBAT_STYLE_THROWN, 6, False, False, enh, reg_name or "Thrown Weapon"
         if "handwrap" in low:
             return 18, COMBAT_STYLE_PUNCH, 6, False, True, enh, reg_name or "Handwraps"
         if "dagger" in low or "kukri" in low:
             return 13, COMBAT_STYLE_KNIFE, 4, False, True, enh, reg_name or "Dagger"
         if "rapier" in low or "shortsword" in low:
             return 2, COMBAT_STYLE_1HAND, 6, False, True, enh, reg_name or "Rapier"
+        if "battleaxe" in low or "battle axe" in low or "waraxe" in low or "handaxe" in low:
+            return 3, COMBAT_STYLE_1HAND, 8, False, False, enh, reg_name or "Axe"
         return 2, COMBAT_STYLE_1HAND, 8, False, False, enh, reg_name or "Weapon"
 
     def _combat_style_subs(self, old_style: int, new_style: int, hand_right: int, two_handed: bool) -> list[bytes]:
@@ -2215,6 +2259,8 @@ class LiveZoneCombatState:
         ]
         if old_style != new_style and old_style in COMBAT_STYLE_BOOL_PROP:
             out.append(build_self_prop_sub_object(self.next_sub_seq(), COMBAT_STYLE_BOOL_PROP[old_style], b"\x00"))
+        if new_style != COMBAT_STYLE_UNARMED and old_style != COMBAT_STYLE_UNARMED:
+            out.append(build_self_prop_sub_object(self.next_sub_seq(), COMBAT_STYLE_BOOL_PROP[COMBAT_STYLE_UNARMED], b"\x00"))
         if new_style in COMBAT_STYLE_BOOL_PROP:
             out.append(build_self_prop_sub_object(self.next_sub_seq(), COMBAT_STYLE_BOOL_PROP[new_style], b"\x01"))
         out.append(
@@ -2276,15 +2322,17 @@ class LiveZoneCombatState:
         unequipped_iids: set[bytes] = set()
 
         for adid, item_iid in actions:
+            item_ch = self.entity_channel_for(item_iid)
             if adid in ACTION_UNEQUIP_DIDS:
                 unequipped_iids.add(item_iid)
-                bp_slot = self._alloc_backpack_slot()
+                bp_slot = self._alloc_backpack_slot(item_iid)
                 subs.append(
                     build_entity_prop_sub_object(
                         self.next_entity_seq(item_iid),
                         item_iid,
                         PROP_CONTAINER_SLOT,
                         struct.pack("<I", 0),
+                        channel=item_ch,
                     )
                 )
                 subs.append(
@@ -2293,6 +2341,7 @@ class LiveZoneCombatState:
                         item_iid,
                         PROP_CONTAINER_SLOT,
                         struct.pack("<I", bp_slot),
+                        channel=item_ch,
                     )
                 )
                 subs.append(
@@ -2333,20 +2382,25 @@ class LiveZoneCombatState:
                     )
             elif adid in ACTION_EQUIP_DIDS:
                 is_ammo = self._is_ammo_item(item_iid, adid)
-                item_did, reg_name = self.registered_items.get(item_iid, (0, ""))
+                item_did, reg_name = self._lookup_item_meta(item_iid)
                 hand_right, combat_style, dmg_max, two_h, fin, enh, display_name = self._resolve_weapon_style(
                     item_did, reg_name, adid, is_ammo=is_ammo
                 )
+                for sl, siid in list(self.backpack_slots.items()):
+                    if siid == item_iid[:8]:
+                        self.backpack_slots.pop(sl, None)
 
                 if is_ammo:
                     if self.equipped_ammo_iid and self.equipped_ammo_iid != item_iid and self.equipped_ammo_iid not in unequipped_iids:
                         old_ammo = self.equipped_ammo_iid
+                        old_ammo_ch = self.entity_channel_for(old_ammo)
                         subs.append(
                             build_entity_prop_sub_object(
                                 self.next_entity_seq(old_ammo),
                                 old_ammo,
                                 PROP_CONTAINER_SLOT,
-                                struct.pack("<I", self._alloc_backpack_slot()),
+                                struct.pack("<I", self._alloc_backpack_slot(old_ammo)),
+                                channel=old_ammo_ch,
                             )
                         )
                     subs.append(
@@ -2355,6 +2409,7 @@ class LiveZoneCombatState:
                             item_iid,
                             PROP_CONTAINER_SLOT,
                             struct.pack("<I", SLOT_EQUIP_AMMO),
+                            channel=item_ch,
                         )
                     )
                     subs.append(
@@ -2371,12 +2426,14 @@ class LiveZoneCombatState:
                     # Auto-unequip previous Weapon1 back to backpack if it wasn't already unequipped
                     if self.equipped_weapon_iid and self.equipped_weapon_iid != item_iid and self.equipped_weapon_iid not in unequipped_iids:
                         old_w = self.equipped_weapon_iid
+                        old_w_ch = self.entity_channel_for(old_w)
                         subs.append(
                             build_entity_prop_sub_object(
                                 self.next_entity_seq(old_w),
                                 old_w,
                                 PROP_CONTAINER_SLOT,
                                 struct.pack("<I", 0),
+                                channel=old_w_ch,
                             )
                         )
                         subs.append(
@@ -2384,7 +2441,8 @@ class LiveZoneCombatState:
                                 self.next_entity_seq(old_w),
                                 old_w,
                                 PROP_CONTAINER_SLOT,
-                                struct.pack("<I", self._alloc_backpack_slot()),
+                                struct.pack("<I", self._alloc_backpack_slot(old_w)),
+                                channel=old_w_ch,
                             )
                         )
                         subs.append(
@@ -2410,6 +2468,7 @@ class LiveZoneCombatState:
                             item_iid,
                             PROP_RENDER_ORIENTATION_FRAME,
                             b"\x00\x00",
+                            channel=item_ch,
                         )
                     )
                     subs.append(
@@ -2418,6 +2477,7 @@ class LiveZoneCombatState:
                             item_iid,
                             PROP_CONTAINER_SLOT,
                             struct.pack("<I", SLOT_EQUIP_WEAPON1),
+                            channel=item_ch,
                         )
                     )
                     subs.append(
@@ -2435,6 +2495,7 @@ class LiveZoneCombatState:
                             item_iid,
                             PROP_RENDER_DRAW_MESHES,
                             b"\x01",
+                            channel=item_ch,
                         )
                     )
                     subs.append(
@@ -2443,6 +2504,7 @@ class LiveZoneCombatState:
                             item_iid,
                             PROP_RENDER_OPACITY,
                             struct.pack("<f", 1.0),
+                            channel=item_ch,
                         )
                     )
                     self.equipped_weapon_iid = item_iid
@@ -2470,7 +2532,7 @@ class LiveZoneCombatState:
     def _is_ammo_item(self, item_iid: bytes, action_did: int) -> bool:
         if action_did in ACTION_EQUIP_AMMO_DIDS:
             return True
-        item_did, _ = self.registered_items.get(item_iid, (0, ""))
+        item_did, _ = self._lookup_item_meta(item_iid)
         style = _WEAPON_STYLE_BY_DID.get(item_did)
         if style is not None:
             return bool(style[3])
@@ -2523,7 +2585,7 @@ class LiveZoneCombatState:
             self.spawn_names.setdefault(iid_b, (did, ""))
         for iid_b, position in stream_positions.items():
             self.spawn_pos.setdefault(iid_b, position)
-        if self.zone_slug in ("the_grotto", "grotto"):
+        if is_shipwreck_shore_slug(self.zone_slug):
             from .shore_escort import TALBRON_DID, TALBRON_IID
 
             shore_guide = TALBRON_IID
@@ -3047,7 +3109,10 @@ class LiveZoneCombatState:
             return []
         if target_iid is None:
             swing = self.attack_animation_subs(player_iid, None, now)
-            return [pack_combat_sub_objects(session, swing)] if swing else []
+            if not swing:
+                return []
+            subs = [build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT_MODE, b"\x01"), *swing]
+            return [pack_combat_sub_objects(session, subs)]
         if self.is_breakable(target_iid):
             position = self.spawn_pos.get(target_iid)
             _, _, ranged, _ = self._weapon_profile()

@@ -6,7 +6,7 @@ cross-referenced with `client_gamelogic.dat` DID `0x34000000` (`Bank_ERS_*` prop
   - `C->S 0x895A/0x3C` (12B): `<u32 tab_group><u64 char_iid>` request bank tabs
   - `S->C 0x895A/0x39` (23B): `<u32 0><u32 tab_group><u8 count><u64 tab_iid><u16 cap><u32 0>`
   - `C->S 0x895A/0x01` / `0x67` (85B): query/filter items (`Bank_ERS_TabIID`, search, sort, level range)
-  - `S->C 0x895A/0x06` (0B): bank items updated / refresh ack
+  - `S->C 0x895A/0x06` (28B): bank items updated / refresh ack (`6 x <u32 0>` + `<u32 0>` item list count, per WLIB `fn_df730`)
   - `C->S 0x895A/0x0B` (24B): `<u32 flags><u32 tab_group><u64 item_iid><u64 char_iid>` deposit item
   - `C->S 0x895A/0x0C` (20B): `<u64 tab_iid><u32 dest_slot><u64 item_iid>` withdraw item
 """
@@ -62,10 +62,10 @@ def build_bank_tab_list_sub(combat_st: "LiveZoneCombatState", tab_group: int, ca
 
 
 def build_bank_refresh_ack_sub(combat_st: "LiveZoneCombatState") -> bytes:
-    """Encode `S->C 0x895A/0x06` (0B) acknowledging bank state update."""
+    """Encode `S->C 0x895A/0x06` (28B: 6 uint32 header fields + 0 item count) per WLIB `fn_df730`."""
     from .quest_rewards import build_rpc_sub_object
 
-    return build_rpc_sub_object(combat_st.next_chat_seq(), IFACE_BANK, METHOD_ITEMS_UPDATED, b"")
+    return build_rpc_sub_object(combat_st.next_chat_seq(), IFACE_BANK, METHOD_ITEMS_UPDATED, b"\x00" * 28)
 
 
 def handle_bank_rpc(

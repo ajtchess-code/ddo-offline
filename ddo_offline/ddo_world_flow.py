@@ -540,12 +540,12 @@ def with_map_note_npcs(zone_slug: str, stream: list[dict], data_dir: Path = DEFA
             if p.template not in present
         ] if area_id is not None else []
         if people:
-            cell = int(inspect_zone_stream_state(zone_slug, data_dir).get("cell_id", 0) or 0)
+            cell = int(inspect_zone_stream_state(zone_slug, data_dir, _augmented=False).get("cell_id", 0) or 0)
             instance = (cell >> 24) & 0xFF or 0x01
             out = list(stream) + [npc_places.npc_spawn_entry(0x100 + k, p, instance) for k, p in enumerate(people)]
     except Exception:
         out = stream
-    if zone_slug in ("the_grotto", "grotto"):
+    if is_shipwreck_shore_slug(zone_slug):
         from .shore_escort import place_talbron_at_camp
 
         out = place_talbron_at_camp(out, data_dir)
@@ -912,12 +912,17 @@ def build_enter_world_logon_packets(
 GROTTO_DUNGEON_SLUG = "the_grotto_dungeon"
 
 
+def is_shipwreck_shore_slug(zone_slug: str) -> bool:
+    """True for any stream slug that spawns on Shipwreck Shore (starting beach)."""
+    return (zone_slug or "").strip().lower() in ("", "the_grotto", "grotto", "shipwreck_shore")
+
+
 def catalog_zone_slug(stream_slug: str) -> str:
     """Zone name used by the zone catalog (spawns, portals) for a server stream slug."""
     slug = (stream_slug or "").strip().lower()
     if slug == GROTTO_DUNGEON_SLUG:
         return "the_grotto"          # the catalog's "the_grotto" rows are the dungeon
-    if slug in ("", "the_grotto"):
+    if is_shipwreck_shore_slug(slug):
         return "shipwreck_shore"     # the starting beach
     return slug
 
@@ -935,7 +940,7 @@ def resolve_zone_stream_path(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) 
         dungeon = data_dir / "zones" / "the_grotto.json.gz"
         if dungeon.exists():
             return dungeon
-    if slug in ("", "the_grotto", "grotto"):
+    if is_shipwreck_shore_slug(slug):
         return data_dir / "grotto_zone_spawn.json.gz"
     candidate = data_dir / "zones" / f"{slug}.json.gz"
     if candidate.exists():
@@ -1135,14 +1140,15 @@ def parse_physics_75(data: bytes) -> Optional[dict[str, object]]:
     }
 
 
-def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, object]:
+def inspect_zone_stream_state(zone_slug: str, data_dir: Path = DEFAULT_DATA_DIR, *, _augmented: bool = True) -> dict[str, object]:
     """Scan a zone stream to extract exact ending sub-channel sequence counters and player spawn pose.
 
     Also returns the zone's physics-reply template (position flags, room, contact byte, trailers)
     and every (room, x, y, z) the real server reported along the captured walkthrough, which the
     server uses to know which dungeon room the player is in and how high the floor is.
     """
-    stream = _load_stream(resolve_zone_stream_path(zone_slug, data_dir=data_dir))
+    raw_stream = _load_stream(resolve_zone_stream_path(zone_slug, data_dir=data_dir))
+    stream = with_map_note_npcs(zone_slug, raw_stream, data_dir) if _augmented else raw_stream
     max_0440 = 0
     max_0240 = 0
     max_0340_05 = 0

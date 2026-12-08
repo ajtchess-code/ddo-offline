@@ -325,7 +325,7 @@ OFFLINE_STORE_CATALOG: list[dict[str, object]] = [
         "art": "compass",
         "price_dp": 0,
         "orig_dp": 250,
-        "effect": "tp_the_grotto",
+        "effect": "tp_the_grotto_dungeon",
         "value": 1,
         "description": "Immediately teleports your character inside The Grotto starter dungeon.",
     },

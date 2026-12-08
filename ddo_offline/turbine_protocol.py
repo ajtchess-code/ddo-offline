@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import secrets
 import struct
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -408,6 +409,7 @@ class TurbineSession:
     npc_talk_time: float = 0.0
     last_talk_iid: bytes = b""
     last_quest_dialogue_seq: int = -1
+    last_jeets_dialogue_seq: int = -1
     pending_reward_offer: Optional[object] = None  # quest_rewards.PendingRewardOffer in progress
     isaac_server: IsaacGenerator = field(init=False)
     isaac_client: IsaacGenerator = field(init=False)
@@ -739,12 +741,24 @@ class TurbineHandshakeHandler:
         self.store_url = store_url
         self.pending_teleport_slug: Optional[str] = None
         self.pending_store_grants: list[dict[str, object]] = []
+        self._state_lock = threading.Lock()
         self.quiet = quiet
         self.sessions_by_endpoint: dict[tuple[str, tuple[str, int]], TurbineSession] = {}
         self.sessions_by_id: dict[tuple[str, int], TurbineSession] = {}
         self.pending_zone_transfers: dict[bytes, object] = {}
         self.last_zone_transfer: Optional[object] = None
         self._next_id = 1
+
+    def _prune_zone_transfers(self, now: Optional[float] = None, ttl_sec: float = 300.0) -> None:
+        """Drop expired zone handoff tickets and cap pending transfers."""
+        now_ts = time.time() if now is None else now
+        for tok, tr in list(self.pending_zone_transfers.items()):
+            created = float(getattr(tr, "created_at", 0.0) or 0.0)
+            if created > 0.0 and (now_ts - created) > ttl_sec:
+                self.pending_zone_transfers.pop(tok, None)
+        while len(self.pending_zone_transfers) > 128:
+            oldest = next(iter(self.pending_zone_transfers))
+            self.pending_zone_transfers.pop(oldest, None)
 
     def is_local_player(self, session: "TurbineSession") -> bool:
         """The player sitting at this PC (not a Co-Op guest)."""
@@ -783,7 +797,8 @@ class TurbineHandshakeHandler:
 
     def grant_store_item(self, item: dict[str, object]) -> dict[str, object]:
         """Queue a purchased Offline DDO Store item for live in-game delivery on `:9001`."""
-        self.pending_store_grants.append(dict(item))
+        with self._state_lock:
+            self.pending_store_grants.append(dict(item))
         has_zone = any(s.channel == "zone" and s.setup_complete for s in self.sessions_by_id.values())
         return {
             "delivered_live": has_zone,
@@ -794,8 +809,9 @@ class TurbineHandshakeHandler:
     def request_zone_teleport(self, target_slug: str) -> dict[str, object]:
         """Queue a live Zone Handoff (`00000802`) teleport to `target_slug` on the next zone tick."""
         clean = (target_slug or "the_grotto").strip().lower()
-        self.start_zone = clean
-        self.pending_teleport_slug = clean
+        with self._state_lock:
+            self.start_zone = clean
+            self.pending_teleport_slug = clean
         has_zone = any(s.channel == "zone" and s.setup_complete for s in self.sessions_by_id.values())
         return {
             "target_zone": clean,
@@ -857,11 +873,12 @@ class TurbineHandshakeHandler:
         """Open the client-graph conversation of the NPC `iid`, or run a live NPC service
         (vendor stock greeting, healer HP/SP restoration, or trainer advancement summary)."""
         from . import npc_conversations, templates
+        from .ddo_world_flow import is_shipwreck_shore_slug
         from .vendors import vendor_for
         from .world_combat import _stream_created_dids, build_server_chat_packet
         from .shore_escort import TALBRON_IID
 
-        if iid == TALBRON_IID and cs.zone_slug in ("the_grotto", "grotto"):
+        if iid == TALBRON_IID and is_shipwreck_shore_slug(cs.zone_slug):
             return self._talk_to_talbron(session, cs)
 
         did = _stream_created_dids(cs.zone_slug).get(bytes(iid))
@@ -1004,7 +1021,13 @@ class TurbineHandshakeHandler:
             if item_iid is None:
                 item_iid = store_item_iid(cs.store_items_delivered)
                 item_subs = build_store_delivery(
-                    cs, did, char_iid, turbine_server_time(), item_name=item["name"], price=item["price"],
+                    cs,
+                    did,
+                    char_iid,
+                    turbine_server_time(),
+                    item_name=item["name"],
+                    price=item["price"],
+                    slot_id=item.get("slot_id") or None,
                 )
                 if not item_subs:
                     continue
@@ -1365,7 +1388,13 @@ class TurbineHandshakeHandler:
                 )
             )
         elif eff.startswith("tp_"):
-            self.pending_teleport_slug = eff[3:]
+            from .ddo_world_flow import GROTTO_DUNGEON_SLUG
+
+            tp_slug = eff[3:]
+            if tp_slug == "the_grotto":
+                tp_slug = GROTTO_DUNGEON_SLUG
+            with self._state_lock:
+                self.pending_teleport_slug = tp_slug
             replies.append(
                 build_server_chat_packet(
                     session,
@@ -1796,6 +1825,7 @@ class TurbineHandshakeHandler:
                 # --- Live-verified DDO 2026 Application-Layer State Machine ---
                 if self.send_login_sequence and self.login_profile == "ddo":
                     from .ddo_login_flow import (
+                        allocate_next_char_iid,
                         build_chat_keepalive_pong,
                         build_ddo_character_roster_packets,
                         build_ddo_phase2_ready_ping,
@@ -1886,8 +1916,7 @@ class TurbineHandshakeHandler:
                                         f"  [CHARGEN:WORLD] Name rule notice for {spec.name!r}: {name_check.reason} "
                                         f"(allowed in offline mode)"
                                     )
-                                char_iid = struct.pack("<II", 0x000814E0 + session.next_char_id, 0x022A0000)
-                                session.next_char_id += 1
+                                char_iid, session.next_char_id = allocate_next_char_iid(min_offset=session.next_char_id)
                                 msg_id = session.next_roster_msg_id
                                 session.next_roster_msg_id += 1
                                 roster_blob = build_character_roster_34_payload(spec, char_iid=char_iid)
@@ -1952,8 +1981,10 @@ class TurbineHandshakeHandler:
                                     initial_login=True,
                                     created_at=time.time(),
                                 )
-                                self.pending_zone_transfers[handoff_token[::-1]] = transfer
-                                self.last_zone_transfer = transfer
+                                with self._state_lock:
+                                    self._prune_zone_transfers()
+                                    self.pending_zone_transfers[handoff_token[::-1]] = transfer
+                                    self.last_zone_transfer = transfer
                                 ew_pkts = build_enter_world_logon_packets(
                                     session,
                                     transfer=transfer,
@@ -1972,13 +2003,18 @@ class TurbineHandshakeHandler:
                     elif rec.channel == "zone":
                         # Live 3D Zone Instance loop (`:9001`):
                         # 0) Check for pending live Zone Teleport triggered from Web UI / API!
-                        if self.pending_teleport_slug and session.zone_transfer is not None and self.is_local_player(session):
+                        target_slug: Optional[str] = None
+                        if session.zone_transfer is not None and self.is_local_player(session):
+                            with self._state_lock:
+                                if self.pending_teleport_slug:
+                                    target_slug = self.pending_teleport_slug
+                                    self.pending_teleport_slug = None
+                        if target_slug and session.zone_transfer is not None:
                             from .ddo_world_flow import PendingZoneTransfer, build_zone_handoff_packet
 
-                            target_slug = self.pending_teleport_slug
-                            self.pending_teleport_slug = None
                             prev_t = session.zone_transfer
                             new_token = secrets.token_bytes(8)
+                            now_tp = time.time()
                             new_transfer = PendingZoneTransfer(
                                 handoff_token=new_token,
                                 char_iid=prev_t.char_iid,
@@ -1990,10 +2026,12 @@ class TurbineHandshakeHandler:
                                 roster_34_blob=prev_t.roster_34_blob,
                                 zone_slug=target_slug,
                                 initial_login=False,
-                                created_at=time.time(),
+                                created_at=now_tp,
                             )
-                            self.pending_zone_transfers[new_token[::-1]] = new_transfer
-                            self.last_zone_transfer = new_transfer
+                            with self._state_lock:
+                                self._prune_zone_transfers(now_tp)
+                                self.pending_zone_transfers[new_token[::-1]] = new_transfer
+                                self.last_zone_transfer = new_transfer
                             tp_pkt = build_zone_handoff_packet(
                                 session,
                                 handoff_token=new_token,
@@ -2008,15 +2046,20 @@ class TurbineHandshakeHandler:
                             replies.append(tp_pkt)
 
                         # 0b) Deliver any purchased Offline DDO Store items live to the active character!
-                        if self.pending_store_grants and session.combat_state is not None and self.is_local_player(session):
+                        drained_grants: list[dict[str, object]] = []
+                        if session.combat_state is not None and self.is_local_player(session):
+                            with self._state_lock:
+                                if self.pending_store_grants:
+                                    drained_grants = self.pending_store_grants
+                                    self.pending_store_grants = []
+                        if drained_grants and session.combat_state is not None:
                             from .ddo_login_flow import update_roster_progress
                             from .world_combat import (
                                 build_server_chat_packet,
                             )
 
                             cs = session.combat_state
-                            while self.pending_store_grants:
-                                item = self.pending_store_grants.pop(0)
+                            for item in drained_grants:
                                 iname = str(item.get("name", "Store Item"))
                                 eff = str(item.get("effect", "item"))
                                 val = int(item.get("value", 0) or 0)
@@ -2119,8 +2162,11 @@ class TurbineHandshakeHandler:
                         if (shdr.action[3] & 0x04) and len(spayload) > cursor:
                             from .ddo_login_flow import update_roster_progress
                             from .ddo_world_flow import (
+                                CAPTURED_BOLTS_DID,
+                                CAPTURED_CROSSBOW_DID,
                                 GROTTO_DUNGEON_SLUG,
                                 catalog_zone_slug,
+                                is_shipwreck_shore_slug,
                                 JEETS_GRANT_AMMO_IID,
                                 JEETS_GRANT_WEAPON_IID,
                                 JEETS_SHIMIS_IID,
@@ -2132,7 +2178,7 @@ class TurbineHandshakeHandler:
                                 parse_say_chat_message,
                                 resolve_zone_alias,
                             )
-                            from .world_combat import build_server_chat_packet
+                            from .world_combat import SLOT_BACKPACK_BASE, build_server_chat_packet
                             from .zone_importer import lookup_zone_portal
 
                             sub_body = spayload[cursor:]
@@ -2160,8 +2206,10 @@ class TurbineHandshakeHandler:
                                     initial_login=False,
                                     created_at=now_ts,
                                 )
-                                self.pending_zone_transfers[new_token[::-1]] = new_transfer
-                                self.last_zone_transfer = new_transfer
+                                with self._state_lock:
+                                    self._prune_zone_transfers(now_ts)
+                                    self.pending_zone_transfers[new_token[::-1]] = new_transfer
+                                    self.last_zone_transfer = new_transfer
                                 if not self.quiet:
                                     print(f"  [ZONE:HANDOFF] {reason} -> Live Zone Handoff to {dest_slug!r}!")
                                 if combat_st is not None:
@@ -2186,7 +2234,7 @@ class TurbineHandshakeHandler:
                                     phys_pkt = combat_st.handle_movement_packet(session, sub_body)
                                     if phys_pkt is not None:
                                         replies.append(phys_pkt)
-                                        if combat_st.zone_slug in ("the_grotto", "grotto") and session.jeets_dialogue_step > 3:
+                                        if is_shipwreck_shore_slug(combat_st.zone_slug) and session.jeets_dialogue_step > JEETS_WEAPON_GRANT_STEP:
                                             replies.extend(self._talk_to_talbron(session, combat_st, approach=True))
                                     if session.quest_runner is not None:
                                         replies.extend(
@@ -2239,12 +2287,12 @@ class TurbineHandshakeHandler:
                                 # Objects that need a skill (a trap's control panel, a lock): progress bar + check
                                 replies.extend(combat_st.start_object_skill_use(session, session.zone_transfer.char_iid, used_iid))
                             if used_iid:
-                                session.last_talk_iid = used_iid
                                 if session.quest_runner is not None:
                                     pos = (combat_st.pos_x, combat_st.pos_y, combat_st.pos_z) if combat_st is not None else None
-                                    replies.extend(self._quest_emit(session, session.quest_runner.on_use(used_iid.hex(), now_ts, position=pos)))
-                            elif JEETS_SHIMIS_IID in sub_body and (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body:
-                                session.last_talk_iid = JEETS_SHIMIS_IID
+                                    q_ev = session.quest_runner.on_use(used_iid.hex(), now_ts, position=pos)
+                                    if q_ev.dialogue or session.quest_runner.has_conversation():
+                                        session.last_talk_iid = used_iid
+                                    replies.extend(self._quest_emit(session, q_ev))
 
                             chest_take = False
                             if combat_st is not None and combat_st.zone_slug == "the_grotto_dungeon":
@@ -2280,20 +2328,42 @@ class TurbineHandshakeHandler:
                                 and sub_body[mv_idx + 5] == 0x27
                                 and (sub_body[mv_idx + 6] & 0x80) != 0
                             )
+
+                            def _is_jeets_iid(cand_iid: bytes) -> bool:
+                                if not cand_iid:
+                                    return False
+                                if cand_iid[:8] == JEETS_SHIMIS_IID:
+                                    return True
+                                return (
+                                    combat_st is not None
+                                    and combat_st.spawn_names.get(cand_iid[:8], (0, ""))[0] == 0x7000B90A
+                                )
+
+                            talk_action_on_jeets = (
+                                b"\x5a\x75\x1c\x35\x00\x70" in sub_body
+                                and _is_jeets_iid(session.active_target_iid)
+                            )
                             if (
                                 not portal_triggered
                                 and not dlg_click_present
                                 and session.zone_transfer is not None
-                                and JEETS_SHIMIS_IID in sub_body
                                 and (
-                                    (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body
-                                    or b"\x00\x21\x00\xa9\x83" in sub_body
-                                    or long_interact_frame
+                                    (
+                                        JEETS_SHIMIS_IID in sub_body
+                                        and (
+                                            (b"\x64\x8d" + JEETS_SHIMIS_IID) in sub_body
+                                            or b"\x00\x21\x00\xa9\x83" in sub_body
+                                            or long_interact_frame
+                                        )
+                                    )
+                                    or _is_jeets_iid(used_iid)
+                                    or talk_action_on_jeets
                                 )
                                 and (now_ts - session.jeets_last_talk_time) >= 1.5
                             ):
                                 jeets_triggered = True
                                 session.jeets_last_talk_time = now_ts
+                                session.npc_conversation = None
                                 session.last_talk_iid = JEETS_SHIMIS_IID
                                 talk_step = session.jeets_dialogue_step
                                 if talk_step >= 11:
@@ -2397,12 +2467,18 @@ class TurbineHandshakeHandler:
                             # run the action script the live server ran so the client plays its animation/effects.
                             if (
                                 not portal_triggered
+                                and not jeets_triggered
                                 and combat_st is not None
                                 and session.zone_transfer is not None
                                 and b"\x5a\x75" in sub_body
                             ):
                                 is_cancel = b"\x10\x98\x96" in sub_body
+                                in_conv = session.npc_conversation is not None or (
+                                    session.quest_runner is not None and session.quest_runner.has_conversation()
+                                )
                                 for req_did in client_action_requests(sub_body):
+                                    if req_did == 0x7000351C and in_conv:
+                                        continue
                                     act_pkts = combat_st.handle_client_action(
                                         session,
                                         player_iid=session.zone_transfer.char_iid,
@@ -2432,10 +2508,12 @@ class TurbineHandshakeHandler:
                                     handled = False
                                     obj = used_object(rpc)
                                     if obj is not None:
-                                        session.last_talk_iid = obj
                                         if session.quest_runner is not None:
                                             pos = (combat_st.pos_x, combat_st.pos_y, combat_st.pos_z) if combat_st is not None else None
-                                            replies.extend(self._quest_emit(session, session.quest_runner.on_use(obj.hex(), now_ts, position=pos)))
+                                            q_ev = session.quest_runner.on_use(obj.hex(), now_ts, position=pos)
+                                            if q_ev.dialogue or session.quest_runner.has_conversation():
+                                                session.last_talk_iid = obj
+                                            replies.extend(self._quest_emit(session, q_ev))
                                         if rpc.interface == 0x879E and combat_st is not None:
                                             replies.extend(combat_st.build_rest_packets(session))
                                         handled = True
@@ -2445,24 +2523,66 @@ class TurbineHandshakeHandler:
                                             print(f"  [ZONE:BANK] C->S {rpc.name} ({len(rpc.payload)}B)")
                                         replies.extend(handle_bank_rpc(self, session, combat_st, rpc))
                                         handled = True
-                                    # Live drag-and-drop inventory slot move (`Container.move_item` 0x8412/0x11)
+                                    # Live drag-and-drop inventory / equipment move (`Container.move_item` 0x8412/0x11)
                                     elif (
                                         combat_st is not None
                                         and (rpc.interface, rpc.method) == (0x8412, 0x11)
                                         and len(rpc.payload) >= 263
                                     ):
+                                        from .quest_rewards import build_rpc_sub_object
+                                        from .world_combat import (
+                                            SLOT_BACKPACK_BASE,
+                                            SLOT_EQUIP_AMMO,
+                                            SLOT_EQUIP_WEAPON1,
+                                            pack_combat_sub_objects,
+                                        )
+
                                         mv_iid = rpc.payload[43:47] + rpc.payload[51:55]
                                         dest_slot = struct.unpack_from("<I", rpc.payload, 259)[0]
                                         if mv_iid != b"\x00" * 8 and (dest_slot & 0xC0000000):
-                                            mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
-                                            replies.append(pack_combat_sub_objects(session, mv_subs))
+                                            mv_subs: list[bytes] = []
+                                            if dest_slot == SLOT_EQUIP_WEAPON1 and session.zone_transfer is not None:
+                                                mv_subs.append(build_rpc_sub_object(combat_st.next_chat_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"))
+                                                mv_subs.extend(
+                                                    combat_st.apply_equip_actions(
+                                                        session.zone_transfer.char_iid,
+                                                        [(0x70002530, mv_iid[:8])],
+                                                    )
+                                                )
+                                                mv_subs.append(build_rpc_sub_object(combat_st.next_chat_seq(), 0x83A1, 0x07, struct.pack("<I", 0x70003559)))
+                                            elif dest_slot == SLOT_EQUIP_AMMO and session.zone_transfer is not None:
+                                                mv_subs.append(build_rpc_sub_object(combat_st.next_chat_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"))
+                                                mv_subs.extend(
+                                                    combat_st.apply_equip_actions(
+                                                        session.zone_transfer.char_iid,
+                                                        [(0x700056D5, mv_iid[:8])],
+                                                    )
+                                                )
+                                                mv_subs.append(build_rpc_sub_object(combat_st.next_chat_seq(), 0x83A1, 0x07, struct.pack("<I", 0x70003559)))
+                                            elif (
+                                                (dest_slot & SLOT_BACKPACK_BASE)
+                                                and mv_iid[:8] in (combat_st.equipped_weapon_iid[:8], combat_st.equipped_ammo_iid[:8])
+                                                and session.zone_transfer is not None
+                                            ):
+                                                mv_subs.extend(
+                                                    combat_st.apply_equip_actions(
+                                                        session.zone_transfer.char_iid,
+                                                        [(0x70002544, mv_iid[:8])],
+                                                    )
+                                                )
+                                                mv_subs.extend(combat_st.move_item_slot(mv_iid, dest_slot))
+                                            else:
+                                                mv_subs = combat_st.move_item_slot(mv_iid, dest_slot)
+                                            for idx_m in range(0, len(mv_subs), 8):
+                                                replies.append(pack_combat_sub_objects(session, mv_subs[idx_m : idx_m + 8]))
                                             self._persist_inventory(session, combat_st)
                                         handled = True
                                     # Live inventory sort (`Container.sort_inventory` 0x8412/0x41)
                                     elif combat_st is not None and (rpc.interface, rpc.method) == (0x8412, 0x41):
                                         sort_subs = combat_st.sort_backpack_items()
                                         if sort_subs:
-                                            replies.append(pack_combat_sub_objects(session, sort_subs))
+                                            for idx_s in range(0, len(sort_subs), 8):
+                                                replies.append(pack_combat_sub_objects(session, sort_subs[idx_s : idx_s + 8]))
                                             self._persist_inventory(session, combat_st)
                                         handled = True
                                     # Live healing potion use (`UseItem.use` 0x83A9/0x21)
@@ -2575,7 +2695,9 @@ class TurbineHandshakeHandler:
                                 # Only Jeets' conversation is scripted; clicks in other NPCs' dialogues
                                 # must not advance (and skip) his quest steps.
                                 and session.last_talk_iid in (b"", JEETS_SHIMIS_IID)
+                                and shdr.sequence_number > session.last_jeets_dialogue_seq
                             ):
+                                session.last_jeets_dialogue_seq = shdr.sequence_number
                                 choice_idx, dialog_id = struct.unpack_from("<iI", sub_body, dlg_idx + 9)
                                 step = session.jeets_dialogue_step
                                 if step >= 11:
@@ -2597,10 +2719,36 @@ class TurbineHandshakeHandler:
                                     if w_did is not None:
                                         weapon_did, ammo_did = w_did, w_ammo
                                         if combat_st is not None:
-                                            combat_st.register_item(JEETS_GRANT_WEAPON_IID, w_did, w_name)
+                                            combat_st.register_item(
+                                                JEETS_GRANT_WEAPON_IID,
+                                                w_did,
+                                                w_name,
+                                                slot_id=SLOT_BACKPACK_BASE | 2,
+                                            )
+                                            combat_st.entity_channels[JEETS_GRANT_WEAPON_IID] = 1
                                             if w_ammo is not None:
-                                                combat_st.register_item(JEETS_GRANT_AMMO_IID, w_ammo, "Ammo")
+                                                combat_st.register_item(
+                                                    JEETS_GRANT_AMMO_IID,
+                                                    w_ammo,
+                                                    "Ammo",
+                                                    slot_id=SLOT_BACKPACK_BASE | 4,
+                                                )
+                                                combat_st.entity_channels[JEETS_GRANT_AMMO_IID] = 1
                                     elif combat_st is not None:
+                                        combat_st.register_item(
+                                            JEETS_GRANT_WEAPON_IID,
+                                            CAPTURED_CROSSBOW_DID,
+                                            "Moldy Crossbow",
+                                            slot_id=SLOT_BACKPACK_BASE | 2,
+                                        )
+                                        combat_st.entity_channels[JEETS_GRANT_WEAPON_IID] = 1
+                                        combat_st.register_item(
+                                            JEETS_GRANT_AMMO_IID,
+                                            CAPTURED_BOLTS_DID,
+                                            "Moldy Bolts",
+                                            slot_id=SLOT_BACKPACK_BASE | 4,
+                                        )
+                                        combat_st.entity_channels[JEETS_GRANT_AMMO_IID] = 1
                                         replies.append(
                                             build_server_chat_packet(
                                                 session,
@@ -2620,6 +2768,8 @@ class TurbineHandshakeHandler:
                                 )
                                 if j_pkts:
                                     session.jeets_dialogue_step = step + 1
+                                    if step == JEETS_WEAPON_GRANT_STEP and combat_st is not None:
+                                        self._persist_inventory(session, combat_st)
                                     if not self.quiet:
                                         print(
                                             f"  [ZONE:DIALOG] Choice={choice_idx} dialog={dialog_id} -> "
@@ -2755,9 +2905,11 @@ class TurbineHandshakeHandler:
             from .ddo_world_flow import PendingZoneTransfer
 
             tok_rev = payload[:8]
-            transfer = self.pending_zone_transfers.get(tok_rev)
-            if transfer is None and self.coop_gate is None:
-                transfer = self.last_zone_transfer
+            with self._state_lock:
+                self._prune_zone_transfers()
+                transfer = self.pending_zone_transfers.pop(tok_rev, None)
+                if transfer is None and self.coop_gate is None:
+                    transfer = self.last_zone_transfer
             if not self.coop_admits(addr, transfer.subscription if transfer is not None else ""):
                 return None
             if transfer is None:
