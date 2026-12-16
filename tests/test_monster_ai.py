@@ -80,8 +80,8 @@ class _WallX:
 def _state(**kw) -> tuple[TurbineSession, LiveZoneCombatState]:
     sess = TurbineSession(channel="zone", endpoint=("127.0.0.1", 1), session_id=1)
     sess.seq_server = 2
-    sess.zone_transfer = SimpleNamespace(char_iid=PLAYER_IID, char_name="X", zone_slug="the_grotto")
-    st = LiveZoneCombatState(zone_slug="the_grotto", player_name="X", player_ac=10, hp=200, max_hp=200, **kw)
+    sess.zone_transfer = SimpleNamespace(char_iid=PLAYER_IID, char_name="X", zone_slug="korthos_village")
+    st = LiveZoneCombatState(zone_slug="korthos_village", player_name="X", player_ac=10, hp=200, max_hp=200, **kw)
     st.pos_x, st.pos_y, st.pos_z = 0.0, 0.0, 0.0
     return sess, st
 
@@ -399,7 +399,8 @@ class PopulateTests(unittest.TestCase):
             kit = monster_ai.MonsterKit(role="ranged", attacks=("1d6",), spell_resistance=12)
             return MonsterStats(name="Archer" if did == 0x70000001 else "Jeets", hostile=did == 0x70000001,
                                 challenge=1, level=2, max_hp=12, ac=12, attack_bonus=3, damage="1d6",
-                                damage_max=8, fort=0, reflex=0, will=0, xp=50, damage_bonus=1, kit=kit)
+                                damage_max=8, fort=0, reflex=0, will=0, xp=50, damage_bonus=1, kit=kit,
+                                weenie_type=65615)
 
         with patch("ddo_offline.templates.monster_for", side_effect=fake):
             self.assertEqual(st.populate_monsters(), 1)
@@ -413,3 +414,56 @@ class PopulateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoryNpcTests(unittest.TestCase):
+    """Jeets and Talbron's templates say they attack players; they must never become monsters."""
+
+    def _stats(self, name: str, weenie_type: int, hostile: bool = True):
+        from ddo_offline.templates import MonsterStats
+
+        return MonsterStats(name=name, hostile=hostile, challenge=1, level=2, max_hp=12, ac=12, attack_bonus=3,
+                            damage="1d6", damage_max=8, fort=0, reflex=0, will=0, xp=50, weenie_type=weenie_type)
+
+    def test_jeets_is_never_populated_or_attackable(self) -> None:
+        from ddo_offline.ddo_world_flow import JEETS_SHIMIS_IID
+
+        sess, st = _state()
+        st.zone_slug = "shipwreck_shore"
+        sahuagin = b"\x05" * 8
+        for iid, did in ((JEETS_SHIMIS_IID, 0x7000B90A), (sahuagin, 0x70000005)):
+            st.spawn_names[iid] = (did, "")  # streamed objects carry no name
+            st.spawn_pos[iid] = (1.0, 0.0, 0.0)
+        st.streamed_iids = {JEETS_SHIMIS_IID, sahuagin}
+
+        def fake(did, name=""):
+            if did == 0x7000B90A:
+                return self._stats("Jeets Shimis", 79)  # an NPC whose template says it attacks players
+            return self._stats("Sahuagin Scout", 65615)
+
+        with patch("ddo_offline.templates.monster_for", side_effect=fake):
+            self.assertEqual(st.populate_monsters(), 1)
+            self.assertNotIn(JEETS_SHIMIS_IID, st.monsters)
+            self.assertIsNone(st._get_or_create_monster(JEETS_SHIMIS_IID))
+        # The tutorial beach is scripted: its monsters don't come for you on their own.
+        st.tick(sess, now=100.0)
+        self.assertFalse(st.monsters[sahuagin].engaged)
+
+    def test_friendly_template_name_blocks_a_blank_spawn_name(self) -> None:
+        sess, st = _state()
+        iid = b"\x06" * 8
+        st.spawn_names[iid] = (0x70001234, "")
+        st.spawn_pos[iid] = (1.0, 0.0, 0.0)
+        st.streamed_iids = {iid}
+        with patch("ddo_offline.templates.monster_for", return_value=self._stats("Talbron", 65615)):
+            self.assertEqual(st.populate_monsters(), 0)
+            self.assertIsNone(st._get_or_create_monster(iid))
+
+    def test_npc_weenie_type_is_not_populated(self) -> None:
+        sess, st = _state()
+        iid = b"\x07" * 8
+        st.spawn_names[iid] = (0x70001234, "")
+        st.spawn_pos[iid] = (1.0, 0.0, 0.0)
+        st.streamed_iids = {iid}
+        with patch("ddo_offline.templates.monster_for", return_value=self._stats("Dock Worker", 79)):
+            self.assertEqual(st.populate_monsters(), 0)

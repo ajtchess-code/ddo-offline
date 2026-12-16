@@ -786,6 +786,15 @@ _CC_SPELL_TABLE: tuple[tuple[str, str, tuple[str, str, int, float]], ...] = (
 )
 
 
+# Story NPCs whose templates say they attack players, but who must never be treated as monsters.
+_STORY_NPC_DIDS = frozenset({0x7000B90A, 0x7000B954})  # Jeets Shimis, Talbron
+
+
+def _is_friendly_name(name: str) -> bool:
+    low = (name or "").lower()
+    return any(w in low for w in _NON_HOSTILE_WORDS) and not any(w in low for w in _HOSTILE_WORDS)
+
+
 def _match_aoe_spell(spell_name: str) -> Optional[tuple[float, str, Optional[tuple[str, str, int, float]]]]:
     low = (spell_name or "").lower()
     for needle, radius, save_kind, debuff in _AOE_SPELL_TABLE:
@@ -2631,7 +2640,7 @@ class LiveZoneCombatState:
             from .shore_escort import TALBRON_DID, TALBRON_IID
 
             shore_guide = TALBRON_IID
-            self.quest_friendly.update(iid for iid, did in stream_dids.items() if did == TALBRON_DID)
+            self.quest_friendly.update(iid for iid, did in stream_dids.items() if did in (TALBRON_DID, 0x7000B90A))
         if not db_path.exists():
             return
         conn = sqlite3.connect(str(db_path))
@@ -2669,12 +2678,15 @@ class LiveZoneCombatState:
         # Do not attack friendly NPCs / doors / shrines!
         if any(w in low for w in _NON_HOSTILE_WORDS) and not any(w in low for w in _HOSTILE_WORDS):
             return None
+        if did in _STORY_NPC_DIDS:
+            return None
         from .templates import monster_for
 
         real = monster_for(did, clean_name)
         if real is not None:
             # The object's own template (client_gamelogic.dat): real name, hostility, HP and challenge.
-            if not real.hostile:
+            if not real.hostile or _is_friendly_name(real.name):
+                # Story NPCs (Jeets, Talbron) are marked as attacking players in their templates.
                 return None
             mob = LiveMonster(
                 iid=target_iid,
@@ -2753,7 +2765,7 @@ class LiveZoneCombatState:
         patrol routes (assigned at zone load) found nobody to walk them. Only objects whose own
         template says they are hostile creatures are created here; anything else still waits until
         it is attacked."""
-        from .templates import monster_for
+        from .templates import WEENIE_TYPE_MONSTER, monster_for
 
         made = 0
         for iid in sorted(self.streamed_iids):
@@ -2766,7 +2778,10 @@ class LiveZoneCombatState:
                 real = monster_for(did, (raw_name or "").split("[")[0].strip())
             except Exception:
                 real = None
-            if real is None or not real.hostile:
+            # Only real creatures (WeenieType 65615): NPC templates can carry NPC_AttackPlayers too.
+            if real is None or not real.hostile or real.weenie_type != WEENIE_TYPE_MONSTER:
+                continue
+            if did in _STORY_NPC_DIDS or _is_friendly_name(real.name) or _is_friendly_name(raw_name):
                 continue
             if self._get_or_create_monster(iid) is not None:
                 made += 1
@@ -3361,7 +3376,9 @@ class LiveZoneCombatState:
         if self.life_state != LIFE_ALIVE:
             return [pack_combat_sub_objects(session, subs)]
         was_fighting = any(m.alive and m.engaged for m in self.monsters.values())
-        if self.monster_aggro:
+        # The Shipwreck Shore intro is scripted (Jeets, his weapons, Talbron's escort): its monsters
+        # only fight when you attack them, as before.
+        if self.monster_aggro and not is_shipwreck_shore_slug(self.zone_slug):
             subs.extend(self._proximity_aggro(session, now))
         for mob in list(self.monsters.values()):
             if self.life_state != LIFE_ALIVE:

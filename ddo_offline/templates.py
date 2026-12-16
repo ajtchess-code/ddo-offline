@@ -80,6 +80,8 @@ class MonsterStats:
     damage_bonus: int = 0
     # Attacks, spells, missile and resistances the template declares (monster_ai.kit_from_template).
     kit: Optional["MonsterKit"] = None
+    # 65615 for creatures, 79 for NPCs (story NPCs such as Jeets can still say NPC_AttackPlayers).
+    weenie_type: int = 0
 
 
 def monster_stats(props: dict[str, Any], fallback_name: str = "") -> Optional[MonsterStats]:
@@ -123,6 +125,7 @@ def monster_stats(props: dict[str, Any], fallback_name: str = "") -> Optional[Mo
         # old uniform 1..damage_max roll put it.
         damage_bonus=(level + max(0, _mod(stre))) // 2,
         kit=kit_from_template(props),
+        weenie_type=int(props.get("WeenieType") or 0),
     )
 
 
