@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from .monster_ai import MonsterKit, kit_from_template
+
 PROPERTIES_RECORD = 0x79000000
 WEENIE_TYPE_MONSTER = 65615  # WeenieType of creatures (kobolds, sahuagin, minotaurs ...)
 
@@ -74,6 +76,10 @@ class MonsterStats:
     reflex: int
     will: int
     xp: int
+    # Bonus added to each innate attack's dice roll.
+    damage_bonus: int = 0
+    # Attacks, spells, missile and resistances the template declares (monster_ai.kit_from_template).
+    kit: Optional["MonsterKit"] = None
 
 
 def monster_stats(props: dict[str, Any], fallback_name: str = "") -> Optional[MonsterStats]:
@@ -113,6 +119,10 @@ def monster_stats(props: dict[str, Any], fallback_name: str = "") -> Optional[Mo
         reflex=int(props.get("Character_Base_ReflexSaveBonus") or 0) + _mod(dex),
         will=int(props.get("Character_Base_WillSaveBonus") or 0),
         xp=int(max(25, 100 * max(cr, 0.25) * max(1, level) ** 0.5)),
+        # Half of damage_max's level + Strength allowance, so an average hit stays about where the
+        # old uniform 1..damage_max roll put it.
+        damage_bonus=(level + max(0, _mod(stre))) // 2,
+        kit=kit_from_template(props),
     )
 
 
