@@ -193,14 +193,17 @@ function renderServer(){const s=S.settings,el=$('p-server');
   <div class="grid" style="margin-top:14px">
    <label class="toggle">${sw('s-vip',s.vip)}<span>VIP subscription</span></label>
    <label class="toggle">${sw('s-prem',s.premium)}<span>Premium account</span></label>
-   <label class="toggle">${sw('s-charge',s.store_charges_points)}<span>Store charges DDO Points</span></label></div>
+   <label class="toggle">${sw('s-charge',s.store_charges_points)}<span>Store charges DDO Points</span></label>
+   <label class="toggle">${sw('s-aggro',s.monster_aggro!==false)}<span>Monsters notice you when you come close</span></label>
+   <label class="toggle">${sw('s-hit',!!s.modern_hit_chance)}<span>Modern hit chance (% instead of d20 vs AC)</span></label></div>
   <p class="status">The experience rate counts for monsters, quests and store tomes. In a Co-Op session each player keeps their own rates.
-  VIP and unlock changes apply at your next login.</p>
+  VIP and unlock changes apply at your next login; combat options when you next enter a zone.</p>
   <div class="row"><button class="btn" id="s-save">Save settings</button></div>`;
  el.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{$('s-xp').value=b.dataset.r;el.querySelectorAll('[data-r]').forEach(x=>x.classList.toggle('on',x===b))});
  el.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{$('s-dp').value=(+$('s-dp').value||0)+(+b.dataset.p)});
  $('s-save').onclick=()=>saveSettings({xp_rate:+$('s-xp').value,gold_rate:+$('s-gold').value,ddo_points:+$('s-dp').value,
-  vip:$('s-vip').checked,premium:$('s-prem').checked,store_charges_points:$('s-charge').checked})}
+  vip:$('s-vip').checked,premium:$('s-prem').checked,store_charges_points:$('s-charge').checked,
+  monster_aggro:$('s-aggro').checked,modern_hit_chance:$('s-hit').checked})}
 async function saveSettings(changes){try{const r=await api('/api/panel/settings',{changes});S.settings=r.settings;renderServer();renderEnt();toast('Settings saved')}catch(e){toast(e.message,true)}}
 function renderEnt(){const el=$('p-ent'),off=new Set(S.settings.disabled_entitlements||[]);
  if(!S.entitlements.length){el.innerHTML='<p class="muted">The unlock list comes from your DDO client. Press PLAY once (it imports it), then reopen the Panel.</p>';return}

@@ -12,6 +12,7 @@ Weapon numbers come from each weapon's own template (0x79 record): `Combat_Criti
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -89,6 +90,25 @@ def blocking_damage_reduction(bab: int, style: str, base: int = 0, item: int = 0
         part = bab // 5 + 1
         feat_bonus = 0
     return int((base + item + part + feat_bonus + other) * scale)
+
+
+def resistance_multiplier(rating: float) -> float:
+    """Share of damage that gets through a physical or magical resistance rating (PRR / MRR).
+
+    Positive ratings follow 100 / (100 + rating): 100 PRR halves physical damage. A negative rating
+    increases damage linearly: -20 takes 1.2x."""
+    rating = float(rating)
+    if not math.isfinite(rating):
+        raise ValueError("resistance rating must be finite")
+    return (100.0 - rating) / 100.0 if rating < 0 else 100.0 / (100.0 + rating)
+
+
+def mitigate(amount: int, rating: float) -> int:
+    """`amount` after a PRR/MRR rating; a hit that does damage always does at least 1."""
+    amount = int(amount)
+    if amount <= 0 or not rating:
+        return max(0, amount)
+    return max(1, math.floor(amount * resistance_multiplier(rating)))
 
 
 # ------------------------------------------------------------------ hit points / spell points

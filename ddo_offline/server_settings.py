@@ -32,6 +32,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "vip": True,
     "premium": False,
     "disabled_entitlements": [],  # Account_BillingRoles enum values (0x230001A6) switched off
+    "monster_aggro": True,        # hostile monsters notice you when you come close (False: only when attacked)
+    "modern_hit_chance": False,   # True: the current game's percentage hit chance instead of d20 vs AC
 }
 
 XP_RATE_MIN = 0.0
@@ -90,7 +92,7 @@ def _clean(raw: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         out["gold_rate"] = min(XP_RATE_MAX, max(XP_RATE_MIN, float(raw["gold_rate"])))
     if "ddo_points" in raw:
         out["ddo_points"] = min(MAX_POINTS, max(0, int(raw["ddo_points"])))
-    for key in ("store_charges_points", "vip", "premium"):
+    for key in ("store_charges_points", "vip", "premium", "monster_aggro", "modern_hit_chance"):
         if key in raw:
             out[key] = bool(raw[key])
     if "disabled_entitlements" in raw:
