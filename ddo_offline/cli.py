@@ -134,6 +134,7 @@ def _cmd_serve(args: argparse.Namespace, cfg: OfflineConfig) -> int:
         teleport_handler=handshake.request_zone_teleport if handshake else None,
         store_grant_handler=handshake.grant_store_item if handshake else None,
         ddo_install_dir=install_dir,
+        udp_handler=handshake,
     )
     gls = LocalGLSServer(cfg, quiet=args.quiet, web_router=web_router)
     gls.start(background=True)
@@ -341,6 +342,7 @@ def _run_hidden(fn: Callable[[], int]) -> int:
             log.replace(PLAY_LOG_DIR / "play.prev.log")
         except OSError:
             pass
+    old_out, old_err = sys.stdout, sys.stderr
     fh = open(log, "w", encoding="utf-8", buffering=1, errors="replace")
     sys.stdout = sys.stderr = fh
     try:
@@ -353,7 +355,11 @@ def _run_hidden(fn: Callable[[], int]) -> int:
             _message_box(f"DDO Offline stopped because of an error:\n{type(exc).__name__}: {exc}\n\nDetails: {log}")
         return 1
     finally:
-        fh.flush()
+        try:
+            fh.flush()
+        finally:
+            sys.stdout, sys.stderr = old_out, old_err
+            fh.close()
 
 
 def _cmd_account(args: argparse.Namespace, cfg: OfflineConfig) -> int:
@@ -591,6 +597,7 @@ def _cmd_play(args: argparse.Namespace, cfg: OfflineConfig) -> int:
             store_grant_handler=handshake.grant_store_item,
             ddo_install_dir=install_dir,
             panel_account=cfg.subscription_name,
+            udp_handler=handshake,
         )
         gls = LocalGLSServer(cfg, quiet=args.quiet, web_router=web_router)
         try:

@@ -904,9 +904,23 @@ class TurbineHandshakeHandler:
 
                 return build_npc_dialogue_packets(session, session.zone_transfer, bytes(iid), body, cs)
 
-        # Fallback: interactive offline NPC services (vendor / healer / trainer)
+        # Auto-matched real client `0x0C` dialogue graph before generic service fallback
         fallback_name = cs.spawn_names.get(bytes(iid)[:8], (0, ""))[1]
         service = npc_conversations.npc_service_kind(did, fallback_name=fallback_name)
+        if fallback_name and service != "quest_giver":
+            props = templates.template_properties(did) or {}
+            name = props.get("Name")
+            name_si = (int(name["token_id"], 16), int(name["table_did"], 16)) if isinstance(name, dict) else None
+            auto_conv = npc_conversations.conversation_for_any(did, bytes(iid), name_si, fallback_name=fallback_name)
+            auto_body = auto_conv.start() if auto_conv else None
+            if auto_body is not None:
+                session.npc_conversation = auto_conv
+                session.last_talk_iid = bytes(iid)
+                from .ddo_world_flow import build_npc_dialogue_packets
+
+                return build_npc_dialogue_packets(session, session.zone_transfer, bytes(iid), auto_body, cs)
+
+        # Fallback: interactive offline NPC services (vendor / healer / trainer)
         if service == "vendor":
             vendor = vendor_for(did)
             if vendor is not None:
@@ -1031,6 +1045,11 @@ class TurbineHandshakeHandler:
                 "slotted_augments": {k: list(v) for k, v in getattr(cs, "slotted_augments", {}).items()},
                 "past_lives": dict(getattr(cs, "past_lives", {})),
                 "wilderness_slayers": dict(getattr(cs, "wilderness_slayers", {})),
+                "active_stances": sorted(getattr(cs, "active_stances", set())),
+                "sentient_filigrees": [list(x) for x in getattr(cs, "sentient_filigrees", [])],
+                "crafted_items": dict(getattr(cs, "crafted_items", {})),
+                "known_spells": {k: list(v) for k, v in getattr(cs, "known_spells", {}).items()},
+                "prepared_spells": {k: list(v) for k, v in getattr(cs, "prepared_spells", {}).items()},
             },
         )
 
@@ -1151,6 +1170,16 @@ class TurbineHandshakeHandler:
                 cs.past_lives = {str(k): int(v) for k, v in meta["past_lives"].items()}
             if isinstance(meta.get("wilderness_slayers"), dict):
                 cs.wilderness_slayers = {str(k): int(v) for k, v in meta["wilderness_slayers"].items()}
+            if isinstance(meta.get("active_stances"), list):
+                cs.active_stances = {str(s) for s in meta["active_stances"]}
+            if isinstance(meta.get("sentient_filigrees"), list):
+                cs.sentient_filigrees = [(str(x[0]), bool(x[1])) for x in meta["sentient_filigrees"] if len(x) >= 2]
+            if isinstance(meta.get("crafted_items"), dict):
+                cs.crafted_items = dict(meta["crafted_items"])
+            if isinstance(meta.get("known_spells"), dict):
+                cs.known_spells = {str(k): list(v) for k, v in meta["known_spells"].items()}
+            if isinstance(meta.get("prepared_spells"), dict):
+                cs.prepared_spells = {str(k): list(v) for k, v in meta["prepared_spells"].items()}
             cs.recalculate_vitals()
         subs: list[bytes] = []
 
@@ -1904,6 +1933,18 @@ class TurbineHandshakeHandler:
             self.coop_outbound = []
         return out
 
+    def get_live_character_sheets(self) -> list[dict]:
+        """Return live character sheet dicts for all active in-world UDP sessions."""
+        out: list[dict] = []
+        for s in self.sessions_by_id.values():
+            cs = getattr(s, "combat_state", None)
+            if cs is not None and getattr(s, "zone_transfer", None) is not None:
+                d = cs.character_sheet_dict()
+                d["session_id"] = s.session_id
+                d["char_iid"] = s.zone_transfer.char_iid.hex()
+                out.append(d)
+        return out
+
     def get_active_sessions_snapshot(self) -> list[dict[str, object]]:
         """Return JSON-serializable state of active UDP World/Chat sessions for the dashboard."""
         out: list[dict[str, object]] = []
@@ -2594,10 +2635,19 @@ class TurbineHandshakeHandler:
                             # 2b-portal) Interactive Stormreach/Korthos Gate, Tavern Door & Dungeon Portal Lookup!
                             portal_triggered = False
                             if used_iid and session.zone_transfer is not None and used_iid != JEETS_SHIMIS_IID:
-                                dest_slug = lookup_zone_portal(catalog_zone_slug(session.zone_transfer.zone_slug), used_iid.hex())
+                                cur_slug = catalog_zone_slug(session.zone_transfer.zone_slug)
+                                dest_slug = lookup_zone_portal(cur_slug, used_iid.hex())
+                                portal_label = f"Portal {used_iid.hex()}"
+                                if not dest_slug and combat_st is not None:
+                                    from .world_portals import resolve_world_door_destination
+
+                                    u_lbl = combat_st.spawn_names.get(used_iid[:8], (0, ""))[1]
+                                    door_match = resolve_world_door_destination(cur_slug, used_iid, u_lbl)
+                                    if door_match is not None:
+                                        dest_slug, portal_label = door_match
                                 if dest_slug:
                                     portal_triggered = True
-                                    _trigger_zone_handoff(dest_slug, f"Portal {used_iid.hex()}")
+                                    _trigger_zone_handoff(dest_slug, portal_label)
 
                             # 2c) Jeets Shimis interaction (`3ad517b004002a03` in Use `64 8d`, Interact `0x83A9`,
                             #     or the long-form `27 80 xx` interact frame). A dialogue-option click in the

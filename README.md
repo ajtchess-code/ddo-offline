@@ -80,11 +80,13 @@
 | **Character Creation &amp; Unlocks** | All 15 classes, 10 archetypes, 30 races &amp; iconics, 32-point builds, 50 character slots, VIP + all 507 billing unlocks, full 3D head/hair/appearance splicing, character delete, and persistent SQLite roster. |
 | **18 Zones &amp; 19 Live Portals** | The Grotto, Shipwreck Shore, Korthos Village, The Harbor, The Marketplace, Houses Jorasco / Kundarak / Cannith / Deneith / Phiarlan, Inspired Quarter, Gatekeepers Grove, Hall of Heroes, The Leaky Dinghy, Heyton's Rest, The Storehouse's Secret, and more — with live `00000802` zone handoffs. |
 | **Movement &amp; Starter Quest** | Smooth 4-tick ring-buffer movement physics, 16-zone terrain heightmaps, and Jeets Shimis' full 11-step beach-to-camp quest (48-frame paced camp walk + all 7/7 starter weapons with real inventory icons). |
-| **Live Combat, Spells &amp; Buffs** | Real `04 40` HP/SP/Ability Score sync, d20 melee &amp; spellcasting, spell cooldowns, timed buff spells (`Mage Armor`, `Heroism`, `Haste`, etc.), AoE spells (`Fireball`, `Web`, `Soundburst`, etc.) with Fortitude/Reflex/Will saving throws &amp; monster CC debuffs, out-of-combat passive HP/SP regeneration, real-time combat log chat, and monsters that notice you, steer round walls and each other, walk home when they give up, and fight by role (melee, ranged, casters that heal friends) with blows that land at the swing's hit frame. Server panel options for proximity aggro and the current game's hit-chance formula. |
-| **Inventory, Bank, Vendors &amp; Quests** | SQLite persistence for backpack items, Kundarak bank vault (`!bank`, `!deposit`, `!withdraw`), trained enhancements (`!resetap`), and quest journal progress; interactive Vendor (`!shop`, `!buy`, `!sell`), Banker, Healer, Trainer (`!levelup`), and Korthos Quest Giver end-reward turn-ins (`!reward`, `!claim`). |
+| **Live Combat, Spells &amp; Spellbooks** | Real `04 40` HP/SP/Ability Score sync, d20 melee &amp; spellcasting, spell cooldowns, timed buff spells, AoE spells with Fortitude/Reflex/Will saves &amp; monster CC debuffs, out-of-combat regen, full per-class SQLite spellbooks (`spellbook_engine.py`) with Shrine/tavern preparation swapping &amp; Wizard/Artificer/Alchemist scroll scribing, combat stances &amp; tactical feats (`!pa`, `!precision`, `!cleave`, `!trip`, `!sunder`, `!stun`, `!stance`), and intelligent monster AI. |
+| **Progression, Trees &amp; Builds** | Heroic (1–20, up to 3 multiclasses), Epic (21–30), &amp; Legendary (31–34) leveling, Heroic/Epic Reincarnation (`!tr`/`!etr`) with Past Life stacks, 370 Feats &amp; 30 Stances (`feat_stance_engine.py`), all 116 SQLite Enhancement &amp; Epic Destiny trees plus 3 Reaper trees (`enhancement_engine.py`), 13-skill system, and 22-patron Favor milestones. |
+| **Gear, Bank, Crafting &amp; Economy** | SQLite persistence for backpack items, Personal &amp; Shared Kundarak Bank (`0x895A/0x06`), full gear stat parsing, 2,206 SQLite Augments (`!augment`), 445 Sentient Weapon Filigrees &amp; Named Item Set Bonuses (`gear_sets_engine.py`), ML 1–34 Cannith Crafting (`!craft`), interactive Vendors (`!shop`, `!buy`, `!sell`, `!repair`), Hireling companion AI (`!hire`), and Co-Op HP/XP/quest/heal sync. |
+| **Quests, Doors &amp; Auto-Dungeons** | Zero-command automatic dungeon population (`dungeon_populator.py`), walk-up world doors &amp; quest entrances (`world_portals.py`), auto-matched real client `0x0C` NPC dialogue graphs plus universal clickable `0x8573/0x06` dialogues, 19 curated iconic quest chains (*Grotto*, *Korthos*, *Harbor*, *Shan-to-Kor*, *Catacombs*, *Delera's Tomb*, *Tangleroot*, *Three-Barrel Cove*, *Vault of Night*, *Gianthold*, *Ravenloft*, *Sharn*) + dynamic fallback across all 571 SQLite quests, native `0x83B5/0x73` journal &amp; `0x86F6/0x01` end-reward picker. |
 | **100% `.dat` Archive Decoding** | Pure-Python decoders covering all 18 installed `.dat`/`.datx` archives (54 record families, ~1.56M records): templates, room &amp; physics/MOPP meshes, Havok animations, exact world places, Huffman codebooks, name/taboo rules, UI layouts, materials/GLSL, particles, and audio. |
 | **In-Game Offline DDO Store** | Press **`Ctrl+S`** in-game to open the native CEF Store redirected locally to `127.0.0.1:8080/store/` — every item costs **0 DDO Points**, delivers live in-game, and renders real official **105×105 artwork** decoded directly from your local `client_surface.dat`. |
-| **Web Dashboard &amp; `.dat` Toolkit** | Live browser control panel at `http://127.0.0.1:8080/ui` for zone teleports, active UDP session telemetry, character sheets, rules DB search, `.dat` archive inspection, and `.pcapng` zone importing. |
+| **Web Dashboard &amp; Build Panel** | Live browser control panel at `http://127.0.0.1:8080/ui` with the interactive **Build &amp; Live Sheet** tab (train Reaper nodes, feats, stances, augments, filigrees, Cannith Crafting, and spellbook preparation/scribing), zone teleports, UDP session telemetry, rules DB search, `.dat` archive inspection, and `.pcapng` zone importing. |
 
 ---
 
@@ -108,14 +110,17 @@ Type these in local **Say** chat while in-game:
 | Command | Effect |
 | --- | --- |
 | `!tp <zone>` | Live Zone Handoff teleport — recorded zones (`!tp harbor`, `!tp marketplace`, `!tp korthos`, `!tp grotto`, `!tp hall`) or any DAT dungeon/outdoor area |
-| `!rest` / `!heal` | Instantly restore 100% Hit Points and Spell Points |
-| `!stats` / `!saves` | Print your live level, HP/SP, XP, gold, kills, saving throws (Fort/Ref/Will), Spell DC, and Effective AC |
-| `!inv` / `!buffs` | View your tracked backpack items/sell values or active timed buffs |
-| `!shop` / `!buy <item>` / `!sell <item>` | Browse, buy from, or sell backpack items to a targeted vendor |
-| `!bank` / `!deposit <item>` / `!withdraw <item>` | Store and retrieve items in your persistent SQLite Kundarak bank vault |
-| `!quest` / `!reward` / `!claim <#>` | Check active quest status, open pending quest end-reward offers, or claim a chosen reward |
-| `!levelup` / `!resetap` | Check/apply heroic level advancement or refund all spent Enhancement Action Points |
-| `!places` / `!zones` | List NPCs/services in the current area or quick-teleport zone aliases |
+| `!rest` / `!heal` | Restore 100% Hit Points &amp; Spell Points and unlock Rest Shrine spellbook swapping until you enter combat |
+| `!spellbook [lvl]` / `!prepare` / `!unprepare` / `!scribe` | View class spell lists &amp; slot caps, prepare/swap spells at Shrines or hubs, and scribe scrolls (Wizard/Artificer/Alchemist) |
+| `!char` / `!stats` / `!saves` | Print your live multiclass split, HP/SP, XP, gold, PRR/MRR, Fortification, saves, Spell DC, and Effective AC |
+| `!trainfeat` / `!stance` / `!enh` / `!destiny` / `!reaper` | Train validated feats, toggle combat stances, and spend Enhancement, Epic Destiny, or Reaper tree points |
+| `!levelup [class]` / `!tr` / `!etr` / `!resetap` | Advance heroic/epic/legendary levels (up to 3 multiclasses), Reincarnate for Past Lives, or refund spent AP |
+| `!inv` / `!buffs` / `!augment` / `!filigree` / `!sets` / `!craft` | Manage backpack items, active buffs, augments, sentient filigrees, named item sets, and ML 1–34 Cannith Crafting |
+| `!shop` / `!buy` / `!sell` / `!repair` | Browse, buy from, sell to, or repair items at a targeted vendor |
+| `!bank` / `!sharedbank` / `!deposit` / `!withdraw` / `!sdeposit` / `!swithdraw` | Store and retrieve items in your Personal or Shared Kundarak bank vault |
+| `!quest` / `!startquest` / `!questlog` / `!favor` / `!reward` / `!claim <#>` | Check/start any iconic or catalog quest, view Patron Favor, open end-reward offers, or claim a reward |
+| `!hire` / `!dismiss` / `!party` / `!healparty` | Summon/dismiss Hireling companions, inspect Co-Op party status, and cast party healing |
+| `!populate` / `!doors` / `!places` / `!zones` / `!spawn` | Inspect auto-populated dungeons, resolvable walk-up doors, local NPCs, zone aliases, or spawn a practice monster |
 | `!help` | Print the full in-game offline command summary |
 | `!mark <note>` | Drop a timestamped marker into `captures/ddo_udp_*.jsonl` for protocol analysis (start with `play --capture`) |
 | `Ctrl+S` | Open the local **Offline DDO Store** (0 DP, live delivery) |
@@ -153,11 +158,10 @@ DDO Offline is actively developed in the open. Contributions, packet analyses, a
 
 <br>
 
-1. **Inventory, Equipment &amp; Hotbar Manager** — general bag slot moves, weapon/armor equip visual swaps (`0x895A`), consumable potions/scrolls, and persistent inventory across relogs.
-2. **Monster AI, Aggro &amp; Dungeon Scripting** — proximity aggro, NPC/monster pathing (`03 00 02 ... 53`), counter-attacks on a timer, dungeon doors/levers/traps, and full Grotto completion.
-3. **In-Game Character Progression** — Class Trainers (level-up RPCs), Enhancement Tree AP spend/reset, and spellbook memorization at taverns &amp; rest shrines.
-4. **Economy &amp; World Systems** — Vendors (buy/sell/repair), treasure chests &amp; loot windows, interactive rest/resurrection shrines, and shared bank storage.
-5. **Procedural Zone Spawner** — decoding `client_cell_*.dat` / `client_gamelogic.dat` area layouts to spawn any dungeon or wilderness zone without needing a prior packet capture.
+1. **Native UI Window Wire Formats** — capturing live RPC layouts for Trainers, Enhancement/Reaper trees, Vendors, and Player-to-Player Trade windows (all mechanics already work via chat &amp; Web Panel).
+2. **Additional Recorded Dungeon Captures** — recording live streams for additional Stormreach dungeons so hand-verified spawns, animations, and trap coordinates replace procedural room placement.
+3. **3D Appearance &amp; Spell Visual FX** — capturing armor visual swaps, repeating crossbow burst timing, and AoE/heal spell visual FX replies.
+4. **Expanded Raid &amp; End-Game Scripts** — adding custom puzzle scripting and boss mechanics for additional raids beyond the 19 curated iconic quests.
 
 </details>
 

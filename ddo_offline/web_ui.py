@@ -452,6 +452,7 @@ class OfflineWebRouter:
         store_grant_handler: Optional[Callable[[dict[str, object]], dict[str, object]]] = None,
         ddo_install_dir: Optional[Path] = None,
         panel_account: str = "DDO_OFFLINE_SUB",
+        udp_handler: Optional[object] = None,
     ) -> None:
         self.db_path = db_path
         # The account the PANEL edits: the player at this PC (their `-a` subscription name).
@@ -460,6 +461,7 @@ class OfflineWebRouter:
         self.session_provider = session_provider
         self.teleport_handler = teleport_handler
         self.store_grant_handler = store_grant_handler
+        self.udp_handler = udp_handler
         self.icon_provider = DatIconProvider(ddo_install_dir=ddo_install_dir)
         self.ddo_install_dir = ddo_install_dir
 
@@ -653,6 +655,86 @@ class OfflineWebRouter:
                 if path == "/api/classes":
                     return HTTPStatus.OK, "application/json", json.dumps(svc.list_classes())
 
+                if path == "/api/live/action":
+                    act = str(data.get("action") or "").strip().lower()
+                    sid = data.get("session_id")
+                    target_sess = None
+                    if self.udp_handler is not None:
+                        for s in self.udp_handler.sessions_by_id.values():
+                            if getattr(s, "combat_state", None) is None:
+                                continue
+                            if sid is None or s.session_id == int(sid):
+                                target_sess = s
+                                break
+                    if target_sess is None:
+                        return HTTPStatus.NOT_FOUND, "application/json", json.dumps({"error": "No active live UDP character session found."})
+                    cs = target_sess.combat_state
+                    ok, msg = False, f"Unknown action: {act}"
+                    if act == "train_reaper":
+                        ok, msg, _ = cs.train_reaper_node(target_sess, str(data.get("node") or ""))
+                    elif act == "reset_reaper":
+                        cs.reset_reaper_trees(target_sess)
+                        ok, msg = True, "Reset all Reaper trees."
+                    elif act == "train_enh":
+                        ok, msg, _ = cs.train_enhancement_node(target_sess, str(data.get("tree") or ""), str(data.get("node") or ""))
+                    elif act == "train_feat":
+                        ok, msg, _ = cs.train_feat_validated(target_sess, str(data.get("feat") or ""))
+                    elif act == "toggle_stance":
+                        ok, msg, _ = cs.toggle_stance(target_sess, str(data.get("stance") or ""))
+                    elif act == "slot_augment":
+                        ok, msg, _ = cs.slot_augment(target_sess, str(data.get("slot") or "weapon1"), str(data.get("augment") or ""))
+                    elif act == "slot_filigree":
+                        ok, msg, _ = cs.slot_filigree(target_sess, str(data.get("filigree") or ""), rare=bool(data.get("rare")))
+                    elif act == "craft_item":
+                        ok, msg, _ = cs.craft_cannith_gear(
+                            target_sess,
+                            str(data.get("slot") or "ring1"),
+                            int(data.get("ml") or 1),
+                            str(data.get("prefix") or "strength"),
+                            str(data.get("suffix") or ""),
+                            str(data.get("extra") or ""),
+                        )
+                    elif act == "levelup":
+                        ok = cs.check_level_ups(target_class=data.get("class_name") or None)
+                        msg = cs.level_up_summary()
+                    elif act == "reincarnate":
+                        ok, msg, _ = cs.perform_reincarnation(target_sess, kind=str(data.get("kind") or "heroic"))
+                    elif act == "summon_hireling":
+                        from .hireling import summon_hireling
+
+                        h = summon_hireling(str(data.get("query") or "healer"))
+                        cs.active_hireling = h
+                        ok, msg = True, f"Summoned {h.name} (Lv{h.level} {h.class_name})."
+                    elif act == "prepare_spell":
+                        ok, msg, _ = cs.prepare_spell(
+                            target_sess,
+                            str(data.get("spell") or ""),
+                            class_name=data.get("class_name") or None,
+                            force=bool(data.get("force")),
+                        )
+                    elif act == "unprepare_spell":
+                        ok, msg, _ = cs.unprepare_spell(
+                            target_sess,
+                            str(data.get("spell") or ""),
+                            class_name=data.get("class_name") or None,
+                            force=bool(data.get("force")),
+                        )
+                    elif act == "scribe_scroll":
+                        ok, msg, _ = cs.scribe_scroll(
+                            target_sess,
+                            str(data.get("spell") or ""),
+                            class_name=data.get("class_name") or None,
+                        )
+                    elif act == "set_difficulty":
+                        from .live_rules import parse_difficulty
+
+                        d = parse_difficulty(str(data.get("difficulty") or "normal"))
+                        cs.difficulty = d.key
+                        ok, msg = True, f"Difficulty set to {d.label}."
+                    if ok and hasattr(self.udp_handler, "_persist_character_meta"):
+                        self.udp_handler._persist_character_meta(target_sess, cs)
+                    return HTTPStatus.OK, "application/json", json.dumps({"ok": ok, "message": msg, "sheet": cs.character_sheet_dict()})
+
                 if path == "/api/characters":
                     sheets = [s.to_dict() for s in svc.list_character_sheets()]
                     return HTTPStatus.OK, "application/json", json.dumps(sheets)
@@ -672,6 +754,56 @@ class OfflineWebRouter:
                         for e in KORTHOS_ENCOUNTERS.values()
                     ]
                     return HTTPStatus.OK, "application/json", json.dumps(enc)
+
+                if path == "/api/live/overview":
+                    sheets = []
+                    if self.udp_handler is not None and hasattr(self.udp_handler, "get_live_character_sheets"):
+                        sheets = self.udp_handler.get_live_character_sheets()
+                    return HTTPStatus.OK, "application/json", json.dumps({"characters": sheets, "count": len(sheets)})
+
+                if path == "/api/spellbook":
+                    from .spellbook_engine import load_class_spellbook
+
+                    cls_q = (qs.get("class") or ["Wizard"])[0]
+                    lvl_raw = (qs.get("level") or [""])[0]
+                    lvl_filter = int(lvl_raw) if lvl_raw.isdigit() else None
+                    schema = load_class_spellbook(cls_q, db_path=self.db_path)
+                    if schema is None:
+                        return HTTPStatus.NOT_FOUND, "application/json", json.dumps({"error": f"No spellbook for {cls_q}"})
+                    spells = [
+                        {
+                            "name": s.name,
+                            "level": s.spell_level,
+                            "sp_cost": s.sp_cost,
+                            "max_caster_level": s.max_caster_level,
+                            "auto_granted": s.auto_granted,
+                            "school": s.school,
+                        }
+                        for s in schema.spells
+                        if lvl_filter is None or s.spell_level == lvl_filter
+                    ]
+                    return HTTPStatus.OK, "application/json", json.dumps({
+                        "class_name": schema.class_name,
+                        "casting_stat": schema.casting_stat,
+                        "spells": spells,
+                    })
+
+                if path == "/api/trees":
+                    from .enhancement_engine import REAPER_TREES, list_epic_destinies, load_enhancement_trees
+
+                    all_trees = load_enhancement_trees(self.db_path)
+                    destinies = list_epic_destinies(self.db_path)
+                    return HTTPStatus.OK, "application/json", json.dumps({
+                        "enhancement_trees": sorted(t for t in all_trees if t not in destinies),
+                        "epic_destinies": destinies,
+                        "reaper_trees": {
+                            t: [
+                                {"key": n.key, "name": n.name, "tier": n.tier, "min_spent": n.min_tree_spent, "max_ranks": n.max_ranks, "description": n.description}
+                                for n in nodes
+                            ]
+                            for t, nodes in REAPER_TREES.items()
+                        },
+                    })
 
                 if path == "/api/search":
                     kind = (qs.get("type") or ["entities"])[0]
@@ -785,6 +917,86 @@ class OfflineWebRouter:
                     res = self.teleport_handler(slug)
                     return HTTPStatus.OK, "application/json", json.dumps(res)
 
+                if path == "/api/live/action":
+                    act = str(data.get("action") or "").strip().lower()
+                    sid = data.get("session_id")
+                    target_sess = None
+                    if self.udp_handler is not None:
+                        for s in self.udp_handler.sessions_by_id.values():
+                            if getattr(s, "combat_state", None) is None:
+                                continue
+                            if sid is None or s.session_id == int(sid):
+                                target_sess = s
+                                break
+                    if target_sess is None:
+                        return HTTPStatus.NOT_FOUND, "application/json", json.dumps({"error": "No active live UDP character session found."})
+                    cs = target_sess.combat_state
+                    ok, msg = False, f"Unknown action: {act}"
+                    if act == "train_reaper":
+                        ok, msg, _ = cs.train_reaper_node(target_sess, str(data.get("node") or ""))
+                    elif act == "reset_reaper":
+                        cs.reset_reaper_trees(target_sess)
+                        ok, msg = True, "Reset all Reaper trees."
+                    elif act == "train_enh":
+                        ok, msg, _ = cs.train_enhancement_node(target_sess, str(data.get("tree") or ""), str(data.get("node") or ""))
+                    elif act == "train_feat":
+                        ok, msg, _ = cs.train_feat_validated(target_sess, str(data.get("feat") or ""))
+                    elif act == "toggle_stance":
+                        ok, msg, _ = cs.toggle_stance(target_sess, str(data.get("stance") or ""))
+                    elif act == "slot_augment":
+                        ok, msg, _ = cs.slot_augment(target_sess, str(data.get("slot") or "weapon1"), str(data.get("augment") or ""))
+                    elif act == "slot_filigree":
+                        ok, msg, _ = cs.slot_filigree(target_sess, str(data.get("filigree") or ""), rare=bool(data.get("rare")))
+                    elif act == "craft_item":
+                        ok, msg, _ = cs.craft_cannith_gear(
+                            target_sess,
+                            str(data.get("slot") or "ring1"),
+                            int(data.get("ml") or 1),
+                            str(data.get("prefix") or "strength"),
+                            str(data.get("suffix") or ""),
+                            str(data.get("extra") or ""),
+                        )
+                    elif act == "levelup":
+                        ok = cs.check_level_ups(target_class=data.get("class_name") or None)
+                        msg = cs.level_up_summary()
+                    elif act == "reincarnate":
+                        ok, msg, _ = cs.perform_reincarnation(target_sess, kind=str(data.get("kind") or "heroic"))
+                    elif act == "summon_hireling":
+                        from .hireling import summon_hireling
+
+                        h = summon_hireling(str(data.get("query") or "healer"))
+                        cs.active_hireling = h
+                        ok, msg = True, f"Summoned {h.name} (Lv{h.level} {h.class_name})."
+                    elif act == "prepare_spell":
+                        ok, msg, _ = cs.prepare_spell(
+                            target_sess,
+                            str(data.get("spell") or ""),
+                            class_name=data.get("class_name") or None,
+                            force=bool(data.get("force")),
+                        )
+                    elif act == "unprepare_spell":
+                        ok, msg, _ = cs.unprepare_spell(
+                            target_sess,
+                            str(data.get("spell") or ""),
+                            class_name=data.get("class_name") or None,
+                            force=bool(data.get("force")),
+                        )
+                    elif act == "scribe_scroll":
+                        ok, msg, _ = cs.scribe_scroll(
+                            target_sess,
+                            str(data.get("spell") or ""),
+                            class_name=data.get("class_name") or None,
+                        )
+                    elif act == "set_difficulty":
+                        from .live_rules import parse_difficulty
+
+                        d = parse_difficulty(str(data.get("difficulty") or "normal"))
+                        cs.difficulty = d.key
+                        ok, msg = True, f"Difficulty set to {d.label}."
+                    if ok and hasattr(self.udp_handler, "_persist_character_meta"):
+                        self.udp_handler._persist_character_meta(target_sess, cs)
+                    return HTTPStatus.OK, "application/json", json.dumps({"ok": ok, "message": msg, "sheet": cs.character_sheet_dict()})
+
                 if path == "/api/characters":
                     sheet = svc.create_character(
                         name=str(data.get("name", "")),
@@ -893,6 +1105,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <button class="active" onclick="showTab('status', this)">Server &amp; UDP</button>
   <button onclick="showTab('characters', this)">Character Select &amp; Creator</button>
   <button onclick="showTab('combat', this)">Korthos &amp; Combat</button>
+  <button onclick="showTab('build', this)">Build &amp; Live Sheet</button>
   <button onclick="showTab('explorer', this)">Rules &amp; .dat Explorer</button>
   <button onclick="window.location.href='/ui/research'">Research</button>
   <button id="upd-btn" onclick="checkOrApplyUpdate()" style="margin-left:auto;border-color:var(--border);color:var(--text);">Check Updates</button>
@@ -977,6 +1190,34 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
   </section>
 
+  <!-- BUILD & LIVE SHEET TAB -->
+  <section id="tab-build" class="tab">
+    <div class="row">
+      <div class="col card">
+        <h2>Live Character Sheet &amp; Party</h2>
+        <div id="live-sheet-view" class="sub">Enter the world in-game to inspect and manage your live character, multiclass split, gear sets, augments, filigrees, favors, and party.</div>
+        <button class="secondary" style="margin-top:10px;" onclick="loadLiveBuild()">Refresh Live Sheet</button>
+      </div>
+      <div class="col card">
+        <h2>Quick Build Controls</h2>
+        <label>Reaper Node (e.g. reapers_defense, reapers_resilience, reapers_arcanum)</label>
+        <div class="row" style="gap:8px;"><input id="bld-reaper" placeholder="reapers_defense"><button class="secondary" onclick="liveAct('train_reaper',{node:document.getElementById('bld-reaper').value})">Train RP</button></div>
+        <label>Feat / Combat Stance</label>
+        <div class="row" style="gap:8px;"><input id="bld-feat" placeholder="Toughness / Dodge / Improved Critical"><button class="secondary" onclick="liveAct('train_feat',{feat:document.getElementById('bld-feat').value})">Train Feat</button></div>
+        <div class="row" style="gap:8px;margin-top:6px;"><input id="bld-stance" placeholder="Combat Expertise / Rage / Defensive Stance"><button class="secondary" onclick="liveAct('toggle_stance',{stance:document.getElementById('bld-stance').value})">Toggle Stance</button></div>
+        <label>Augment / Sentient Filigree</label>
+        <div class="row" style="gap:8px;"><input id="bld-aug" placeholder="Adamantine"><button class="secondary" onclick="liveAct('slot_augment',{slot:'weapon1',augment:document.getElementById('bld-aug').value})">Slot Augment</button></div>
+        <div class="row" style="gap:8px;margin-top:6px;"><input id="bld-fil" placeholder="Angelic Wings: +1 Charisma"><button class="secondary" onclick="liveAct('slot_filigree',{filigree:document.getElementById('bld-fil').value,rare:false})">Slot Filigree</button></div>
+        <label>Cannith Crafting (slot / ML / prefix / suffix)</label>
+        <div class="row" style="gap:6px;"><input id="bld-cslot" value="ring1" style="max-width:90px;"><input id="bld-cml" type="number" value="10" style="max-width:70px;"><input id="bld-cpfx" value="strength"><input id="bld-csfx" value="sheltering"></div>
+        <button class="primary" onclick="liveAct('craft_item',{slot:document.getElementById('bld-cslot').value,ml:parseInt(document.getElementById('bld-cml').value,10),prefix:document.getElementById('bld-cpfx').value,suffix:document.getElementById('bld-csfx').value})">Craft &amp; Equip</button>
+        <label style="margin-top:8px;">Spellbook (Prepare / Unprepare / Scribe Scroll)</label>
+        <div class="row" style="gap:6px;"><input id="bld-spell" placeholder="Magic Missile / Fireball / Cure Light Wounds"><button class="secondary" onclick="liveAct('prepare_spell',{spell:document.getElementById('bld-spell').value})">Prepare</button><button class="secondary" onclick="liveAct('unprepare_spell',{spell:document.getElementById('bld-spell').value})">Unprepare</button><button class="secondary" onclick="liveAct('scribe_scroll',{spell:document.getElementById('bld-spell').value})">Scribe</button></div>
+        <div id="bld-msg" class="sub" style="margin-top:8px;"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- EXPLORER TAB -->
   <section id="tab-explorer" class="tab">
     <div class="card">
@@ -1023,6 +1264,39 @@ function showTab(id, btn) {
   document.getElementById('tab-' + id).classList.add('active');
   btn.classList.add('active');
   if (id === 'characters' || id === 'combat') loadCharacters();
+  if (id === 'build') loadLiveBuild();
+}
+
+async function loadLiveBuild() {
+  const el = document.getElementById('live-sheet-view');
+  if (!el) return;
+  const data = await fetch('/api/live/overview').then(r => r.json());
+  if (!data.characters || !data.characters.length) {
+    el.innerHTML = '<div class="sub">No active in-world UDP session. Launch the client and enter a zone to manage your live character here.</div>';
+    return;
+  }
+  el.innerHTML = data.characters.map(c => `
+    <div style="margin-bottom:12px;">
+      <strong>${esc(c.name)}</strong> &mdash; Lv${esc(c.level)} ${esc(c.class_split)} (${esc(c.zone)}, ${esc(c.difficulty)})<br>
+      <span class="stat-pill">HP ${esc(c.hp)}/${esc(c.max_hp)}</span>
+      <span class="stat-pill">SP ${esc(c.sp)}/${esc(c.max_sp)}</span>
+      <span class="stat-pill">AC ${esc(c.ac)}</span>
+      <span class="stat-pill">PRR ${esc(c.prr)}</span>
+      <span class="stat-pill">MRR ${esc(c.mrr)}</span>
+      <span class="stat-pill">Fort ${esc(c.fortification)}%</span>
+      <span class="stat-pill">SpellPow ${esc(c.spell_power)}</span><br>
+      <span class="sub">Sets: ${esc((c.named_sets || []).concat(c.filigree_sets || []).join(', ') || 'none')} | Stances: ${esc((c.stances || []).join(', ') || 'none')} | Hireling: ${esc(c.hireling ? c.hireling.name : 'none')}</span>
+      ${c.spellbook && c.spellbook.has_caster ? `<br><span class="sub">Spellbook (${c.can_swap_spells ? 'Swap Ready' : 'Rest to Swap'}): ${esc(Object.entries(c.spellbook.classes).map(([k,v]) => k + ' [' + (v.prepared_spells || []).join(', ') + ']').join(' | '))}</span>` : ''}
+    </div>`).join('');
+}
+
+async function liveAct(action, payload) {
+  const res = await fetch('/api/live/action', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.assign({action}, payload || {})),
+  }).then(r => r.json());
+  const m = document.getElementById('bld-msg');
+  if (m) m.textContent = res.message || res.error || '';
+  loadLiveBuild();
 }
 
 function calcCost() {
