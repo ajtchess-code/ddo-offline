@@ -186,7 +186,25 @@ def _ensure_character_state_tables(conn: sqlite3.Connection) -> None:
             item_did INTEGER NOT NULL,
             name TEXT NOT NULL DEFAULT '',
             price INTEGER NOT NULL DEFAULT 0,
+            tab_group INTEGER NOT NULL DEFAULT 1,
+            quantity INTEGER NOT NULL DEFAULT 1,
+            item_level INTEGER NOT NULL DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    bank_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(character_bank)").fetchall()}
+    if "tab_group" not in bank_cols:
+        conn.execute("ALTER TABLE character_bank ADD COLUMN tab_group INTEGER NOT NULL DEFAULT 1")
+    if "quantity" not in bank_cols:
+        conn.execute("ALTER TABLE character_bank ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
+    if "item_level" not in bank_cols:
+        conn.execute("ALTER TABLE character_bank ADD COLUMN item_level INTEGER NOT NULL DEFAULT 1")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_meta (
+            char_iid_hex TEXT PRIMARY KEY,
+            meta_json TEXT NOT NULL DEFAULT '{}'
         )
         """
     )
@@ -497,17 +515,28 @@ def save_character_inventory(
         pass
 
 
+SHARED_BANK_OWNER = "SHARED"
+
+
+def _bank_owner_key(char_iid: bytes, tab_group: int) -> str:
+    return SHARED_BANK_OWNER if int(tab_group) == 2 else char_iid[:8].hex()
+
+
 def save_bank_transfer(
     char_iid: bytes,
     inventory: list[dict],
     *,
     deposit: Optional[tuple[int, str, int]] = None,
     withdraw_id: Optional[int] = None,
+    tab_group: int = 1,
+    quantity: int = 1,
+    item_level: int = 1,
 ) -> int:
     """Commit the vault change and replacement backpack snapshot together."""
     if not DEFAULT_DB_PATH.parent.exists():
         return 0
     cid = char_iid[:8].hex()
+    owner = _bank_owner_key(char_iid, tab_group)
     try:
         conn = sqlite3.connect(str(DEFAULT_DB_PATH))
         try:
@@ -515,15 +544,16 @@ def save_bank_transfer(
             with conn:
                 if deposit is not None:
                     cursor = conn.execute(
-                        "INSERT INTO character_bank (char_iid_hex, item_did, name, price) VALUES (?, ?, ?, ?)",
-                        (cid, *deposit),
+                        "INSERT INTO character_bank (char_iid_hex, item_did, name, price, tab_group, quantity, item_level) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (owner, *deposit, int(tab_group), max(1, int(quantity)), max(1, int(item_level))),
                     )
                     if cursor.rowcount != 1:
                         return 0
                     row_id = int(cursor.lastrowid or 0)
                 else:
                     cursor = conn.execute(
-                        "DELETE FROM character_bank WHERE char_iid_hex = ? AND id = ?", (cid, withdraw_id)
+                        "DELETE FROM character_bank WHERE char_iid_hex = ? AND id = ?", (owner, withdraw_id)
                     )
                     if cursor.rowcount != 1:
                         return 0
@@ -573,18 +603,24 @@ def add_bank_item(
     name: str,
     price: int = 0,
     db_path: Optional[Path] = None,
+    *,
+    tab_group: int = 1,
+    quantity: int = 1,
+    item_level: int = 1,
 ) -> int:
-    """Deposit an item into `char_iid`'s SQLite bank vault; returns its bank row id."""
+    """Deposit an item into `char_iid`'s SQLite bank vault (or Shared Bank if `tab_group=2`)."""
     db_path = db_path or DEFAULT_DB_PATH
     if not db_path.parent.exists():
         return 0
+    owner = _bank_owner_key(char_iid, tab_group)
     try:
         conn = sqlite3.connect(str(db_path))
         try:
             _ensure_character_state_tables(conn)
             cur = conn.execute(
-                "INSERT INTO character_bank (char_iid_hex, item_did, name, price) VALUES (?, ?, ?, ?)",
-                (char_iid[:8].hex(), int(item_did), str(name or ""), int(price)),
+                "INSERT INTO character_bank (char_iid_hex, item_did, name, price, tab_group, quantity, item_level) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (owner, int(item_did), str(name or ""), int(price), int(tab_group), max(1, int(quantity)), max(1, int(item_level))),
             )
             conn.commit()
             return int(cur.lastrowid or 0)
@@ -594,49 +630,134 @@ def add_bank_item(
         return 0
 
 
-def load_bank_items(char_iid: bytes, db_path: Optional[Path] = None) -> list[dict]:
-    """List items stored in `char_iid`'s SQLite bank vault."""
+def load_bank_items(char_iid: bytes, db_path: Optional[Path] = None, *, tab_group: Optional[int] = None) -> list[dict]:
+    """List items stored in `char_iid`'s SQLite bank vault.
+
+    - `tab_group=1`: personal bank vault only
+    - `tab_group=2`: account-wide Shared Bank (`"SHARED"`) only
+    - `tab_group=None`: all bank items visible to `char_iid` (personal + shared)
+    """
     db_path = db_path or DEFAULT_DB_PATH
     if not db_path.exists():
         return []
+    cid = char_iid[:8].hex()
     try:
         conn = sqlite3.connect(str(db_path))
         try:
             _ensure_character_state_tables(conn)
-            rows = conn.execute(
-                "SELECT id, item_did, name, price FROM character_bank WHERE char_iid_hex = ? ORDER BY id ASC",
-                (char_iid[:8].hex(),),
-            ).fetchall()
-            return [{"id": int(r[0]), "item_did": int(r[1]), "name": str(r[2]), "price": int(r[3])} for r in rows]
+            if tab_group is None:
+                rows = conn.execute(
+                    "SELECT id, item_did, name, price, tab_group, quantity, item_level "
+                    "FROM character_bank WHERE char_iid_hex IN (?, ?) ORDER BY id ASC",
+                    (cid, SHARED_BANK_OWNER),
+                ).fetchall()
+            elif int(tab_group) == 2:
+                rows = conn.execute(
+                    "SELECT id, item_did, name, price, tab_group, quantity, item_level "
+                    "FROM character_bank WHERE char_iid_hex = ? ORDER BY id ASC",
+                    (SHARED_BANK_OWNER,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, item_did, name, price, tab_group, quantity, item_level "
+                    "FROM character_bank WHERE char_iid_hex = ? AND tab_group = ? ORDER BY id ASC",
+                    (cid, int(tab_group)),
+                ).fetchall()
+            return [
+                {
+                    "id": int(r[0]),
+                    "item_did": int(r[1]),
+                    "name": str(r[2]),
+                    "price": int(r[3]),
+                    "tab_group": int(r[4]),
+                    "quantity": int(r[5]),
+                    "item_level": int(r[6]),
+                }
+                for r in rows
+            ]
         finally:
             conn.close()
     except sqlite3.Error:
         return []
 
 
-def remove_bank_item(char_iid: bytes, bank_id: int, db_path: Optional[Path] = None) -> Optional[dict]:
-    """Withdraw a bank item by row id, returning its `{id, item_did, name, price}` or None."""
+def remove_bank_item(
+    char_iid: bytes, bank_id: int, db_path: Optional[Path] = None, *, tab_group: int = 1
+) -> Optional[dict]:
+    """Withdraw a bank item by row id, returning its `{id, item_did, name, price, ...}` or None."""
     db_path = db_path or DEFAULT_DB_PATH
     if not db_path.exists():
         return None
+    owner = _bank_owner_key(char_iid, tab_group)
     try:
         conn = sqlite3.connect(str(db_path))
         try:
             _ensure_character_state_tables(conn)
-            cid = char_iid[:8].hex()
             row = conn.execute(
-                "SELECT id, item_did, name, price FROM character_bank WHERE char_iid_hex = ? AND id = ?",
-                (cid, int(bank_id)),
+                "SELECT id, item_did, name, price, tab_group, quantity, item_level "
+                "FROM character_bank WHERE char_iid_hex = ? AND id = ?",
+                (owner, int(bank_id)),
             ).fetchone()
             if row is None:
                 return None
-            conn.execute("DELETE FROM character_bank WHERE char_iid_hex = ? AND id = ?", (cid, int(bank_id)))
+            conn.execute("DELETE FROM character_bank WHERE char_iid_hex = ? AND id = ?", (owner, int(bank_id)))
             conn.commit()
-            return {"id": int(row[0]), "item_did": int(row[1]), "name": str(row[2]), "price": int(row[3])}
+            return {
+                "id": int(row[0]),
+                "item_did": int(row[1]),
+                "name": str(row[2]),
+                "price": int(row[3]),
+                "tab_group": int(row[4]),
+                "quantity": int(row[5]),
+                "item_level": int(row[6]),
+            }
         finally:
             conn.close()
     except sqlite3.Error:
         return None
+
+
+def save_character_meta(char_iid: bytes, meta: dict, db_path: Optional[Path] = None) -> None:
+    """Persist extended character metadata (difficulty, reaper XP/points, feats, skills, bind zone, favor)."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.parent.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            conn.execute(
+                "INSERT OR REPLACE INTO character_meta (char_iid_hex, meta_json) VALUES (?, ?)",
+                (char_iid[:8].hex(), json.dumps(meta, ensure_ascii=False)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def load_character_meta(char_iid: bytes, db_path: Optional[Path] = None) -> dict:
+    """Load extended character metadata JSON dict for `char_iid`."""
+    db_path = db_path or DEFAULT_DB_PATH
+    if not db_path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            _ensure_character_state_tables(conn)
+            row = conn.execute(
+                "SELECT meta_json FROM character_meta WHERE char_iid_hex = ?",
+                (char_iid[:8].hex(),),
+            ).fetchone()
+            if row is None or not row[0]:
+                return {}
+            data = json.loads(str(row[0]))
+            return data if isinstance(data, dict) else {}
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError):
+        return {}
 
 
 def save_character_enhancements(
