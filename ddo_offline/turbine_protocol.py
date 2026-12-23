@@ -411,6 +411,7 @@ class TurbineSession:
     last_quest_dialogue_seq: int = -1
     last_jeets_dialogue_seq: int = -1
     pending_reward_offer: Optional[object] = None  # quest_rewards.PendingRewardOffer in progress
+    reconstructed_quest: Optional[object] = None  # quest_engine.ReconstructedQuestRunner in progress
     isaac_server: IsaacGenerator = field(init=False)
     isaac_client: IsaacGenerator = field(init=False)
 
@@ -960,6 +961,17 @@ class TurbineHandshakeHandler:
             qspec = QUEST_BY_BESTOWER.get(did)
             if qspec is not None:
                 return self._handle_quest_giver(session, cs, qspec)
+        # Universal native clickable `0x8573/0x06` dialogue fallback for any named NPC
+        if fallback_name:
+            from .ddo_world_flow import build_npc_dialogue_packets
+            from .npc_dialogue_engine import build_service_conversation
+
+            conv = build_service_conversation(bytes(iid), fallback_name, service or "ambient")
+            body = conv.start()
+            if body is not None:
+                session.npc_conversation = conv
+                session.last_talk_iid = bytes(iid)
+                return build_npc_dialogue_packets(session, session.zone_transfer, bytes(iid), body, cs)
         return []
 
     def _talk_to_talbron(self, session, cs, *, approach: bool = False) -> list[bytes]:
@@ -995,13 +1007,33 @@ class TurbineHandshakeHandler:
 
         save_character_enhancements(session.zone_transfer.char_iid, dict(getattr(cs, "enh_costs", {})))
 
+    def _persist_character_meta(self, session: "TurbineSession", cs) -> None:
+        if session.zone_transfer is None:
+            return
+        from .ddo_login_flow import save_character_meta
+
+        save_character_meta(
+            session.zone_transfer.char_iid,
+            {
+                "difficulty": getattr(cs, "difficulty", "normal"),
+                "reaper_xp": int(getattr(cs, "reaper_xp", 0)),
+                "reaper_points": int(getattr(cs, "reaper_points", 0)),
+                "bind_zone": str(getattr(cs, "bind_zone", "korthos_village")),
+                "trained_feats": list(getattr(cs, "trained_feats", [])),
+                "trained_skills": dict(getattr(cs, "trained_skills", {})),
+                "patron_favor": dict(getattr(cs, "patron_favor", {})),
+                "metamagic": sorted(getattr(cs, "metamagic", set())),
+            },
+        )
+
     def _restore_persisted_character_state(self, session: "TurbineSession", cs) -> list[bytes]:
-        """Replay persisted SQLite inventory items, trained enhancements, and quest journal states on zone entry."""
+        """Replay persisted SQLite inventory items, trained enhancements, character meta, and quest journal states on zone entry."""
         if session.zone_transfer is None:
             return []
         from .ddo_login_flow import (
             load_character_enhancements,
             load_character_inventory,
+            load_character_meta,
             load_character_quests,
         )
         from .quest_rewards import QUEST_BY_DID, build_quest_journal_subs
@@ -1009,6 +1041,19 @@ class TurbineHandshakeHandler:
         from .world_combat import pack_combat_sub_objects
 
         char_iid = session.zone_transfer.char_iid
+        meta = load_character_meta(char_iid)
+        if meta:
+            if meta.get("difficulty") and not getattr(session.zone_transfer, "initial_login", True):
+                pass
+            elif meta.get("difficulty"):
+                cs.difficulty = str(meta["difficulty"])
+            cs.reaper_xp = int(meta.get("reaper_xp", cs.reaper_xp))
+            cs.reaper_points = int(meta.get("reaper_points", cs.reaper_points))
+            cs.bind_zone = str(meta.get("bind_zone", cs.bind_zone))
+            cs.trained_feats = list(meta.get("trained_feats", cs.trained_feats))
+            cs.trained_skills = dict(meta.get("trained_skills", cs.trained_skills))
+            cs.patron_favor = dict(meta.get("patron_favor", cs.patron_favor))
+            cs.metamagic = set(meta.get("metamagic", cs.metamagic))
         subs: list[bytes] = []
 
         # Restore inventory objects before sending their equipment and appearance updates.
@@ -1057,7 +1102,7 @@ class TurbineHandshakeHandler:
         return out
 
     def _bank_command(self, session: "TurbineSession", cs, text: str) -> list[bytes]:
-        """`!bank` lists vault items; `!deposit <#|name>` stores an item; `!withdraw <#|name>` retrieves one."""
+        """`!bank`/`!sharedbank` list vault items; `!deposit`/`!sdeposit` store; `!withdraw`/`!swithdraw` retrieve."""
         from .bank_rpc import deposit_backpack_item, withdraw_bank_item
         from .ddo_login_flow import load_bank_items
         from .store_delivery import remove_item_sub_object
@@ -1070,6 +1115,9 @@ class TurbineHandshakeHandler:
             return [say("[Bank] Enter the world before using your bank vault.")]
         char_iid = session.zone_transfer.char_iid
         low = text.strip().lower()
+        is_shared = low.startswith(("!sharedbank", "/sharedbank", "!sdeposit ", "/sdeposit ", "!swithdraw ", "/swithdraw "))
+        tab_group = 2 if is_shared else 1
+        vault_label = "Shared Bank" if is_shared else "Kundarak Vault"
         if low in ("!bank open", "/bank open"):
             from .bank_rpc import build_open_bank_packet
 
@@ -1077,30 +1125,31 @@ class TurbineHandshakeHandler:
                 build_open_bank_packet(session, cs),
                 say("[Bank] Opening native Kundarak Bank window."),
             ]
-        if low in ("!bank", "/bank"):
-            items = load_bank_items(char_iid)
+        if low in ("!bank", "/bank", "!sharedbank", "/sharedbank"):
+            items = load_bank_items(char_iid, tab_group=tab_group)
             if not items:
-                return [say("[Bank] Your Kundarak vault is empty. Say !deposit <#|name> to store a backpack item.")]
-            lines = [f"[Bank] Kundarak Vault ({len(items)} item(s)):"]
+                hint = "!sdeposit" if is_shared else "!deposit"
+                return [say(f"[Bank] Your {vault_label} is empty. Say {hint} <#|name> to store a backpack item.")]
+            lines = [f"[Bank] {vault_label} ({len(items)} item(s)):"]
             for idx, it in enumerate(items, 1):
                 item_label = it["name"] or f"Item 0x{it['item_did']:08X}"
                 lines.append(f"  {idx}. {item_label} (value {it['price']} gp)")
             return [say(ln) for ln in lines]
-        if low.startswith("!deposit ") or low.startswith("/deposit "):
+        if low.startswith(("!deposit ", "/deposit ", "!sdeposit ", "/sdeposit ")):
             query = text.split(None, 1)[1].strip()
             item = cs.find_backpack_item(query)
             if item is None:
                 return [say(f"[Bank] Couldn't deposit {query!r} (not found or currently equipped). Say !inv to view items.")]
             iid, item_did, item_name, price = item
-            if not deposit_backpack_item(session, cs, iid, item_did, item_name, price):
+            if not deposit_backpack_item(session, cs, iid, item_did, item_name, price, tab_group=tab_group):
                 return [say("[Bank] Could not save the deposit. The item is still in your backpack.")]
             return [
                 pack_combat_sub_objects(session, [remove_item_sub_object(cs, iid)]),
-                say(f"[Bank] Deposited {item_name} into your Kundarak vault."),
+                say(f"[Bank] Deposited {item_name} into your {'Shared Bank' if is_shared else 'Kundarak vault'}."),
             ]
-        if low.startswith("!withdraw ") or low.startswith("/withdraw "):
+        if low.startswith(("!withdraw ", "/withdraw ", "!swithdraw ", "/swithdraw ")):
             query = text.split(None, 1)[1].strip()
-            items = load_bank_items(char_iid)
+            items = load_bank_items(char_iid, tab_group=tab_group)
             chosen = None
             if query.isdigit():
                 idx = int(query) - 1
@@ -1113,8 +1162,8 @@ class TurbineHandshakeHandler:
                         chosen = it
                         break
             if chosen is None:
-                return [say(f"[Bank] No banked item matching {query!r}. Say !bank to view your vault.")]
-            subs = withdraw_bank_item(session, cs, chosen)
+                return [say(f"[Bank] No banked item matching {query!r}. Say {'!sharedbank' if is_shared else '!bank'} to view your vault.")]
+            subs = withdraw_bank_item(session, cs, chosen, tab_group=tab_group)
             if not subs:
                 return [say(f"[Bank] Couldn't withdraw {query!r}. The item is still in your vault.")]
             return [
@@ -1248,24 +1297,52 @@ class TurbineHandshakeHandler:
         return out
 
     def _vendor_command(self, session, cs, text: str) -> list[bytes]:
-        """`!shop` lists the targeted vendor's stock; `!buy <n|name>` buys; `!sell <n|name>` sells."""
-        from .vendors import stock_lines, vendor_for
+        """`!shop` lists stock (with Haggle pricing); `!buy <n|name>` buys; `!sell <n|name>` sells; `!repair` repairs."""
+        from .skills import compute_skill_bonus, haggle_buy_price
+        from .vendors import StockItem, Vendor, stock_lines, vendor_for
         from .world_combat import _stream_created_dids, build_server_chat_packet, pack_combat_sub_objects
 
         def say(line: str) -> bytes:
             return build_server_chat_packet(session, line, seq_u16=cs.next_chat_seq(), msg_counter=cs.next_msg_seq())
 
+        low = text.strip().lower()
+        if low in ("!repair", "/repair"):
+            cost = max(5, len(getattr(cs, "equipped_slots", {})) * 10)
+            if cs.gold < cost:
+                return [say(f"[Repair] Repairing your gear costs {cost} gp; you have {cs.gold} gp.")]
+            cs.gold -= cost
+            if session.zone_transfer is not None:
+                from .ddo_login_flow import update_roster_progress
+
+                update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+            return [say(f"[Repair] All equipped items repaired to 100% durability for {cost} gp ({cs.gold} gp left).")]
+
         target_key = bytes(session.active_target_iid or b"")
         did = _stream_created_dids(cs.zone_slug).get(target_key) or cs.spawn_names.get(target_key[:8], (0, ""))[0]
         vendor = vendor_for(did) if did else None
+        if (vendor is None or not vendor.stock) and low in ("!shop", "/shop"):
+            vendor = Vendor(
+                template=did or 0,
+                name="General Goods Merchant",
+                stock=[
+                    StockItem(0x700033FA, "Potion of Cure Light Wounds", 99, 25, 25),
+                    StockItem(0x700033FB, "Potion of Cure Moderate Wounds", 99, 60, 60),
+                    StockItem(0x700033FB, "Potion of Heroism", 99, 80, 80),
+                    StockItem(0x7000B7F1, "Ember Longsword", 10, 60, 60),
+                    StockItem(0x7000B7DE, "Bracers of Assistance", 10, 75, 75),
+                ],
+            )
         if vendor is None or not vendor.stock:
-            return [say("[Shop] Select a vendor first (click them), then say !shop, !buy, or !sell.")]
-        low = text.lower()
+            return [say("[Shop] Select a vendor first (click them), then say !shop, !buy, !sell, or !repair.")]
+        haggle = compute_skill_bonus(
+            "Skill_Haggle", cs.class_name, cs.level, cs.effective_ability("CHA"),
+            custom_ranks=getattr(cs, "trained_skills", None) or None,
+        ) or 0
         if low == "!shop":
             return [say(line) for line in stock_lines(vendor)]
         if low.startswith("!sell "):
             query = text.split(None, 1)[1].strip()
-            sold = cs.sell_item(query)
+            sold = cs.sell_item(query, haggle_bonus=haggle)
             if sold is None:
                 return [say(f"[Shop] Couldn't sell {query!r} (not found or currently equipped). Say !inv to view items.")]
             sold_iid, sname, payout = sold
@@ -1282,8 +1359,9 @@ class TurbineHandshakeHandler:
         item = vendor.find(text.split(None, 1)[1])
         if item is None:
             return [say(f"[Shop] {vendor.name} doesn't sell {text.split(None, 1)[1]!r}. Say !shop for the list.")]
-        if cs.gold < item.price:
-            return [say(f"[Shop] {item.name} costs {item.price} gp; you have {cs.gold} gp.")]
+        final_price = haggle_buy_price(item.price, haggle) if haggle > 0 else item.price
+        if cs.gold < final_price:
+            return [say(f"[Shop] {item.name} costs {final_price} gp; you have {cs.gold} gp.")]
         out: list[bytes] = []
         if session.zone_transfer is not None:
             from .store_delivery import build_store_delivery
@@ -1294,18 +1372,18 @@ class TurbineHandshakeHandler:
                 session.zone_transfer.char_iid,
                 turbine_server_time(),
                 item_name=item.name,
-                price=item.price,
+                price=final_price,
             )
             if not subs:
                 return [say(f"[Shop] Couldn't make {item.name}.")]
             out.append(pack_combat_sub_objects(session, subs))
-        cs.gold -= item.price
+        cs.gold -= final_price
         if session.zone_transfer is not None:
             from .ddo_login_flow import update_roster_progress
 
             update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
             self._persist_inventory(session, cs)
-        out.append(say(f"[Shop] Bought {item.name} from {vendor.name} for {item.price} gp ({cs.gold} gp left). It's in your backpack."))
+        out.append(say(f"[Shop] Bought {item.name} from {vendor.name} for {final_price} gp ({cs.gold} gp left). It's in your backpack."))
         return out
 
     def _apply_store_effect(self, session, cs, eff: str, val: int, iname: str, has_item: bool = False) -> list[bytes]:
@@ -1477,13 +1555,17 @@ class TurbineHandshakeHandler:
         if events.xp:
             from .ddo_login_flow import load_character_quests, save_character_quest, update_roster_progress
             from .ddo_world_flow import catalog_zone_slug
+            from .live_rules import lookup_quest_rules, parse_difficulty
+            from .protocol_ui_rpc import build_xp_popup_sub
             from .quest_rewards import QUEST_BY_SLUG, QUEST_STATUS_COMPLETED
-            from .world_combat import build_server_chat_packet
+            from .world_combat import build_server_chat_packet, pack_combat_sub_objects
 
-            quest_xp = cs.scale_xp(int(events.xp))
+            diff = parse_difficulty(getattr(cs, "difficulty", "normal"))
+            quest_xp = cs.scale_xp(int(round(int(events.xp) * diff.xp_mult)))
             cs.xp += quest_xp
             cs.check_level_ups()
             update_roster_progress(session.zone_transfer.char_iid, cs.level, cs.xp, cs.gold)
+            pkts.append(pack_combat_sub_objects(session, [build_xp_popup_sub(cs.next_chat_seq(), max(1, quest_xp))]))
             pkts.append(cs.build_player_stats_sync_packet(session))
             qspec = QUEST_BY_SLUG.get(catalog_zone_slug(cs.zone_slug))
             reward_hint = ""
@@ -1497,7 +1579,14 @@ class TurbineHandshakeHandler:
                     completions=comps,
                     reward_claimed=0,
                 )
-                reward_hint = f" Return to {qspec.bestower_name} or type !reward to claim your end-reward!"
+                qr = lookup_quest_rules(qspec.name)
+                if qr is not None:
+                    fav = qr.favor * diff.favor_mult
+                    cs.patron_favor[qr.patron] = int(cs.patron_favor.get(qr.patron, 0)) + fav
+                    self._persist_character_meta(session, cs)
+                    reward_hint = f" +{fav} {qr.patron} favor! Return to {qspec.bestower_name} or type !reward to claim your end-reward!"
+                else:
+                    reward_hint = f" Return to {qspec.bestower_name} or type !reward to claim your end-reward!"
             pkts.append(
                 build_server_chat_packet(
                     session,
@@ -1621,13 +1710,55 @@ class TurbineHandshakeHandler:
                         runner = session.quest_runner
                         cs_q = session.combat_state
                         while cs_q.recent_kills:
-                            for qpkt in self._quest_emit(session, runner.on_kill(cs_q.recent_kills.pop(0).hex(), now)):
+                            kill_iid = cs_q.recent_kills.pop(0)
+                            for qpkt in self._quest_emit(session, runner.on_kill(kill_iid.hex(), now)):
                                 out.append((session.channel, session.endpoint, qpkt))
+                            rq = getattr(session, "reconstructed_quest", None)
+                            if rq is not None and not rq.finished:
+                                m_nm = cs_q.spawn_names.get(kill_iid[:8], (0, ""))[1]
+                                rev = rq.on_kill(m_nm)
+                                if rev:
+                                    from .protocol_ui_rpc import build_xp_popup_sub
+                                    from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+                                    if rev.xp_awarded > 0:
+                                        cs_q.xp += cs_q.scale_xp(rev.xp_awarded)
+                                        cs_q.check_level_ups()
+                                        out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, [build_xp_popup_sub(cs_q.next_chat_seq(), rev.xp_awarded)])))
+                                    if rev.favor_awarded > 0 and rev.patron:
+                                        cs_q.patron_favor[rev.patron] = int(cs_q.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                                        self._persist_character_meta(session, cs_q)
+                                    for ln in rev.messages:
+                                        out.append((session.channel, session.endpoint, build_server_chat_packet(session, ln, seq_u16=cs_q.next_chat_seq(), msg_counter=cs_q.next_msg_seq())))
                         for qpkt in self._quest_emit(session, runner.poll(now)):
                             out.append((session.channel, session.endpoint, qpkt))
                     except Exception as exc:  # never let a script stall the server tick
                         if not self.quiet:
                             print(f"  [ZONE:QUEST] Script error: {exc!r}")
+                elif getattr(session, "reconstructed_quest", None) is not None and session.combat_state.recent_kills:
+                    try:
+                        from .protocol_ui_rpc import build_xp_popup_sub
+                        from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+                        cs_q = session.combat_state
+                        rq = session.reconstructed_quest
+                        while cs_q.recent_kills:
+                            kill_iid = cs_q.recent_kills.pop(0)
+                            m_nm = cs_q.spawn_names.get(kill_iid[:8], (0, ""))[1]
+                            rev = rq.on_kill(m_nm)
+                            if rev:
+                                if rev.xp_awarded > 0:
+                                    cs_q.xp += cs_q.scale_xp(rev.xp_awarded)
+                                    cs_q.check_level_ups()
+                                    out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, [build_xp_popup_sub(cs_q.next_chat_seq(), rev.xp_awarded)])))
+                                if rev.favor_awarded > 0 and rev.patron:
+                                    cs_q.patron_favor[rev.patron] = int(cs_q.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                                    self._persist_character_meta(session, cs_q)
+                                for ln in rev.messages:
+                                    out.append((session.channel, session.endpoint, build_server_chat_packet(session, ln, seq_u16=cs_q.next_chat_seq(), msg_counter=cs_q.next_msg_seq())))
+                    except Exception as exc:
+                        if not self.quiet:
+                            print(f"  [ZONE:QUEST] Reconstructed quest error: {exc!r}")
             if (
                 session.channel == "zone"
                 and session.pending_npc_script
@@ -2018,6 +2149,7 @@ class TurbineHandshakeHandler:
                                 zone_slug=target_slug,
                                 initial_login=False,
                                 created_at=now_tp,
+                                difficulty=session.combat_state.difficulty if session.combat_state is not None else getattr(prev_t, "difficulty", "normal"),
                             )
                             with self._state_lock:
                                 self._prune_zone_transfers(now_tp)
@@ -2176,13 +2308,14 @@ class TurbineHandshakeHandler:
                             now_ts = time.time()
                             combat_st = session.combat_state
 
-                            def _trigger_zone_handoff(dest_slug: str, reason: str) -> None:
+                            def _trigger_zone_handoff(dest_slug: str, reason: str, difficulty: Optional[str] = None) -> None:
                                 prev_t = session.zone_transfer
                                 if prev_t is None:
                                     return
                                 if dest_slug == "the_grotto":
                                     # Portals/triggers into "the_grotto" mean the dungeon, not the start beach.
                                     dest_slug = GROTTO_DUNGEON_SLUG
+                                use_diff = difficulty or (combat_st.difficulty if combat_st is not None else getattr(prev_t, "difficulty", "normal"))
                                 new_token = secrets.token_bytes(8)
                                 new_transfer = PendingZoneTransfer(
                                     handoff_token=new_token,
@@ -2196,6 +2329,7 @@ class TurbineHandshakeHandler:
                                     zone_slug=dest_slug,
                                     initial_login=False,
                                     created_at=now_ts,
+                                    difficulty=use_diff,
                                 )
                                 with self._state_lock:
                                     self._prune_zone_transfers(now_ts)
@@ -2284,6 +2418,26 @@ class TurbineHandshakeHandler:
                                     if q_ev.dialogue or session.quest_runner.has_conversation():
                                         session.last_talk_iid = used_iid
                                     replies.extend(self._quest_emit(session, q_ev))
+                                if combat_st is not None and session.zone_transfer is not None:
+                                    u_name = combat_st.spawn_names.get(used_iid[:8], (0, ""))[1]
+                                    if "chest" in (u_name or "").lower() and combat_st.zone_slug != "the_grotto_dungeon":
+                                        replies.extend(combat_st.open_dynamic_chest(session, session.zone_transfer.char_iid, used_iid))
+                                    rq = getattr(session, "reconstructed_quest", None)
+                                    if rq is not None and not rq.finished and u_name:
+                                        rev = rq.on_interact(u_name)
+                                        if rev:
+                                            from .protocol_ui_rpc import build_xp_popup_sub
+                                            from .world_combat import pack_combat_sub_objects
+
+                                            if rev.xp_awarded > 0:
+                                                combat_st.xp += combat_st.scale_xp(rev.xp_awarded)
+                                                combat_st.check_level_ups()
+                                                replies.append(pack_combat_sub_objects(session, [build_xp_popup_sub(combat_st.next_chat_seq(), rev.xp_awarded)]))
+                                            if rev.favor_awarded > 0 and rev.patron:
+                                                combat_st.patron_favor[rev.patron] = int(combat_st.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                                                self._persist_character_meta(session, combat_st)
+                                            for ln in rev.messages:
+                                                replies.append(build_server_chat_packet(session, ln, seq_u16=combat_st.next_chat_seq(), msg_counter=combat_st.next_msg_seq()))
 
                             chest_take = False
                             if combat_st is not None and combat_st.zone_slug == "the_grotto_dungeon":
@@ -2514,6 +2668,36 @@ class TurbineHandshakeHandler:
                                             print(f"  [ZONE:BANK] C->S {rpc.name} ({len(rpc.payload)}B)")
                                         replies.extend(handle_bank_rpc(session, combat_st, rpc))
                                         handled = True
+                                    # Native Object Description (`0x8B26/0x0B -> 0x0D`) & Tooltip (`0x86CB/0x05 -> 0x04`)
+                                    elif combat_st is not None and (rpc.interface, rpc.method) == (0x8B26, 0x0B) and len(rpc.payload) >= 4:
+                                        from .protocol_ui_rpc import build_description_reply_sub
+
+                                        req_did = struct.unpack_from("<I", rpc.payload, 0)[0]
+                                        replies.append(pack_combat_sub_objects(session, [build_description_reply_sub(combat_st.next_chat_seq(), req_did)]))
+                                        handled = True
+                                    elif combat_st is not None and (rpc.interface, rpc.method) == (0x86CB, 0x05) and len(rpc.payload) >= 4:
+                                        from .protocol_ui_rpc import build_tooltip_reply_sub
+
+                                        req_did = struct.unpack_from("<I", rpc.payload, 0)[0]
+                                        replies.append(pack_combat_sub_objects(session, [build_tooltip_reply_sub(combat_st.next_chat_seq(), req_did)]))
+                                        handled = True
+                                    elif (rpc.interface, rpc.method) == (0x86AA, 0x04):
+                                        handled = True
+                                    # Take item from dynamic dungeon chest (`0x8412/0x33`)
+                                    elif (
+                                        combat_st is not None
+                                        and session.zone_transfer is not None
+                                        and (rpc.interface, rpc.method) == (0x8412, 0x33)
+                                        and len(rpc.payload) >= 8
+                                        and combat_st.active_chest_loot
+                                    ):
+                                        taken_pkts = combat_st.take_dynamic_chest_item(
+                                            session, session.zone_transfer.char_iid, rpc.payload[:8]
+                                        )
+                                        if taken_pkts:
+                                            replies.extend(taken_pkts)
+                                            self._persist_inventory(session, combat_st)
+                                            handled = True
                                     # Live drag-and-drop inventory / equipment move (`Container.move_item` 0x8412/0x11)
                                     elif (
                                         combat_st is not None
@@ -2541,6 +2725,8 @@ class TurbineHandshakeHandler:
                                                     )
                                                 )
                                                 mv_subs.append(build_rpc_sub_object(combat_st.next_chat_seq(), 0x83A1, 0x07, struct.pack("<I", 0x70003559)))
+                                            elif dest_slot in (0x40000008, 0x40004000) and session.zone_transfer is not None:
+                                                replies.extend(combat_st.equip_backpack_item(session, session.zone_transfer.char_iid, mv_iid[:8].hex()))
                                             elif dest_slot == SLOT_EQUIP_AMMO and session.zone_transfer is not None:
                                                 mv_subs.append(build_rpc_sub_object(combat_st.next_chat_seq(), 0x8B9C, 0x04, b"\x00\x00\x00\x00"))
                                                 mv_subs.extend(
@@ -2673,6 +2859,31 @@ class TurbineHandshakeHandler:
                                 from .ddo_world_flow import build_npc_dialogue_packets
 
                                 replies.extend(build_npc_dialogue_packets(session, session.zone_transfer, conv.npc_iid, body, combat_st))
+                                # Execute any side-effect action bound to a DynamicNpcConversation option click
+                                act_tag = getattr(conv, "last_action", None)
+                                if act_tag and combat_st is not None:
+                                    if act_tag == "open_bank":
+                                        replies.extend(self._bank_command(session, combat_st, "!bank open"))
+                                    elif act_tag == "open_shop":
+                                        replies.extend(self._vendor_command(session, combat_st, "!shop"))
+                                    elif act_tag == "repair":
+                                        replies.extend(self._vendor_command(session, combat_st, "!repair"))
+                                    elif act_tag == "heal_and_bind":
+                                        replies.extend(combat_st.build_rest_packets(session))
+                                        combat_st.bind_zone = combat_st.zone_slug
+                                        self._persist_character_meta(session, combat_st)
+                                    elif act_tag == "levelup":
+                                        from .chat_commands import dispatch_say_command
+
+                                        replies.extend(dispatch_say_command(self, session, combat_st, "!levelup"))
+                                    elif act_tag == "resetap":
+                                        from .chat_commands import dispatch_say_command
+
+                                        replies.extend(dispatch_say_command(self, session, combat_st, "!resetap"))
+                                    elif act_tag.startswith("bestow:"):
+                                        from .chat_commands import dispatch_say_command
+
+                                        replies.extend(dispatch_say_command(self, session, combat_st, f"!startquest {act_tag.split(':', 1)[1]}"))
                                 if body is None:
                                     session.npc_conversation = None
                                 sub_body = sub_body.replace(b"\x00\x01\x00\x73\x85\x08\x00\x00\x00", b"")
@@ -2779,8 +2990,19 @@ class TurbineHandshakeHandler:
                                                     f"  [ZONE:NPC] Queued Jeets' camp walk ({len(walk_entries)} packets)!"
                                                 )
 
-                            # 2e) Dungeon Entrance Confirm (`00 10 00 ad 86`) -> Live Zone Handoff into The Grotto!
-                            if b"\x00\x10\x00\xad\x86" in sub_body and session.zone_transfer is not None:
+                            # 2e) Dungeon Entrance Confirm (`00 10 00 ad 86`) -> Route to exact requested quest & difficulty!
+                            qe_idx = sub_body.find(b"\x00\x10\x00\xad\x86\x18\x00\x00\x00")
+                            if qe_idx != -1 and qe_idx + 33 <= len(sub_body) and session.zone_transfer is not None:
+                                from .protocol_ui_rpc import parse_quest_entrance_rpc
+
+                                parsed_qe = parse_quest_entrance_rpc(sub_body[qe_idx + 9 : qe_idx + 33])
+                                dest_slug = (parsed_qe or {}).get("zone_slug") or GROTTO_DUNGEON_SLUG
+                                dest_diff = (parsed_qe or {}).get("difficulty") or "normal"
+                                if combat_st is not None:
+                                    combat_st.difficulty = dest_diff
+                                    self._persist_character_meta(session, combat_st)
+                                _trigger_zone_handoff(dest_slug, f"Enter Dungeon (0x86AD, {dest_diff})", difficulty=dest_diff)
+                            elif b"\x00\x10\x00\xad\x86" in sub_body and session.zone_transfer is not None:
                                 _trigger_zone_handoff(GROTTO_DUNGEON_SLUG, "Enter Dungeon (0x86AD)")
 
                             # 2f) Local `/say` chat commands & Co-Op chat relay (delegated to chat_commands.py)
@@ -2995,6 +3217,7 @@ class TurbineHandshakeHandler:
                                 player_name=session.zone_transfer.char_name,
                                 class_did=getattr(session.zone_transfer, "class_did", 0x70000004),
                             )
+                            session.combat_state.difficulty = str(getattr(session.zone_transfer, "difficulty", "normal") or "normal")
                             from .server_settings import get_settings as _acct_settings
 
                             _st = _acct_settings(session.subscription or session.zone_transfer.subscription)

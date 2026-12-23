@@ -1,9 +1,12 @@
 """Modular in-game `/say` chat command dispatcher for DDO Offline.
 
 Separated from the low-level Turbine UDP framing loop (`turbine_protocol.py`) so
-gameplay commands (`!tp`, `!rest`, `!stats`, `!saves`, `!inv`, `!buffs`, `!bank`,
-`!shop`, `!quest`, `!reward`, `!claim`, `!levelup`, `!resetap`, `!places`, `!help`)
-are easy to maintain, extend, and unit test independently.
+gameplay commands (`!tp`, `!rest`, `!stats`, `!saves`, `!char`, `!difficulty`,
+`!pa`, `!precision`, `!block`, `!meta`, `!cleave`, `!trip`, `!sunder`, `!stun`,
+`!equip`, `!unequip`, `!skills`, `!trainskill`, `!feats`, `!trainfeat`, `!iconic`,
+`!inv`, `!buffs`, `!bank`, `!sharedbank`, `!shop`, `!repair`, `!quest`, `!startquest`,
+`!questlog`, `!favor`, `!reaper`, `!reward`, `!claim`, `!levelup`, `!resetap`,
+`!loot`, `!bind`, `!spawn`, `!places`, `!help`) are clean and testable independently.
 """
 
 from __future__ import annotations
@@ -64,11 +67,11 @@ def dispatch_say_command(
                 area_label = area_obj.name
         if resolved:
             if area_label:
-                say(f"[Zone] Entering {area_label} (from the game data: its map-note NPCs are placed; monsters aren't).")
+                say(f"[Zone] Entering {area_label} (from game data: NPCs placed; use !spawn to summon foes).")
             if trigger_zone_handoff is not None:
                 trigger_zone_handoff(resolved, f"In-game !tp {target_q!r}")
         else:
-            say(f"[Zone] Unknown zone {target_q!r}. Try: harbor, marketplace, korthos, grotto, jorasco, cannith, hall")
+            say(f"[Zone] Unknown zone {target_q!r}. Try: harbor, marketplace, korthos, grotto, crystal, sahuagin, hall")
         return replies
 
     if combat_st is None:
@@ -80,8 +83,170 @@ def dispatch_say_command(
         say(
             f"[Stats] {combat_st.player_name} Lv{combat_st.level} {combat_st.class_name} | "
             f"HP {combat_st.hp}/{combat_st.max_hp} SP {combat_st.sp}/{combat_st.max_sp} | "
-            f"XP {combat_st.xp} Gold {combat_st.gold} Kills {combat_st.kills}"
+            f"XP {combat_st.xp} Gold {combat_st.gold} Kills {combat_st.kills} Diff {combat_st.difficulty.title()}"
         )
+    elif low in ("!char", "/char", "!sheet", "/sheet"):
+        from .live_rules import parse_difficulty
+
+        diff = parse_difficulty(combat_st.difficulty)
+        ab_str = " ".join(f"{k}:{combat_st.effective_ability(k)}" for k in ("STR", "DEX", "CON", "INT", "WIS", "CHA"))
+        eq_str = ", ".join(f"{sl}={nm}" for sl, (_i, _d, nm) in combat_st.equipped_slots.items()) or combat_st.weapon_name
+        total_fav = sum(combat_st.patron_favor.values())
+        say(
+            f"[Sheet] {combat_st.player_name} | Lv{combat_st.level} {combat_st.class_name} | "
+            f"HP {combat_st.hp}/{combat_st.max_hp} SP {combat_st.sp}/{combat_st.max_sp} AC {combat_st.effective_ac()}"
+        )
+        say(
+            f"[Sheet] {ab_str} | Fort +{combat_st.saving_throw_bonus('fortitude')} "
+            f"Ref +{combat_st.saving_throw_bonus('reflex')} Will +{combat_st.saving_throw_bonus('will')}"
+        )
+        say(
+            f"[Sheet] Gear: {eq_str} | Difficulty: {diff.label} | Reaper: {combat_st.reaper_xp} XP ({combat_st.reaper_points} pts) | "
+            f"Favor: {total_fav} | Bind: {combat_st.bind_zone}"
+        )
+    elif low == "!difficulty" or low.startswith(("!difficulty ", "/difficulty ")):
+        from .live_rules import parse_difficulty
+
+        parts = say_text.split(None, 1)
+        if len(parts) < 2:
+            d = parse_difficulty(combat_st.difficulty)
+            say(f"[Difficulty] Current: {d.label} (HP x{d.hp_mult}, DMG x{d.dmg_mult}, XP x{d.xp_mult}, Favor x{d.favor_mult}). Set with !difficulty solo|casual|normal|hard|elite|r1..r10")
+        else:
+            d = parse_difficulty(parts[1])
+            combat_st.difficulty = d.key
+            if session.zone_transfer is not None:
+                session.zone_transfer.difficulty = d.key
+            handler._persist_character_meta(session, combat_st)
+            say(f"[Difficulty] Set to {d.label} (HP x{d.hp_mult}, DMG x{d.dmg_mult}, XP x{d.xp_mult}, Favor x{d.favor_mult}).")
+    elif low in ("!pa", "/pa", "!powerattack", "/powerattack"):
+        replies.extend(combat_st.toggle_power_attack(session))
+    elif low in ("!precision", "/precision"):
+        replies.extend(combat_st.toggle_precision(session))
+    elif low in ("!block", "/block"):
+        replies.extend(combat_st.toggle_blocking(session))
+    elif low == "!meta" or low.startswith(("!meta ", "/meta ")):
+        parts = say_text.split(None, 1)
+        replies.extend(combat_st.toggle_metamagic(session, parts[1] if len(parts) > 1 else ""))
+    elif low in ("!cleave", "/cleave", "!trip", "/trip", "!sunder", "/sunder", "!stun", "/stun"):
+        piid = session.zone_transfer.char_iid if session.zone_transfer is not None else b"\x00" * 8
+        replies.extend(combat_st.perform_tactical_attack(session, piid, low[1:], session.active_target_iid))
+    elif low.startswith(("!equip ", "/equip ")):
+        piid = session.zone_transfer.char_iid if session.zone_transfer is not None else b"\x00" * 8
+        replies.extend(combat_st.equip_backpack_item(session, piid, say_text.split(None, 1)[1].strip()))
+        handler._persist_inventory(session, combat_st)
+    elif low.startswith(("!unequip ", "/unequip ")):
+        piid = session.zone_transfer.char_iid if session.zone_transfer is not None else b"\x00" * 8
+        replies.extend(combat_st.unequip_slot(session, piid, say_text.split(None, 1)[1].strip()))
+        handler._persist_inventory(session, combat_st)
+    elif low in ("!skills", "/skills"):
+        from .skills import ALL_SKILLS, compute_skill_bonus
+
+        parts = []
+        for sk, (lbl, ab, _un) in ALL_SKILLS.items():
+            bon = compute_skill_bonus(
+                sk, combat_st.class_name, combat_st.level, combat_st.effective_ability(ab),
+                custom_ranks=combat_st.trained_skills or None,
+            )
+            if bon is not None:
+                parts.append(f"{lbl}:+{bon}")
+        say("[Skills] " + " | ".join(parts))
+    elif low.startswith(("!trainskill ", "/trainskill ")):
+        from .skills import ALL_SKILLS, normalize_skill_key
+
+        sk = normalize_skill_key(say_text.split(None, 1)[1].strip())
+        if sk is None:
+            say("[Skills] Unknown skill. Try: disable device, open lock, search, spot, tumble, haggle, umd.")
+        else:
+            cur = int(combat_st.trained_skills.get(sk, 0))
+            cap = combat_st.level + 3
+            combat_st.trained_skills[sk] = min(cap, cur + 1)
+            handler._persist_character_meta(session, combat_st)
+            say(f"[Skills] Trained {ALL_SKILLS[sk][0]} to rank {combat_st.trained_skills[sk]}/{cap}.")
+    elif low in ("!feats", "/feats"):
+        fstr = ", ".join(combat_st.trained_feats) or "none (use !trainfeat <name>)"
+        say(f"[Feats] {fstr}")
+    elif low.startswith(("!trainfeat ", "/trainfeat ")):
+        fname = say_text.split(None, 1)[1].strip()
+        if fname and fname not in combat_st.trained_feats:
+            combat_st.trained_feats.append(fname)
+            handler._persist_character_meta(session, combat_st)
+            say(f"[Feats] Trained feat: {fname} ({len(combat_st.trained_feats)} total).")
+        else:
+            say(f"[Feats] Already trained or invalid feat {fname!r}.")
+    elif low in ("!iconic", "/iconic"):
+        from .live_rules import EPIC_XP_TABLE, ICONIC_RACES
+
+        if combat_st.level < 15:
+            combat_st.xp = max(combat_st.xp, EPIC_XP_TABLE[14])
+            combat_st.check_level_ups()
+            combat_st.gold += 5000
+            if session.zone_transfer is not None:
+                update_roster_progress(session.zone_transfer.char_iid, combat_st.level, combat_st.xp, combat_st.gold)
+            replies.append(combat_st.build_player_stats_sync_packet(session))
+            say(f"[Iconic] Advanced to Level {combat_st.level} with +5000 gp starter grant! Iconic races: {', '.join(sorted(ICONIC_RACES)[:5])}...")
+        else:
+            say(f"[Iconic] Already Level {combat_st.level}.")
+    elif low in ("!reaper", "/reaper"):
+        from .live_rules import reaper_hp_bonus
+
+        say(
+            f"[Reaper] {combat_st.reaper_xp} RXP | {combat_st.reaper_points} Reaper Point(s) | "
+            f"+{reaper_hp_bonus(combat_st.reaper_points)} Reaper HP bonus | "
+            f"Enable Reaper via !difficulty r1..r10."
+        )
+    elif low in ("!favor", "/favor"):
+        if not combat_st.patron_favor:
+            say("[Favor] No patron favor earned yet. Complete quests to earn favor!")
+        else:
+            lines = ", ".join(f"{p}: {v}" for p, v in sorted(combat_st.patron_favor.items()))
+            say(f"[Favor] Total {sum(combat_st.patron_favor.values())} | {lines}")
+    elif low in ("!bind", "/bind"):
+        combat_st.bind_zone = combat_st.zone_slug
+        handler._persist_character_meta(session, combat_st)
+        say(f"[Spirit Binder] Bound your soul to {combat_st.zone_slug.replace('_', ' ').title()}.")
+    elif low in ("!loot", "/loot"):
+        piid = session.zone_transfer.char_iid if session.zone_transfer is not None else b"\x00" * 8
+        replies.extend(combat_st.loot_all_dynamic_chest(session, piid))
+        handler._persist_inventory(session, combat_st)
+    elif low == "!spawn" or low.startswith(("!spawn ", "/spawn ")):
+        parts = say_text.split(None, 1)
+        mname = parts[1].strip() if len(parts) > 1 else "Sahuagin Warrior"
+        mob = combat_st.spawn_practice_monster(session, mname)
+        say(
+            f"[Spawn] Summoned {mob.name} ({mob.creature_type}, HP {mob.max_hp}, AC {mob.ac}"
+            + (f", DR {mob.dr}/{mob.dr_bypass}" if mob.dr else "")
+            + ")."
+        )
+    elif low.startswith(("!startquest ", "/startquest ")):
+        from .quest_engine import ReconstructedQuestRunner, find_reconstructed_quest
+
+        qname = say_text.split(None, 1)[1].strip()
+        spec = find_reconstructed_quest(qname)
+        if spec is None:
+            say(f"[Quest] Could not find quest matching {qname!r}.")
+        else:
+            runner = ReconstructedQuestRunner(spec=spec, difficulty=combat_st.difficulty)
+            session.reconstructed_quest = runner
+            ev = runner.start_event()
+            for ln in ev.messages:
+                say(ln)
+    elif low in ("!questlog", "/questlog"):
+        if getattr(session, "reconstructed_quest", None) is not None:
+            for ln in session.reconstructed_quest.status_lines():
+                say(ln)
+        if session.zone_transfer is not None:
+            from .ddo_login_flow import load_character_quests
+            from .quest_rewards import QUEST_BY_DID
+
+            qrows = load_character_quests(session.zone_transfer.char_iid)
+            if qrows:
+                st_names = {0: "Invalid", 1: "Underway", 2: "Failed", 3: "Completed"}
+                for qdid, row in qrows.items():
+                    qspec = QUEST_BY_DID.get(qdid)
+                    qlabel = qspec.name if qspec else f"Quest 0x{qdid:08X}"
+                    say(f"  - {qlabel}: {st_names.get(row['status'], '?')} (completions: {row['completions']})")
+            elif getattr(session, "reconstructed_quest", None) is None:
+                say("[Quest Log] No quests recorded yet. Try !startquest Misery's Peak or talk to a quest giver!")
     elif low == "!mark" or low.startswith("!mark "):
         note = say_text[5:].strip() or "mark"
         if handler.marker_writer is not None:
@@ -89,9 +254,12 @@ def dispatch_say_command(
         if not handler.quiet:
             print(f"  [MARK] {note}")
         say(f"[Offline] Marked the capture log: {note}")
-    elif low == "!shop" or low.startswith("!buy ") or low.startswith("!sell "):
+    elif low in ("!shop", "!repair", "/repair") or low.startswith(("!buy ", "!sell ")):
         replies.extend(handler._vendor_command(session, combat_st, say_text))
-    elif low in ("!bank", "/bank", "!bank open", "/bank open") or low.startswith(("!deposit ", "/deposit ", "!withdraw ", "/withdraw ")):
+    elif (
+        low in ("!bank", "/bank", "!bank open", "/bank open", "!sharedbank", "/sharedbank")
+        or low.startswith(("!deposit ", "/deposit ", "!withdraw ", "/withdraw ", "!sdeposit ", "/sdeposit ", "!swithdraw ", "/swithdraw "))
+    ):
         replies.extend(handler._bank_command(session, combat_st, say_text))
     elif low in ("!reward", "/reward") and session.zone_transfer is not None:
         from .ddo_login_flow import load_character_quests
@@ -158,12 +326,13 @@ def dispatch_say_command(
         for line in combat_st.buff_lines():
             say(line)
     elif low in ("!quest", "/quest"):
-        q_msg = (
-            f"[Quest] {session.quest_runner.status()}"
-            if session.quest_runner is not None
-            else f"[Quest] No active scripted quest in {combat_st.zone_slug}."
-        )
-        say(q_msg)
+        if getattr(session, "reconstructed_quest", None) is not None:
+            for ln in session.reconstructed_quest.status_lines():
+                say(ln)
+        elif session.quest_runner is not None:
+            say(f"[Quest] {session.quest_runner.status()}")
+        else:
+            say(f"[Quest] No active scripted quest in {combat_st.zone_slug}. Try !startquest <name>.")
     elif low in ("!sneak", "/sneak", "!stealth", "/stealth"):
         replies.extend(combat_st.toggle_stealth(session))
     elif low in ("!defensive", "/defensive"):
@@ -181,15 +350,13 @@ def dispatch_say_command(
             handler._persist_inventory(session, combat_st)
         say("[Inventory] Backpack sorted alphabetically.")
     elif low in ("!help", "/help"):
-        say(
-            "[Offline] Character: !stats | !saves | !buffs | !sneak | !defensive | !search | !rest | !levelup | !resetap"
-        )
-        say(
-            "[Offline] World & Gear: !inv | !sort | !bank [open] | !deposit | !withdraw | !shop | !buy | !sell | !quest | !reward | !claim | !places | !tp <zone> | !zones"
-        )
+        say("[Offline] Character: !char | !stats | !saves | !skills | !trainskill | !feats | !trainfeat | !levelup | !resetap | !iconic")
+        say("[Offline] Combat: !pa | !precision | !block | !sneak | !defensive | !meta | !cleave | !trip | !sunder | !stun | !buffs | !rest | !spawn")
+        say("[Offline] Gear & Bank: !inv | !equip | !unequip | !sort | !loot | !bank | !sharedbank | !deposit | !withdraw | !sdeposit | !swithdraw | !shop | !buy | !sell | !repair")
+        say("[Offline] Quests & World: !difficulty | !quest | !startquest | !questlog | !favor | !reaper | !reward | !claim | !bind | !places | !tp <zone> | !zones")
     elif low in ("!zones", "/zones"):
         say(
-            "[Zones] !tp shore | grotto | korthos | harbor | marketplace | jorasco | kundarak | "
-            "cannith | deneith | phiarlan | inspired | gatekeepers | hall"
+            "[Zones] !tp shore | grotto | korthos | heyton | storehouse | crystal | collaborator | sahuagin | "
+            "harbor | marketplace | jorasco | kundarak | cannith | deneith | phiarlan | inspired | gatekeepers | hall"
         )
     return replies

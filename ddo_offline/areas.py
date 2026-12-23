@@ -200,6 +200,24 @@ def area_places_summary(area_did: int, limit: int = 12) -> list[str]:
     return lines
 
 
+def area_encounter_spots(area_did: int, limit: int = 12) -> list[dict]:
+    """Return encounter / landmark points in `area_did` from the `0x0E000006` world places table."""
+    from . import npc_places
+
+    people = npc_places.npcs_in_area(npc_places.catalog(), area_did)
+    return [
+        {
+            "name": p.name,
+            "template": p.template,
+            "x": p.x,
+            "y": p.y,
+            "z": p.z,
+            "room": p.room,
+        }
+        for p in people[:limit]
+    ]
+
+
 def _piece_iid(h: bytes) -> Optional[bytes]:
     """The object a stream piece is about, or None for the player's own channels/UI messages."""
     if len(h) >= 14 and h[0] == 0x04 and h[1] in (0x00, 0x04) and h[2] != 0x40:

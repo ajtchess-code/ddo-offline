@@ -458,6 +458,7 @@ class PendingZoneTransfer:
     zone_slug: str = "the_grotto"
     initial_login: bool = True
     created_at: float = 0.0
+    difficulty: str = "normal"
 
 
 _STREAM_CACHE: dict[str, list[dict]] = {}
@@ -1688,6 +1689,14 @@ _ZONE_SHORT_ALIASES: dict[str, str] = {
     "heyton": "heyton_s_rest",
     "heytons": "heyton_s_rest",
     "storehouse": "the_storehouse_s_secret",
+    "crystal": "the_cannith_crystal",
+    "cannith_crystal": "the_cannith_crystal",
+    "collaborator": "the_collaborator",
+    "sahuagin": "stopping_the_sahuagin",
+    "stopping": "stopping_the_sahuagin",
+    "wavecrest": "the_wavecrest_tavern",
+    "island": "korthos_island",
+    "korthos_island": "korthos_island",
     "dinghy": "the_leaky_dinghy",
     "tavern": "the_leaky_dinghy",
 }

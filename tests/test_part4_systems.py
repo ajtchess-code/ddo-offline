@@ -322,9 +322,9 @@ class TestPart4OfflineSystems(unittest.TestCase):
         assert session.zone_transfer is not None
         player_iid = session.zone_transfer.char_iid
 
-        # Player saving throws & spell DC
-        self.assertGreaterEqual(cs.saving_throw_bonus("fortitude", now=100.0), 4)
-        self.assertGreaterEqual(cs.saving_throw_bonus("reflex", now=100.0), 4)
+        # Player saving throws (authentic DDO Wizard Lv4: Poor base +1 + CON/DEX +2 = +3) & spell DC
+        self.assertEqual(cs.saving_throw_bonus("fortitude", now=100.0), 3)
+        self.assertEqual(cs.saving_throw_bonus("reflex", now=100.0), 3)
         self.assertEqual(cs.spell_dc(spell_level=3, now=100.0), 17)  # 10 + 3 + 4 (INT 18)
 
         # Spawn 3 monsters: 2 within Fireball radius (10m), 1 far away (50m)
