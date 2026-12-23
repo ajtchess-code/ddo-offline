@@ -48,7 +48,7 @@ from .water import (
 from .ddo_world_flow import build_entity_move_53, catalog_zone_slug, inspect_zone_stream_state, is_shipwreck_shore_slug, pack_world_packet
 from .turbine_protocol import ACTION_DATA, TurbineSession, turbine_server_time
 from .character_service import HEROIC_XP_TABLE
-from . import rules
+from . import monster_ai, rules
 from .wire_properties import (
     CLASS_DID_INFO,
     encode_packed_uint,
@@ -295,6 +295,7 @@ MONSTER_SWING_SEC = 2.0        # time between a monster's attacks once it is fig
 MONSTER_FIRST_SWING_SEC = 1.0  # delay before its first attack after you engage it
 MONSTER_LEASH_SEC = 20.0       # gives up (and heals) after this long without being hit
 MONSTER_LEASH_DIST = 35.0      # ...or when you run this far from where it spawned
+MONSTER_RETURN_TIMEOUT_SEC = 15.0  # a monster walking home that hasn't arrived by then snaps there
 
 # Base attack bonus progression by class (DDO / D&D 3.5): full, 3/4, 1/2 per level
 _FULL_BAB = {"Fighter", "Paladin", "Barbarian", "Ranger"}
@@ -822,6 +823,15 @@ _CC_SPELL_TABLE: tuple[tuple[str, str, tuple[str, str, int, float]], ...] = (
 )
 
 
+# Story NPCs whose templates say they attack players, but who must never be treated as monsters.
+_STORY_NPC_DIDS = frozenset({0x7000B90A, 0x7000B954})  # Jeets Shimis, Talbron
+
+
+def _is_friendly_name(name: str) -> bool:
+    low = (name or "").lower()
+    return any(w in low for w in _NON_HOSTILE_WORDS) and not any(w in low for w in _HOSTILE_WORDS)
+
+
 def _match_aoe_spell(spell_name: str) -> Optional[tuple[float, str, Optional[tuple[str, str, int, float]]]]:
     low = (spell_name or "").lower()
     for needle, radius, save_kind, debuff in _AOE_SPELL_TABLE:
@@ -880,6 +890,24 @@ class LiveMonster:
     ref_save: Optional[int] = None
     will_save: Optional[int] = None
     dots: dict[str, tuple[str, int, float, float]] = field(default_factory=dict)
+    # What its template says it can do (see monster_ai): fighting role, innate attack dice, usable
+    # spells, and resistances.
+    level: int = 1
+    role: str = "melee"  # melee | ranged | caster
+    attacks: tuple = ()
+    damage_bonus: int = 0
+    spells: tuple = ()  # SpellInfo of its usable spells (casters)
+    energy_resist: dict[str, int] = field(default_factory=dict)
+    prr: int = 0
+    mrr: int = 0
+    # Walking back to its post after giving up (instead of snapping there).
+    returning: bool = False
+    return_started: float = 0.0
+    # A blow or missile on its way: lands at `strike_due` (0 = none).
+    strike_due: float = 0.0
+    strike_ranged: bool = False
+    steer_side: int = 1
+    spell_ready_ts: float = 0.0
 
     def apply_debuff(self, name: str, kind: str, magnitude: int, duration_sec: float, now: float) -> StatusEffect:
         eff = StatusEffect(name=name, kind=kind, magnitude=magnitude, expires_at=now + duration_sec)
@@ -1100,9 +1128,17 @@ class LiveZoneCombatState:
     tactical_cooldowns: dict[str, float] = field(default_factory=dict)
     spotted_hazards: set[bytes] = field(default_factory=set)
     triggered_traps: dict[bytes, float] = field(default_factory=dict)
-    proximity_aggro_enabled: bool = False
     pending_fall_damage: int = 0
     pending_fall_height: float = 0.0
+    # Objects the client was actually sent in this zone's stream (monsters that can notice you).
+    streamed_iids: set = field(default_factory=set)
+    player_iid: bytes = b""
+    # Per-account server settings (PANEL): proximity aggro, and the current game's hit-chance formula.
+    monster_aggro: bool = True
+    modern_hit_chance: bool = False
+    # Physical / magical resistance ratings against monster attacks and spells.
+    prr: int = 0
+    mrr: int = 0
 
     def alloc_effect_id(self) -> int:
         eid = self.next_effect_id
@@ -2138,8 +2174,11 @@ class LiveZoneCombatState:
         from .cellmesh import zone_dungeon
 
         st.dungeon = zone_dungeon(zone_slug, st.cell_id, [(x, y, z) for _r, x, y, z in st.path_samples])
+        try:
+            st.populate_monsters()
+        except Exception:
+            pass  # monsters are still created on first attack
         st.assign_patrols(getattr(st.dungeon, "patrols", None) or [])
-        st.proximity_aggro_enabled = catalog_zone_slug(zone_slug) not in _SAFE_HUB_ZONES
         return st
 
     def assign_patrols(self, routes: list[list[tuple[float, float, float]]]) -> int:
@@ -2813,6 +2852,7 @@ class LiveZoneCombatState:
         # zone, whose static objects can carry another instance byte (the beach: 0x3f vs 0x57 in the
         # stream we send), so take each object's weenie from the stream itself.
         stream_dids, stream_positions = _stream_spawn_data(self.zone_slug)
+        self.streamed_iids = set(stream_dids)
         shore_guide = None
         for iid_b, did in stream_dids.items():
             self.spawn_names.setdefault(iid_b, (did, ""))
@@ -2822,7 +2862,7 @@ class LiveZoneCombatState:
             from .shore_escort import TALBRON_DID, TALBRON_IID
 
             shore_guide = TALBRON_IID
-            self.quest_friendly.update(iid for iid, did in stream_dids.items() if did == TALBRON_DID)
+            self.quest_friendly.update(iid for iid, did in stream_dids.items() if did in (TALBRON_DID, 0x7000B90A))
         if not db_path.exists():
             return
         conn = sqlite3.connect(str(db_path))
@@ -2860,6 +2900,8 @@ class LiveZoneCombatState:
         # Do not attack friendly NPCs / doors / shrines!
         if any(w in low for w in _NON_HOSTILE_WORDS) and not any(w in low for w in _HOSTILE_WORDS):
             return None
+        if did in _STORY_NPC_DIDS:
+            return None
         from .live_rules import classify_monster_traits, parse_difficulty
         from .templates import monster_for
 
@@ -2867,7 +2909,8 @@ class LiveZoneCombatState:
         real = monster_for(did, clean_name)
         if real is not None:
             # The object's own template (client_gamelogic.dat): real name, hostility, HP and challenge.
-            if not real.hostile:
+            if not real.hostile or _is_friendly_name(real.name):
+                # Story NPCs (Jeets, Talbron) are marked as attacking players in their templates.
                 return None
             rname = real.name or clean_name
             traits = classify_monster_traits(rname, real.level)
@@ -2897,7 +2940,11 @@ class LiveZoneCombatState:
                 fort_save=real.fort + diff.save_mod,
                 ref_save=real.reflex + diff.save_mod,
                 will_save=real.will + diff.save_mod,
+                level=max(1, real.level),
+                damage_bonus=real.damage_bonus,
             )
+            if real.kit is not None:
+                self._apply_kit(mob, real.kit)
             self.monsters[target_iid] = mob
             return mob
         # Assign authentic low-level DDO stats based on creature type
@@ -2939,6 +2986,61 @@ class LiveZoneCombatState:
         )
         self.monsters[target_iid] = mob
         return mob
+
+    def _apply_kit(self, mob: LiveMonster, kit) -> None:
+        """Give `mob` the attacks, spells and resistances its template declares (monster_ai.MonsterKit).
+
+        A caster whose spells can't be read from the client data fights as ranged (if it has a
+        missile) or melee, rather than standing back with nothing to cast."""
+        mob.attacks = tuple(kit.attacks)
+        mob.spell_resistance = max(mob.spell_resistance, int(kit.spell_resistance))
+        mob.energy_resist = dict(kit.energy_resist)
+        mob.prr, mob.mrr = int(kit.prr), int(kit.mrr)
+        role = kit.role
+        if kit.spells:
+            from .spells import spell_info
+
+            usable = []
+            for did in kit.spells[:12]:
+                try:
+                    info = spell_info(did)
+                except Exception:
+                    info = None
+                if info is not None and info.dice:
+                    usable.append(info)
+            mob.spells = tuple(usable)
+            if not any(sp.harmful for sp in usable):
+                role = "ranged" if kit.missile_did else "melee"
+        mob.role = role
+
+    def populate_monsters(self) -> int:
+        """Create every hostile monster the client was sent in this zone's stream, up front.
+
+        Monsters used to exist only once you attacked them, so they couldn't notice you first, and
+        patrol routes (assigned at zone load) found nobody to walk them. Only objects whose own
+        template says they are hostile creatures are created here; anything else still waits until
+        it is attacked."""
+        from .templates import WEENIE_TYPE_MONSTER, monster_for
+
+        made = 0
+        for iid in sorted(self.streamed_iids):
+            if iid in self.monsters or iid in self.quest_friendly or iid not in self.spawn_pos:
+                continue
+            did, raw_name = self.spawn_names.get(iid, (0, ""))
+            if not did:
+                continue
+            try:
+                real = monster_for(did, (raw_name or "").split("[")[0].strip())
+            except Exception:
+                real = None
+            # Only real creatures (WeenieType 65615): NPC templates can carry NPC_AttackPlayers too.
+            if real is None or not real.hostile or real.weenie_type != WEENIE_TYPE_MONSTER:
+                continue
+            if did in _STORY_NPC_DIDS or _is_friendly_name(real.name) or _is_friendly_name(raw_name):
+                continue
+            if self._get_or_create_monster(iid) is not None:
+                made += 1
+        return made
 
     def build_player_stats_sync_packet(self, session: TurbineSession) -> bytes:
         """Build a live `04 40 ... 5f` packet syncing the character's REAL abilities, HP, and SP!"""
@@ -3148,6 +3250,7 @@ class LiveZoneCombatState:
 
     def _engage(self, mob: LiveMonster, now: float) -> None:
         mob.last_player_hit_ts = now
+        mob.returning = False
         if not mob.engaged:
             mob.engaged = True
             mob.next_swing_ts = now + MONSTER_FIRST_SWING_SEC
@@ -3811,6 +3914,8 @@ class LiveZoneCombatState:
         """
         if not target_iid or len(target_iid) != 8 or target_iid in (bytes(8), player_iid):
             target_iid = None
+        if player_iid and len(player_iid) >= 8 and player_iid[:8] != bytes(8):
+            self.player_iid = bytes(player_iid[:8])
         now = time.time()
         if (now - self.last_attack_ts) < 0.65 and rng is None:
             return []
@@ -3907,12 +4012,22 @@ class LiveZoneCombatState:
         verb = "shoot at" if ranged else "swing at"
 
         mob_ac = mob.effective_ac(now)
-        if d20 == 1 or (d20 != 20 and total_atk < mob_ac):
+        if self.modern_hit_chance:
+            chance = round(monster_ai.modern_hit_chance(atk, mob_ac) * 100)
+            pct = r.randint(1, 100)
+            hit = pct <= chance
+            roll_text = f"{chance}% to hit vs AC {mob_ac}, rolled {pct}"
+            hit_text = roll_text
+        else:
+            hit = d20 == 20 or (d20 != 1 and total_atk >= mob_ac)
+            roll_text = f"Roll {d20}+{atk}={total_atk} vs AC {mob_ac}"
+            hit_text = f"Roll {d20}+{atk}={total_atk}"
+        if not hit:
             subs.append(
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Combat] You {verb} {mob.name} (Roll {d20}+{atk}={total_atk} vs AC {mob_ac}): Miss!",
+                    f"[Combat] You {verb} {mob.name} ({roll_text}): Miss!",
                 )
             )
             return [pack_combat_sub_objects(session, subs)]
@@ -3942,7 +4057,6 @@ class LiveZoneCombatState:
                 if eff_fort == 0 or r.randint(1, 100) > eff_fort:
                     sneak_bonus = sum(r.randint(1, 6) for _ in range(dice_n))
         dmg += sneak_bonus
-
         dr_note = ""
         if mob.dr > 0:
             ir = lookup_item_rules(self.weapon_name)
@@ -3954,7 +4068,7 @@ class LiveZoneCombatState:
                 dmg = max(1, dmg - blocked)
                 if blocked > 0:
                     dr_note = f" [{blocked} DR/{mob.dr_bypass}]"
-
+        dmg = rules.mitigate(dmg, mob.prr)
         mob.hp = max(0, mob.hp - dmg)
         crit_tag = f" CRITICAL HIT (x{crit_mult})!" if crit else (" [Fortified]" if fort_blocked else "")
         helpless_tag = " [Helpless +50%]" if helpless else ""
@@ -3972,7 +4086,7 @@ class LiveZoneCombatState:
                 self.next_chat_seq(),
                 self.next_msg_seq(),
                 f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag}{helpless_tag}{sneak_tag}{dr_note} "
-                f"(Roll {d20}+{atk}={total_atk}, HP {mob.hp}/{mob.max_hp})",
+                f"({hit_text}, HP {mob.hp}/{mob.max_hp})",
             )
         )
         # Two-Weapon Fighting off-hand swing when weapon2 is an off-hand weapon (not a shield)
@@ -4061,25 +4175,18 @@ class LiveZoneCombatState:
                 subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_DEATH_LIFE_STATE, b"\x00\x03"))
                 return [pack_combat_sub_objects(session, subs)]
 
-        # Proximity aggro in dungeons (stealth reduces detection radius from 11m to 3.5m)
-        if self.proximity_aggro_enabled and catalog_zone_slug(self.zone_slug) not in _SAFE_HUB_ZONES:
-            aggro_r = 3.5 if self.stealth_active else 11.0
-            for mob in list(self.monsters.values()):
-                if not mob.alive or mob.engaged:
-                    continue
-                mpos = mob.pos or mob.home
-                if mpos is not None and math.hypot(self.pos_x - mpos[0], self.pos_y - mpos[1]) <= aggro_r:
-                    self._engage(mob, now)
-                    for ally in list(self.monsters.values()):
-                        if ally.alive and not ally.engaged and ally is not mob:
-                            apos = ally.pos or ally.home
-                            if apos is not None and math.hypot(mpos[0] - apos[0], mpos[1] - apos[1]) <= 7.0:
-                                self._engage(ally, now)
-
         was_fighting = any(m.alive and m.engaged for m in self.monsters.values())
+        # The Shipwreck Shore intro is scripted (Jeets, his weapons, Talbron's escort): its monsters
+        # only fight when you attack them, as before.
+        if self.monster_aggro and not is_shipwreck_shore_slug(self.zone_slug):
+            subs.extend(self._proximity_aggro(session, now))
         for mob in list(self.monsters.values()):
+            if self.life_state != LIFE_ALIVE:
+                break  # a blow this tick killed you; every monster has already reset
+            if not mob.alive:
+                continue
             # Tick Damage-over-Time effects on alive monsters
-            if mob.alive and mob.dots:
+            if mob.dots:
                 for dname, (dtype, ddmg, next_t, exp_t) in list(mob.dots.items()):
                     if now >= next_t and mob.alive:
                         mob.hp = max(0, mob.hp - ddmg)
@@ -4102,12 +4209,15 @@ class LiveZoneCombatState:
                         mob.dots.pop(dname, None)
                 if not mob.alive:
                     continue
-            if mob.alive and not mob.engaged and mob.patrol:
+            if mob.returning:
+                self._return_step(mob, now, subs)
+                continue
+            if not mob.engaged and mob.patrol:
                 near = mob.pos is None or math.hypot(self.pos_x - mob.pos[0], self.pos_y - mob.pos[1]) < 120.0
                 if near:
                     self._patrol_step(mob, now, subs)
                 continue
-            if not (mob.alive and mob.engaged):
+            if not mob.engaged:
                 continue
             far = False
             if mob.home is not None:
@@ -4117,9 +4227,10 @@ class LiveZoneCombatState:
                 continue
             mob.prune_debuffs(now)
             if mob.is_incapacitated(now):
+                mob.strike_due = 0.0  # a held or webbed monster's swing never lands
                 continue
-            # Caster monster AI: lob a ranged spell every ~6s
-            if mob.is_caster and now >= mob.next_spell_ts:
+            # Fallback caster monster AI when no decoded template spell list exists
+            if mob.is_caster and not mob.spells and now >= mob.next_spell_ts:
                 mob.next_spell_ts = now + 6.0
                 from .live_rules import class_has_evasion
 
@@ -4151,12 +4262,15 @@ class LiveZoneCombatState:
                     self.dead_until = now + DEATH_RELEASE_SEC
                     subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_DEATH_LIFE_STATE, b"\x00\x03"))
                     break
-            in_reach = True
-            if mob.home is not None:
-                in_reach = self._chase_step(mob, now, subs)
-            if in_reach and now >= mob.next_swing_ts:
+            if mob.strike_due and now >= mob.strike_due:
+                mob.strike_due = 0.0
+                subs.extend(self._land_strike(mob, r))
+                if self.life_state != LIFE_ALIVE:
+                    break
+            in_reach = self._combat_move(mob, now, subs)
+            if in_reach and now >= mob.next_swing_ts and not mob.strike_due:
                 mob.next_swing_ts = now + MONSTER_SWING_SEC
-                subs.extend(self._monster_counter_attack(mob, r))
+                subs.extend(self._start_monster_action(mob, now, r))
         if was_fighting and not any(m.alive and m.engaged for m in self.monsters.values()):
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"))
 
@@ -4262,14 +4376,96 @@ class LiveZoneCombatState:
         mob.last_move_ts = now
         subs.append(self._mob_move_sub(mob, dx / dist * MONSTER_WALK_SPEED, dy / dist * MONSTER_WALK_SPEED))
 
+    # ---- monster movement: steering around walls and each other, on the real floor
+
+    def _mob_blocked(self, x0: float, y0: float, x1: float, y1: float, z: float) -> bool:
+        """Would a monster walking (x0, y0) -> (x1, y1) go through a dungeon wall or off its floor?"""
+        if self.dungeon is None or (self.cell_id & 0xFF) != 0x5F:
+            return False
+        dx, dy = x1 - x0, y1 - y0
+        try:
+            cdx, cdy = self.dungeon.clip_move(x0, y0, z, dx, dy)  # type: ignore[attr-defined]
+        except Exception:
+            return False
+        return abs(cdx - dx) > 1e-6 or abs(cdy - dy) > 1e-6
+
+    def _mob_ground(self, x: float, y: float, z: float) -> float:
+        """Floor height for a monster at (x, y): the zone's real ground when loaded (dungeon rooms or
+        terrain), else your own height as before."""
+        try:
+            real = self._terrain_ground(x, y, z)
+        except Exception:
+            real = None
+        if real is not None:
+            return z + max(-1.5, min(1.5, real - z))
+        return self.pos_z
+
+    def _line_of_sight(self, a, b) -> bool:
+        """Can a monster at `a` see `b` (x, y, z)? Dungeon walls block; anywhere else it can."""
+        if self.dungeon is None or (self.cell_id & 0xFF) != 0x5F:
+            return True
+        floor = getattr(self.dungeon, "floor", None)
+        if floor is None:
+            return True
+        z = min(float(a[2]), float(b[2]))
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        steps = max(1, math.ceil(length / 3.0))
+        try:
+            for i in range(steps):
+                f0, f1 = i / steps, (i + 1) / steps
+                if floor.wall_between(
+                    a[0] + (b[0] - a[0]) * f0, a[1] + (b[1] - a[1]) * f0,
+                    a[0] + (b[0] - a[0]) * f1, a[1] + (b[1] - a[1]) * f1,
+                    z, reach=0.0,
+                ):
+                    return False
+        except Exception:
+            return True
+        return True
+
+    def _advance_mob(self, mob: LiveMonster, tx: float, ty: float, travel: float) -> tuple[float, float]:
+        """Move `mob` up to `travel` metres toward (tx, ty), steering round walls and other monsters.
+        Returns the unit direction it moved (or wanted to, when stuck)."""
+        assert mob.pos is not None
+        x, y, z = mob.pos
+        dx, dy = tx - x, ty - y
+        dist = math.hypot(dx, dy)
+        if dist < 1e-6:
+            return 0.0, 0.0
+        ux, uy = dx / dist, dy / dist
+        if travel <= 0.0:
+            return ux, uy
+        others = [
+            (m.pos[0], m.pos[1]) for m in self.monsters.values() if m is not mob and m.alive and m.pos is not None
+        ]
+        step = monster_ai.steer(
+            x, y, tx, ty, travel, lambda a, b, c, d: self._mob_blocked(a, b, c, d, z), others, mob.steer_side
+        )
+        if step is None:
+            return ux, uy  # boxed in: stay put this update
+        nx, ny, turn = step
+        if turn:
+            mob.steer_side = turn
+        moved = math.hypot(nx - x, ny - y)
+        mob.pos[0], mob.pos[1] = nx, ny
+        mob.pos[2] = self._mob_ground(nx, ny, z)
+        return ((nx - x) / moved, (ny - y) / moved) if moved > 1e-6 else (ux, uy)
+
+    def _combat_move(self, mob: LiveMonster, now: float, subs: list[bytes]) -> bool:
+        """Move an engaged monster for its role; True when it can attack this tick."""
+        if mob.home is None:
+            return True
+        if mob.role in ("ranged", "caster"):
+            return self._keepaway_step(mob, now, subs)
+        return self._chase_step(mob, now, subs)
+
     def _chase_step(self, mob: LiveMonster, now: float, subs: list[bytes]) -> bool:
         """Run `mob` toward the player. Returns True once it is close enough to swing."""
         if mob.pos is None:
             mob.pos = list(mob.home) if mob.home is not None else [self.pos_x, self.pos_y, self.pos_z]
             mob.last_move_ts = now
         dt = max(0.0, min(1.0, now - mob.last_move_ts)) if mob.moving else 0.0
-        dx, dy = self.pos_x - mob.pos[0], self.pos_y - mob.pos[1]
-        dist = math.hypot(dx, dy)
+        dist = math.hypot(self.pos_x - mob.pos[0], self.pos_y - mob.pos[1])
         if dist <= MONSTER_MELEE_RANGE:
             if mob.moving:
                 mob.moving = False
@@ -4278,30 +4474,248 @@ class LiveZoneCombatState:
             return True
         if mob.moving and dt < MONSTER_MOVE_UPDATE_SEC:
             return False
-        step = min(MONSTER_RUN_SPEED * dt, max(0.0, dist - MONSTER_MELEE_RANGE))
-        if step > 0.0:
-            mob.pos[0] += dx / dist * step
-            mob.pos[1] += dy / dist * step
-            mob.pos[2] = self.pos_z
-            dx, dy = self.pos_x - mob.pos[0], self.pos_y - mob.pos[1]
-            dist = math.hypot(dx, dy)
+        travel = min(MONSTER_RUN_SPEED * dt, max(0.0, dist - MONSTER_MELEE_RANGE))
+        ux, uy = self._advance_mob(mob, self.pos_x, self.pos_y, travel)
         mob.last_move_ts = now
+        dist = math.hypot(self.pos_x - mob.pos[0], self.pos_y - mob.pos[1])
         if dist <= MONSTER_MELEE_RANGE:
             mob.moving = False
             subs.append(self._mob_move_sub(mob))
             return True
         mob.moving = True
-        subs.append(self._mob_move_sub(mob, dx / dist * MONSTER_RUN_SPEED, dy / dist * MONSTER_RUN_SPEED))
+        subs.append(self._mob_move_sub(mob, ux * MONSTER_RUN_SPEED, uy * MONSTER_RUN_SPEED))
         return False
+
+    def _keepaway_step(self, mob: LiveMonster, now: float, subs: list[bytes]) -> bool:
+        """Ranged monsters and casters hold 8-10 m from you, closing in when they can't see you or
+        you are out of range. True when it can shoot or cast at you."""
+        if mob.pos is None:
+            mob.pos = list(mob.home) if mob.home is not None else [self.pos_x, self.pos_y, self.pos_z]
+            mob.last_move_ts = now
+        me = (self.pos_x, self.pos_y, self.pos_z)
+        dist = math.hypot(me[0] - mob.pos[0], me[1] - mob.pos[1])
+        sees = self._line_of_sight(mob.pos, me)
+        can_shoot = sees and dist <= monster_ai.RANGED_ATTACK_RANGE
+        goal: Optional[tuple[float, float]]
+        if not can_shoot:
+            goal = (me[0], me[1])
+            limit = max(0.0, dist - MONSTER_MELEE_RANGE)
+        else:
+            goal = monster_ai.keepaway_goal(mob.pos[0], mob.pos[1], me[0], me[1])
+            limit = math.hypot(goal[0] - mob.pos[0], goal[1] - mob.pos[1]) if goal is not None else 0.0
+        if goal is None or limit < 0.25:
+            if mob.moving:
+                mob.moving = False
+                mob.last_move_ts = now
+                subs.append(self._mob_move_sub(mob))
+            return can_shoot
+        dt = max(0.0, min(1.0, now - mob.last_move_ts)) if mob.moving else 0.0
+        if mob.moving and dt < MONSTER_MOVE_UPDATE_SEC:
+            return can_shoot
+        ux, uy = self._advance_mob(mob, goal[0], goal[1], min(MONSTER_RUN_SPEED * dt, limit))
+        mob.last_move_ts = now
+        mob.moving = True
+        subs.append(self._mob_move_sub(mob, ux * MONSTER_RUN_SPEED, uy * MONSTER_RUN_SPEED))
+        return can_shoot
+
+    def _return_step(self, mob: LiveMonster, now: float, subs: list[bytes]) -> None:
+        """Walk a monster that gave up back to its post (snapping there if it can't get back)."""
+        home = mob.home
+        if home is None or mob.pos is None:
+            mob.returning = False
+            return
+        dist = math.hypot(home[0] - mob.pos[0], home[1] - mob.pos[1])
+        if dist <= 0.5 or now - mob.return_started > MONSTER_RETURN_TIMEOUT_SEC:
+            mob.pos = list(home)
+            mob.moving = False
+            mob.returning = False
+            mob.last_move_ts = now
+            subs.append(self._mob_move_sub(mob))
+            return
+        dt = max(0.0, min(1.0, now - mob.last_move_ts)) if mob.moving else 0.0
+        if mob.moving and dt < MONSTER_MOVE_UPDATE_SEC:
+            return
+        ux, uy = self._advance_mob(mob, home[0], home[1], min(MONSTER_RUN_SPEED * dt, dist))
+        mob.last_move_ts = now
+        mob.moving = True
+        subs.append(self._mob_move_sub(mob, ux * MONSTER_RUN_SPEED, uy * MONSTER_RUN_SPEED))
+
+    # ---- noticing the player
+
+    def _player_iid_for(self, session: TurbineSession) -> bytes:
+        zt = getattr(session, "zone_transfer", None)
+        iid = getattr(zt, "char_iid", None)
+        if isinstance(iid, (bytes, bytearray)) and len(iid) >= 8:
+            return bytes(iid[:8])
+        return self.player_iid
+
+    def _proximity_aggro(self, session: TurbineSession, now: float) -> list[bytes]:
+        """Idle hostile monsters that can see you close by join the fight, with their nearby friends."""
+        if self.life_state != LIFE_ALIVE:
+            return []
+        radius = monster_ai.STEALTH_AGGRO_RADIUS if self.stealth_active else monster_ai.AGGRO_RADIUS
+        me = (self.pos_x, self.pos_y, self.pos_z)
+
+        def idle(m: LiveMonster) -> bool:
+            return m.alive and not m.engaged and not m.returning and (m.pos or m.home) is not None
+
+        woke: list[LiveMonster] = []
+        for mob in self.monsters.values():
+            if not idle(mob):
+                continue
+            p = mob.pos or mob.home
+            if math.hypot(p[0] - me[0], p[1] - me[1]) > radius or abs(p[2] - me[2]) > monster_ai.AGGRO_MAX_DZ:
+                continue
+            if self._line_of_sight(p, me):
+                woke.append(mob)
+        if not woke:
+            return []
+        for mob in list(woke):
+            p = mob.pos or mob.home
+            for other in self.monsters.values():
+                if other in woke or not idle(other):
+                    continue
+                q = other.pos or other.home
+                if (
+                    math.hypot(q[0] - p[0], q[1] - p[1]) <= monster_ai.ASSIST_RADIUS
+                    and abs(q[2] - p[2]) <= monster_ai.AGGRO_MAX_DZ
+                    and self._line_of_sight(p, q)
+                ):
+                    woke.append(other)
+        piid = self._player_iid_for(session)
+        subs = [build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01")]
+        for mob in woke:
+            self._engage(mob, now)
+            if mob.pos is None and mob.home is not None:
+                mob.pos = list(mob.home)
+            if piid:
+                subs.append(build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, piid))
+        who = woke[0].name if len(woke) == 1 else f"{woke[0].name} and {len(woke) - 1} other(s)"
+        verb = "notices" if len(woke) == 1 else "notice"
+        subs.append(build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), f"[Combat] {who} {verb} you!"))
+        return subs
+
+    # ---- attacks: a swing or shot starts, then lands at its hit frame / after its flight
+
+    def _start_monster_action(self, mob: LiveMonster, now: float, r) -> list[bytes]:
+        """Begin `mob`'s next attack: cast a spell if it is a caster and has one ready, else start a
+        swing (lands after HIT_FRAME_SEC) or a shot (lands after its flight time)."""
+        if mob.spells:
+            cast = self._caster_action(mob, now, r)
+            if cast is not None:
+                return cast
+        mob.strike_ranged = mob.role in ("ranged", "caster")
+        if mob.strike_ranged and mob.pos is not None:
+            dist = math.hypot(self.pos_x - mob.pos[0], self.pos_y - mob.pos[1])
+            mob.strike_due = now + max(0.2, dist / monster_ai.PROJECTILE_SPEED)
+        else:
+            mob.strike_due = now + monster_ai.HIT_FRAME_SEC
+        # Turn to face you as it attacks (a stationary position update with its heading).
+        return [self._mob_move_sub(mob)] if (mob.pos is not None and not mob.moving) else []
+
+    def _land_strike(self, mob: LiveMonster, r) -> list[bytes]:
+        """The started blow or missile arrives: it misses if you stepped out of reach (melee) or
+        a wall is now in the way (missiles)."""
+        me = (self.pos_x, self.pos_y, self.pos_z)
+        if mob.pos is not None:
+            dist = math.hypot(me[0] - mob.pos[0], me[1] - mob.pos[1])
+            if not mob.strike_ranged and dist > MONSTER_MELEE_RANGE + monster_ai.HIT_FRAME_SLACK:
+                return [
+                    build_server_chat_sub_object(
+                        self.next_chat_seq(), self.next_msg_seq(),
+                        f"[Combat] {mob.name}'s attack misses as you step out of reach.",
+                    )
+                ]
+            if mob.strike_ranged and not self._line_of_sight(mob.pos, me):
+                return [
+                    build_server_chat_sub_object(
+                        self.next_chat_seq(), self.next_msg_seq(), f"[Combat] {mob.name}'s shot hits a wall."
+                    )
+                ]
+        # A monster trading blows with you hasn't lost interest, even if you aren't hitting back.
+        mob.last_player_hit_ts = max(mob.last_player_hit_ts, self.last_tick_now or time.time())
+        return self._monster_counter_attack(mob, r, ranged=mob.strike_ranged)
+
+    def _caster_action(self, mob: LiveMonster, now: float, r) -> Optional[list[bytes]]:
+        """A spell from `mob`'s list: heal the most hurt friend nearby (itself included) below 75%
+        HP, else (casters) a damage spell at you, Reflex save for half. None when nothing fits."""
+        if now < mob.spell_ready_ts:
+            return None
+        here = mob.pos or mob.home
+        heals = [sp for sp in mob.spells if not sp.harmful]
+        if heals and here is not None:
+            wounded = []
+            for m in self.monsters.values():
+                there = m.pos or m.home
+                if (
+                    m.alive and there is not None and (m is mob or m.engaged)
+                    and m.hp < m.max_hp * monster_ai.HEAL_BELOW
+                    and math.hypot(there[0] - here[0], there[1] - here[1]) <= monster_ai.HEAL_RANGE
+                ):
+                    wounded.append(m)
+            if wounded:
+                target = min(wounded, key=lambda m: m.hp / max(1, m.max_hp))
+                spell = heals[0]
+                amount = max(1, spell.roll(mob.level, r))
+                target.hp = min(target.max_hp, target.hp + amount)
+                mob.spell_ready_ts = now + monster_ai.MONSTER_SPELL_COOLDOWN
+                who = "itself" if target is mob else target.name
+                return [
+                    build_entity_prop_sub_object(
+                        self.next_entity_seq(target.iid), target.iid, PROP_HIT_POINTS_SHARED,
+                        encode_signed_int32_wire(target.hp),
+                    ),
+                    build_server_chat_sub_object(
+                        self.next_chat_seq(), self.next_msg_seq(),
+                        f"[Combat] {mob.name} casts {spell.name} on {who} (+{amount} HP, {target.hp}/{target.max_hp}).",
+                    ),
+                ]
+        nukes = [sp for sp in mob.spells if sp.harmful]
+        if mob.role != "caster" or not nukes:
+            return None
+        me = (self.pos_x, self.pos_y, self.pos_z)
+        if mob.pos is not None and (
+            math.hypot(me[0] - mob.pos[0], me[1] - mob.pos[1]) > monster_ai.RANGED_ATTACK_RANGE
+            or not self._line_of_sight(mob.pos, me)
+        ):
+            return None
+        spell = nukes[min(len(nukes), max(1, r.randint(1, len(nukes)))) - 1]
+        dmg = spell.roll(mob.level, r)
+        # Save DC: 10 + spell level + half the monster's level (its casting ability isn't decoded).
+        dc = 10 + max(1, spell.level) + mob.level // 2
+        passed, _roll, total = self.roll_saving_throw("reflex", dc, r, now)
+        if passed:
+            dmg //= 2
+        dmg = rules.mitigate(dmg, self.mrr)
+        mob.spell_ready_ts = now + monster_ai.MONSTER_SPELL_COOLDOWN
+        mob.last_player_hit_ts = max(mob.last_player_hit_ts, now)
+        save_text = f"Reflex {'save' if passed else 'fail'} {total} vs DC {dc}"
+        face = [self._mob_move_sub(mob)] if (mob.pos is not None and not mob.moving) else []
+        if dmg <= 0:
+            return face + [
+                build_server_chat_sub_object(
+                    self.next_chat_seq(), self.next_msg_seq(),
+                    f"[Combat] {mob.name} casts {spell.name} at you, but it does no harm ({save_text}).",
+                )
+            ]
+        return face + self._apply_player_damage(
+            mob, dmg, f"{mob.name} casts {spell.name} at you for {dmg} damage ({save_text})!"
+        )
 
     def _disengage(self, mob: LiveMonster, reset_hp: bool, reason: str = "") -> list[bytes]:
         mob.engaged = False
+        mob.strike_due = 0.0
         out = [build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, b"\x00" * 8)]
         if mob.pos is not None and mob.home is not None:
-            # Back to its post (the live server walks it back; snapping keeps the offline server simple).
-            mob.pos = list(mob.home)
-            mob.moving = False
-            out.append(self._mob_move_sub(mob))
+            if math.hypot(mob.pos[0] - mob.home[0], mob.pos[1] - mob.home[1]) > 1.0:
+                # Walk back to its post, as live does (see `_return_step`).
+                mob.returning = True
+                mob.return_started = self.last_tick_now or time.time()
+                mob.moving = False
+            else:
+                mob.pos = list(mob.home)
+                mob.moving = False
+                out.append(self._mob_move_sub(mob))
         if reset_hp and mob.hp < mob.max_hp:
             mob.hp = mob.max_hp
             out.append(
@@ -4328,6 +4742,8 @@ class LiveZoneCombatState:
         and applying offensive damage, healing, or timed buffs!"""
         r = rng or random
         ts = time.time() if now is None else now
+        if player_iid and len(player_iid) >= 8 and player_iid[:8] != bytes(8):
+            self.player_iid = bytes(player_iid[:8])
         from .spells import spell_info
 
         # Enforce per-spell cooldown unless a deterministic test explicitly bypasses with rng
@@ -4418,6 +4834,16 @@ class LiveZoneCombatState:
                 subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"))
                 hit_parts: list[str] = []
                 for tmob in targets:
+                    resisted = self._spell_resisted(tmob, r)
+                    if resisted:
+                        subs.append(
+                            build_entity_prop_sub_object(
+                                self.next_entity_seq(tmob.iid), tmob.iid, PROP_NPC_ENEMY, player_iid[:8]
+                            )
+                        )
+                        hit_parts.append(f"{tmob.name} ({resisted})")
+                        self._engage(tmob, ts)
+                        continue
                     s_roll = r.randint(1, 20)
                     s_tot = s_roll + tmob.save_bonus(save_kind)
                     saved = s_roll == 20 or (s_roll != 1 and s_tot >= dc)
@@ -4430,6 +4856,7 @@ class LiveZoneCombatState:
                             else r.randint(6, 16) + max(0, (self.spell_dc(1, ts) - 11))
                         )
                         dmg = max(1, raw_dmg // 2) if saved else raw_dmg
+                        dmg = self._spell_damage_to(tmob, label, dmg)
                         tmob.hp = max(0, tmob.hp - dmg)
                         subs.append(
                             build_entity_prop_sub_object(
@@ -4468,6 +4895,19 @@ class LiveZoneCombatState:
 
         if mob is not None and mob.alive:
             cc_spec = _match_cc_spell(label)
+            resisted = self._spell_resisted(mob, r)
+            if resisted:
+                subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x01"))
+                subs.append(build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, player_iid[:8]))
+                subs.append(
+                    build_server_chat_sub_object(
+                        self.next_chat_seq(),
+                        self.next_msg_seq(),
+                        f"[Spell] {mob.name} shrugs off {label} ({resisted}, SP {self.sp}/{self.max_sp}).",
+                    )
+                )
+                self._engage(mob, ts)
+                return [pack_combat_sub_objects(session, subs)]
             if cc_spec is not None and (spell is None or not spell.dice):
                 save_kind, (dname, dkind, dmag, ddur) = cc_spec
                 dc = self.spell_dc(spell.level if spell is not None else 1, ts)
@@ -4485,16 +4925,6 @@ class LiveZoneCombatState:
                 self._engage(mob, ts)
                 return [pack_combat_sub_objects(session, subs)]
 
-            if mob.spell_resistance > 0 and db_spell is not None and db_spell.sr_applies:
-                sr_roll = r.randint(1, 20)
-                if sr_roll + self.level < mob.spell_resistance:
-                    subs.append(build_server_chat_sub_object(
-                        self.next_chat_seq(), self.next_msg_seq(),
-                        f"[Spell] {mob.name}'s Spell Resistance ({mob.spell_resistance}) blocks {label} (Roll {sr_roll}+{self.level})!",
-                    ))
-                    self._engage(mob, ts)
-                    return [pack_combat_sub_objects(session, subs)]
-
             if spell is not None and spell.dice:
                 dmg = spell.roll(self.level, r)
             elif db_spell is not None and db_spell.dice_num > 0 and db_spell.dice_sides > 0:
@@ -4503,6 +4933,7 @@ class LiveZoneCombatState:
             else:
                 dmg = r.randint(6, 14) + max(0, (max(self.abilities["INT"], self.abilities["CHA"], self.abilities["WIS"]) - 10) // 2)
             dmg, elem_note = _scale_spell_dmg(dmg, mob)
+            dmg = self._spell_damage_to(mob, label, dmg)
             dot_spec = _match_dot_spell(label)
             dot_note = ""
             if dot_spec is not None and mob.hp > 0:
@@ -4577,6 +5008,20 @@ class LiveZoneCombatState:
         )
         return [pack_combat_sub_objects(session, subs)]
 
+    def _spell_resisted(self, mob: LiveMonster, r) -> str:
+        """Spell resistance: '' when the spell gets through, else the combat-log note."""
+        resisted, roll = monster_ai.spell_resistance_check(self.level, mob.spell_resistance, r)
+        if not resisted:
+            return ""
+        return f"spell resistance {mob.spell_resistance}: rolled {roll}+{self.level}={roll + self.level}"
+
+    def _spell_damage_to(self, mob: LiveMonster, label: str, dmg: int) -> int:
+        """Spell damage after the monster's energy resistance (by the spell's element) and its MRR."""
+        kind = monster_ai.energy_of(label)
+        if kind and mob.energy_resist.get(kind):
+            dmg = max(0, dmg - mob.energy_resist[kind])
+        return rules.mitigate(dmg, mob.mrr) if dmg > 0 else 0
+
     def _finish_monster_kill(self, mob: LiveMonster) -> list[bytes]:
         from .live_rules import parse_difficulty
         from .protocol_ui_rpc import build_xp_popup_sub
@@ -4629,24 +5074,33 @@ class LiveZoneCombatState:
                 out.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_SPELL_POINTS, encode_signed_int32_wire(self.sp)))
         return out
 
-    def _monster_counter_attack(self, mob: LiveMonster, r: random.Random) -> list[bytes]:
-        """One attack by `mob` against the player (d20 + its effective attack bonus vs your effective AC)."""
+    def _monster_counter_attack(self, mob: LiveMonster, r: random.Random, ranged: bool = False) -> list[bytes]:
+        """One attack by `mob` against the player: its attack bonus against your effective AC (d20, or
+        the current game's hit chance when that setting is on), damage from one of its innate attacks
+        picked at random, after your physical resistance rating."""
         now = self.last_tick_now or time.time()
-        m_roll = r.randint(1, 20)
         m_atk = mob.effective_attack_bonus(now)
-        m_tot = m_roll + m_atk
         ac = self.effective_ac(now)
-        if m_roll == 1 or (m_roll != 20 and m_tot < ac):
+        hit, _m_roll, roll_text = monster_ai.attack_roll(m_atk, ac, r, self.modern_hit_chance)
+        if not hit:
+            verb = "shoots at you" if ranged else "attacks you"
             return [
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Combat] {mob.name} attacks you and misses (Roll {m_roll}+{m_atk}={m_tot} vs AC {ac}).",
+                    f"[Combat] {mob.name} {verb} and misses ({roll_text}).",
                 )
             ]
-        m_dmg = r.randint(1, max(1, mob.damage_max))
+        if mob.attacks:
+            from .spells import roll_dice
+
+            pick = min(len(mob.attacks), max(1, r.randint(1, len(mob.attacks)))) - 1
+            m_dmg = max(1, roll_dice(mob.attacks[pick], r) + mob.damage_bonus)
+        else:
+            m_dmg = r.randint(1, max(1, mob.damage_max))
         if mob.blood_frenzy and mob.hp < mob.max_hp // 2:
             m_dmg += 2
+        m_dmg = rules.mitigate(m_dmg, self.prr)
         block_note = ""
         if self.blocking_active:
             bab = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), self.level)
@@ -4656,6 +5110,10 @@ class LiveZoneCombatState:
             reduced = min(dr, m_dmg)
             m_dmg = max(0, m_dmg - reduced)
             block_note = f" [Block -{reduced} DR]"
+        return self._apply_player_damage(mob, m_dmg, f"{mob.name} {'shoots' if ranged else 'hits'} you for {m_dmg} damage!{block_note}")
+
+    def _apply_player_damage(self, mob: LiveMonster, m_dmg: int, text: str) -> list[bytes]:
+        """Take `m_dmg` from `mob`; at 0 HP you die and every monster fighting you resets."""
         self.hp -= m_dmg
         if self.hp <= 0:
             # Defeated: you lie dead (life state 3, as live) and every monster fighting you resets;
@@ -4675,7 +5133,7 @@ class LiveZoneCombatState:
                 build_server_chat_sub_object(
                     self.next_chat_seq(),
                     self.next_msg_seq(),
-                    f"[Defeated] {mob.name} hit you for {m_dmg} damage{block_note} and you fell! "
+                    f"[Defeated] {mob.name} hit you for {m_dmg} damage and you fell! "
                     f"The Spirit Binder will revive you in {int(DEATH_RELEASE_SEC)} seconds.",
                 ),
             ]
@@ -4685,6 +5143,6 @@ class LiveZoneCombatState:
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Combat] {mob.name} hits you for {m_dmg} damage!{block_note} (HP {self.hp}/{self.max_hp})",
+                f"[Combat] {text} (HP {self.hp}/{self.max_hp})",
             ),
         ]

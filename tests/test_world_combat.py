@@ -608,11 +608,19 @@ class TestMonsterBehaviour(unittest.TestCase):
         if not mob.alive:
             self.skipTest("one-shot kill with this seed")
         self.assertTrue(mob.engaged)
+        from ddo_offline.monster_ai import HIT_FRAME_SEC
+
         r = _random.Random(5)
-        self.assertEqual(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC - 0.1, rng=r), [])
-        self.assertTrue(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC + 0.01, rng=r))
-        self.assertEqual(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC + 0.5, rng=r), [])
-        self.assertTrue(st.tick(sess, now=1000.0 + MONSTER_FIRST_SWING_SEC + MONSTER_SWING_SEC + 0.02, rng=r))
+        first = 1000.0 + MONSTER_FIRST_SWING_SEC
+        self.assertEqual(st.tick(sess, now=first - 0.1, rng=r), [])
+        self.assertTrue(st.tick(sess, now=first + 0.01, rng=r))  # the swing starts (it turns to face you)
+        self.assertGreater(mob.strike_due, first)
+        self.assertEqual(st.tick(sess, now=first + 0.01 + HIT_FRAME_SEC / 2, rng=r), [])  # mid-swing
+        landed = st.tick(sess, now=first + 0.02 + HIT_FRAME_SEC, rng=r)  # the blow lands at its hit frame
+        self.assertTrue(landed)
+        self.assertEqual(mob.strike_due, 0.0)
+        self.assertEqual(st.tick(sess, now=first + 0.5 + HIT_FRAME_SEC, rng=r), [])
+        self.assertTrue(st.tick(sess, now=first + MONSTER_SWING_SEC + 0.02, rng=r))  # next swing
 
     def test_monster_leashes_and_heals_when_ignored_or_left_behind(self) -> None:
         import random as _random

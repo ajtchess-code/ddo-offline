@@ -3223,6 +3223,8 @@ class TurbineHandshakeHandler:
                             _st = _acct_settings(session.subscription or session.zone_transfer.subscription)
                             session.combat_state.xp_rate = float(_st.get("xp_rate", 1.0))
                             session.combat_state.gold_rate = float(_st.get("gold_rate", 1.0))
+                            session.combat_state.monster_aggro = bool(_st.get("monster_aggro", True))
+                            session.combat_state.modern_hit_chance = bool(_st.get("modern_hit_chance", False))
                             from .ddo_login_flow import load_roster_progress
 
                             from .ddo_world_flow import catalog_zone_slug as _cat_slug
