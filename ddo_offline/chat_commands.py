@@ -86,23 +86,29 @@ def dispatch_say_command(
             f"XP {combat_st.xp} Gold {combat_st.gold} Kills {combat_st.kills} Diff {combat_st.difficulty.title()}"
         )
     elif low in ("!char", "/char", "!sheet", "/sheet"):
-        from .live_rules import parse_difficulty
+        from .enhancement_engine import epic_destiny_points, reaper_points_spent
+        from .live_rules import parse_difficulty, patron_unlocked_tiers
 
         diff = parse_difficulty(combat_st.difficulty)
         ab_str = " ".join(f"{k}:{combat_st.effective_ability(k)}" for k in ("STR", "DEX", "CON", "INT", "WIS", "CHA"))
         eq_str = ", ".join(f"{sl}={nm}" for sl, (_i, _d, nm) in combat_st.equipped_slots.items()) or combat_st.weapon_name
         total_fav = sum(combat_st.patron_favor.values())
+        tiers_n = len(patron_unlocked_tiers(combat_st.patron_favor))
+        pl_n = sum(combat_st.past_lives.values())
+        rp_spent = reaper_points_spent(combat_st.trained_reaper_nodes)
         say(
-            f"[Sheet] {combat_st.player_name} | Lv{combat_st.level} {combat_st.class_name} | "
-            f"HP {combat_st.hp}/{combat_st.max_hp} SP {combat_st.sp}/{combat_st.max_sp} AC {combat_st.effective_ac()}"
+            f"[Sheet] {combat_st.player_name} | Lv{combat_st.level} {combat_st.class_split_display()} | "
+            f"HP {combat_st.hp}/{combat_st.max_hp} SP {combat_st.sp}/{combat_st.max_sp} AC {combat_st.effective_ac()} "
+            f"PRR {combat_st.effective_prr()} MRR {combat_st.effective_mrr()} Fort {combat_st.effective_fortification()}%"
         )
         say(
             f"[Sheet] {ab_str} | Fort +{combat_st.saving_throw_bonus('fortitude')} "
-            f"Ref +{combat_st.saving_throw_bonus('reflex')} Will +{combat_st.saving_throw_bonus('will')}"
+            f"Ref +{combat_st.saving_throw_bonus('reflex')} Will +{combat_st.saving_throw_bonus('will')} | "
+            f"SpellPow {combat_st.effective_spell_power()}"
         )
         say(
-            f"[Sheet] Gear: {eq_str} | Difficulty: {diff.label} | Reaper: {combat_st.reaper_xp} XP ({combat_st.reaper_points} pts) | "
-            f"Favor: {total_fav} | Bind: {combat_st.bind_zone}"
+            f"[Sheet] Gear: {eq_str} | Diff: {diff.label} | Reaper: {combat_st.reaper_xp} XP ({rp_spent}/{combat_st.reaper_points} pts) | "
+            f"Favor: {total_fav} ({tiers_n} tiers) | PastLives: {pl_n} | Enh: {len(combat_st.trained_enh_nodes)} | DP: {epic_destiny_points(combat_st.level)}"
         )
     elif low == "!difficulty" or low.startswith(("!difficulty ", "/difficulty ")):
         from .live_rules import parse_difficulty
@@ -186,14 +192,116 @@ def dispatch_say_command(
             say(f"[Iconic] Advanced to Level {combat_st.level} with +5000 gp starter grant! Iconic races: {', '.join(sorted(ICONIC_RACES)[:5])}...")
         else:
             say(f"[Iconic] Already Level {combat_st.level}.")
-    elif low in ("!reaper", "/reaper"):
+    elif low == "!reaper" or low.startswith(("!reaper ", "/reaper ")):
+        from .enhancement_engine import REAPER_TREES, reaper_points_spent
         from .live_rules import reaper_hp_bonus
 
-        say(
-            f"[Reaper] {combat_st.reaper_xp} RXP | {combat_st.reaper_points} Reaper Point(s) | "
-            f"+{reaper_hp_bonus(combat_st.reaper_points)} Reaper HP bonus | "
-            f"Enable Reaper via !difficulty r1..r10."
+        arg = say_text.split(None, 1)[1].strip() if len(say_text.split(None, 1)) > 1 else ""
+        alow = arg.lower()
+        if alow == "trees":
+            for tname, nodes in REAPER_TREES.items():
+                say(f"[Reaper:{tname}] " + ", ".join(f"{n.key} ({n.description})" for n in nodes))
+        elif alow.startswith("train "):
+            ok, _msg, pkts = combat_st.train_reaper_node(session, arg[6:].strip())
+            if pkts:
+                replies.extend(pkts)
+            else:
+                say(_msg)
+            if ok:
+                handler._persist_character_meta(session, combat_st)
+        elif alow == "reset":
+            replies.extend(combat_st.reset_reaper_trees(session))
+            handler._persist_character_meta(session, combat_st)
+        else:
+            spent = reaper_points_spent(combat_st.trained_reaper_nodes)
+            say(
+                f"[Reaper] {combat_st.reaper_xp} RXP | {spent}/{combat_st.reaper_points} Reaper Point(s) spent | "
+                f"+{reaper_hp_bonus(combat_st.reaper_points)} Reaper HP bonus | Use !reaper trees | !reaper train <node> | !reaper reset"
+            )
+    elif low in ("!enh", "/enh", "!destiny", "/destiny") or low.startswith(("!enh ", "/enh ", "!destiny ", "/destiny ")):
+        from .enhancement_engine import list_epic_destinies, list_trees_for_class, load_enhancement_trees
+
+        parts = say_text.split(None, 1)
+        is_dest = low.startswith(("!destiny", "/destiny"))
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        alow = arg.lower()
+        if not arg or alow == "trees":
+            trees = list_epic_destinies() if is_dest else list_trees_for_class(combat_st.class_name, include_destinies=False)
+            label = "Epic Destinies" if is_dest else "Enhancements"
+            say(f"[{label}] {', '.join(trees[:14]) or 'No trees found.'} | Use !enh train <tree> | <node>")
+        elif alow.startswith("train "):
+            spec = arg[6:].strip()
+            if "|" in spec:
+                t_q, n_q = (p.strip() for p in spec.split("|", 1))
+            else:
+                t_q, n_q = "", spec
+            ok, msg, pkts = combat_st.train_enhancement_node(session, t_q, n_q)
+            if pkts:
+                replies.extend(pkts)
+            else:
+                say(msg)
+            if ok:
+                handler._persist_character_meta(session, combat_st)
+        else:
+            trees = load_enhancement_trees()
+            match = next((t for t in trees if arg.lower() in t.lower()), None)
+            if match is None:
+                say(f"[Enh] Tree {arg!r} not found.")
+            else:
+                nodes = trees[match][:8]
+                say(f"[{match}] " + " | ".join(f"{n.name} (T{n.tier}, {n.cost_per_rank}pt, min {n.min_spent})" for n in nodes))
+    elif low.startswith(("!augment ", "/augment ")):
+        rest = say_text.split(None, 1)[1].strip()
+        if "|" in rest:
+            sk, aq = (p.strip() for p in rest.split("|", 1))
+        else:
+            sk, aq = "weapon1", rest
+        ok, msg, pkts = combat_st.slot_augment(session, sk, aq)
+        replies.extend(pkts) if pkts else say(msg)
+        if ok:
+            handler._persist_character_meta(session, combat_st)
+    elif low in ("!tr", "/tr", "!etr", "/etr"):
+        kind = "epic" if low in ("!etr", "/etr") else "heroic"
+        ok, msg, pkts = combat_st.perform_reincarnation(session, kind=kind)
+        if pkts:
+            replies.extend(pkts)
+        else:
+            say(msg)
+        if ok:
+            if session.zone_transfer is not None:
+                update_roster_progress(session.zone_transfer.char_iid, combat_st.level, combat_st.xp, combat_st.gold)
+            handler._persist_character_meta(session, combat_st)
+    elif low == "!hire" or low.startswith(("!hire ", "/hire ")):
+        from .hireling import summon_hireling
+
+        q = say_text.split(None, 1)[1].strip() if len(say_text.split(None, 1)) > 1 else ""
+        h = summon_hireling(q)
+        combat_st.active_hireling = h
+        say(f"[Hireling] Summoned {h.name} (Lv{h.level} {h.class_name}, {h.role}, HP {h.max_hp}, SP {h.max_sp}).")
+    elif low in ("!dismiss", "/dismiss"):
+        combat_st.active_hireling = None
+        say("[Hireling] Dismissed your hireling.")
+    elif low in ("!populate", "/populate"):
+        from .dungeon_populator import populate_combat_state_encounters
+
+        pop = populate_combat_state_encounters(combat_st, theme_hint=combat_st.zone_slug)
+        say(f"[Dungeon] Populated {len(pop['monsters'])} {pop['theme']} foe(s), boss '{pop['boss']}', shrine, lever, & treasure chest.")
+    elif low in ("!party", "/party"):
+        from .coop_world import party_status_lines
+
+        for ln in party_status_lines(handler.sessions_by_id.values(), session):
+            say(ln)
+    elif low in ("!healparty", "/healparty"):
+        from .coop_world import cast_party_heal
+
+        p_pkts, p_sum = cast_party_heal(
+            handler.sessions_by_id.values(), session, max(20, 15 + combat_st.level * 6), spell_label="Mass Cure"
         )
+        if p_pkts:
+            handler.coop_outbound.extend(p_pkts)
+            say("[Party Heal] Healed: " + ", ".join(p_sum))
+        else:
+            say("[Party Heal] No injured party members in range.")
     elif low in ("!favor", "/favor"):
         if not combat_st.patron_favor:
             say("[Favor] No patron favor earned yet. Complete quests to earn favor!")
@@ -218,18 +326,14 @@ def dispatch_say_command(
             + ")."
         )
     elif low.startswith(("!startquest ", "/startquest ")):
-        from .quest_engine import ReconstructedQuestRunner, find_reconstructed_quest
+        from .quest_engine import find_reconstructed_quest
 
         qname = say_text.split(None, 1)[1].strip()
         spec = find_reconstructed_quest(qname)
         if spec is None:
             say(f"[Quest] Could not find quest matching {qname!r}.")
         else:
-            runner = ReconstructedQuestRunner(spec=spec, difficulty=combat_st.difficulty)
-            session.reconstructed_quest = runner
-            ev = runner.start_event()
-            for ln in ev.messages:
-                say(ln)
+            replies.extend(handler._start_reconstructed_quest(session, combat_st, spec, auto_populate=True))
     elif low in ("!questlog", "/questlog"):
         if getattr(session, "reconstructed_quest", None) is not None:
             for ln in session.reconstructed_quest.status_lines():
@@ -263,13 +367,13 @@ def dispatch_say_command(
         replies.extend(handler._bank_command(session, combat_st, say_text))
     elif low in ("!reward", "/reward") and session.zone_transfer is not None:
         from .ddo_login_flow import load_character_quests
-        from .quest_rewards import QUEST_BY_DID, QUEST_STATUS_COMPLETED, build_reward_offer
+        from .quest_rewards import QUEST_STATUS_COMPLETED, build_reward_offer, lookup_quest_spec
         from .world_combat import pack_combat_sub_objects
 
         opened = False
         for qdid, qrow in load_character_quests(session.zone_transfer.char_iid).items():
             if qrow["status"] == QUEST_STATUS_COMPLETED and not qrow["reward_claimed"]:
-                qspec = QUEST_BY_DID.get(qdid)
+                qspec = lookup_quest_spec(qdid)
                 if qspec is not None:
                     offer, subs = build_reward_offer(
                         combat_st, qspec, session.zone_transfer.char_iid, turbine_server_time()
@@ -287,12 +391,14 @@ def dispatch_say_command(
     elif low in ("!resetap", "/resetap"):
         replies.extend(combat_st.build_reset_enhancements(session))
         handler._persist_enhancements(session, combat_st)
-    elif low in ("!levelup", "/levelup"):
-        advanced = combat_st.check_level_ups()
+    elif low in ("!levelup", "/levelup") or low.startswith(("!levelup ", "/levelup ")):
+        cls_arg = say_text.split(None, 1)[1].strip() if len(say_text.split(None, 1)) > 1 else None
+        advanced = combat_st.check_level_ups(target_class=cls_arg)
         if advanced and session.zone_transfer is not None:
             update_roster_progress(session.zone_transfer.char_iid, combat_st.level, combat_st.xp, combat_st.gold)
+            handler._persist_character_meta(session, combat_st)
             replies.append(combat_st.build_player_stats_sync_packet(session))
-        say(f"[Trainer] {combat_st.level_up_summary()}")
+        say(f"[Trainer] {combat_st.level_up_summary()} ({combat_st.class_split_display()})")
     elif low in ("!saves", "/saves"):
         ft = combat_st.saving_throw_bonus("fortitude")
         rf = combat_st.saving_throw_bonus("reflex")
@@ -350,10 +456,10 @@ def dispatch_say_command(
             handler._persist_inventory(session, combat_st)
         say("[Inventory] Backpack sorted alphabetically.")
     elif low in ("!help", "/help"):
-        say("[Offline] Character: !char | !stats | !saves | !skills | !trainskill | !feats | !trainfeat | !levelup | !resetap | !iconic")
-        say("[Offline] Combat: !pa | !precision | !block | !sneak | !defensive | !meta | !cleave | !trip | !sunder | !stun | !buffs | !rest | !spawn")
-        say("[Offline] Gear & Bank: !inv | !equip | !unequip | !sort | !loot | !bank | !sharedbank | !deposit | !withdraw | !sdeposit | !swithdraw | !shop | !buy | !sell | !repair")
-        say("[Offline] Quests & World: !difficulty | !quest | !startquest | !questlog | !favor | !reaper | !reward | !claim | !bind | !places | !tp <zone> | !zones")
+        say("[Offline] Character: !char | !stats | !saves | !skills | !trainskill | !feats | !trainfeat | !enh | !destiny | !reaper | !levelup [class] | !tr | !etr | !resetap | !iconic")
+        say("[Offline] Combat & Companions: !pa | !precision | !block | !sneak | !defensive | !meta | !cleave | !trip | !sunder | !stun | !buffs | !rest | !hire | !dismiss | !party | !healparty")
+        say("[Offline] Gear & Bank: !inv | !equip | !unequip | !augment | !sort | !loot | !bank | !sharedbank | !deposit | !withdraw | !sdeposit | !swithdraw | !shop | !buy | !sell | !repair")
+        say("[Offline] Quests & World: !difficulty | !quest | !startquest | !questlog | !favor | !reward | !claim | !populate | !bind | !places | !spawn | !tp <zone> | !zones")
     elif low in ("!zones", "/zones"):
         say(
             "[Zones] !tp shore | grotto | korthos | heyton | storehouse | crystal | collaborator | sahuagin | "

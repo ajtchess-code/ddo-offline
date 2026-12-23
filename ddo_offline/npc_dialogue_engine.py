@@ -89,8 +89,10 @@ class DynamicNpcConversation:
         if spec is None:
             return None
         opts: list[Option] = []
-        for tok, val, closes, _nxt, _act in spec.options:
-            opts.append(Option(tok[0], tok[1], val, closes=closes))
+        for tok, val, _closes, _nxt, _act in spec.options:
+            # DDO's dialogue UI requires `dialog=29` (closes=False, order >= 1) for selectable
+            # action buttons; only the final exit button (value < 0) uses `dialog=7` (closes=True).
+            opts.append(Option(tok[0], tok[1], val, closes=(val < 0)))
         ids = iter(range(self._ids, self._ids + 64))
         self._ids += 64
         return build_show_dialogue_body(self.npc_iid, self.name_token, spec.line, opts, ids=ids)

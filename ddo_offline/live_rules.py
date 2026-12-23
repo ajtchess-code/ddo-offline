@@ -342,6 +342,126 @@ class ItemRules:
     dr_bypass: tuple[str, ...]
     min_level: int
     buffs: tuple[tuple[str, str, int], ...] = ()  # (stat, bonus_type, value)
+    elemental_procs: tuple[tuple[str, int, int], ...] = ()  # (damage_type, dice_num, dice_sides)
+    energy_resist: tuple[tuple[str, int], ...] = ()  # (element, amount)
+
+
+_ELEMENTAL_PROC_PATTERNS: tuple[tuple[str, str, int], ...] = (
+    (r"^fiery(?:\s+(\d+))?$", "fire", 6),
+    (r"^flaming(?:\s+burst)?(?:\s+(\d+))?$", "fire", 6),
+    (r"^icy(?:\s+burst)?(?:\s+(\d+))?$", "cold", 6),
+    (r"^frost(?:\s+(\d+))?$", "cold", 6),
+    (r"^chilling(?:\s+(\d+))?$", "cold", 6),
+    (r"^shocking(?:\s+burst)?(?:\s+(\d+))?$", "electric", 6),
+    (r"^electric(?:\s+(\d+))?$", "electric", 6),
+    (r"^acid(?:\s+(\d+))?$", "acid", 6),
+    (r"^corrosive(?:\s+(\d+))?$", "acid", 6),
+    (r"^holy(?:\s+(\d+))?$", "good", 6),
+    (r"^good(?:\s+(\d+))?$", "good", 6),
+    (r"^undead\s*bane(?:\s+(\d+))?$", "bane", 10),
+    (r"^bane(?:\s+(\d+))?$", "bane", 10),
+    (r"^vampirism(?:\s+(\d+))?$", "vampirism", 3),
+)
+
+_ABILITY_MAP: dict[str, str] = {
+    "strength": "str", "str": "str",
+    "dexterity": "dex", "dex": "dex",
+    "constitution": "con", "con": "con",
+    "intelligence": "int", "int": "int",
+    "wisdom": "wis", "wis": "wis",
+    "charisma": "cha", "cha": "cha",
+}
+
+_SPELLPOWER_MAP: dict[str, str] = {
+    "Potency": "spellpower",
+    "SpellPower": "spellpower",
+    "Combustion": "spellpower_fire",
+    "Glaciation": "spellpower_cold",
+    "Magnetism": "spellpower_electric",
+    "Corrosion": "spellpower_acid",
+    "Impulse": "spellpower_force",
+    "Radiance": "spellpower_light",
+    "Devotion": "spellpower_positive",
+    "Nullification": "spellpower_negative",
+}
+
+
+def _parse_int_safe(raw: Any, default: int = 0) -> int:
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_effect_entries(
+    effects_raw: Any,
+) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """Parse SQLite `Effect` entries (used by augments & enhancements) into `(stat, bonus_type, val)` + DR bypasses."""
+    out: list[tuple[str, str, int]] = []
+    bypasses: list[str] = []
+    for eff in _as_list(effects_raw):
+        if not isinstance(eff, dict):
+            continue
+        raw_types = _as_list(eff.get("Type"))
+        bonus_kind = str(eff.get("Bonus") or eff.get("BonusType") or "enhancement").strip().lower()
+        amt = _parse_int_safe(eff.get("Amount") if eff.get("Amount") is not None else eff.get("Value1"), 0)
+        item_label = str(eff.get("Item") or eff.get("Description1") or "").strip()
+        for t in raw_types:
+            ts = str(t or "").strip()
+            if ts == "AbilityBonus":
+                ab = _ABILITY_MAP.get(item_label.lower())
+                if ab:
+                    out.append((ab, bonus_kind, amt))
+                elif item_label.lower() == "all":
+                    for a in ("str", "dex", "con", "int", "wis", "cha"):
+                        out.append((a, bonus_kind, amt))
+            elif ts in ("Hitpoints", "HitPoints", "FalseLife", "Vitality"):
+                out.append(("hp", bonus_kind, amt))
+            elif ts in ("SpellPoints", "WizardryNumber", "Power"):
+                out.append(("sp", bonus_kind, amt))
+            elif ts in ("PRR", "PhysicalSheltering"):
+                out.append(("prr", bonus_kind, amt))
+            elif ts in ("MRR", "MagicalSheltering"):
+                out.append(("mrr", bonus_kind, amt))
+            elif ts == "Sheltering":
+                out.append(("prr", bonus_kind, amt))
+                out.append(("mrr", bonus_kind, amt))
+            elif ts in ("SaveBonus", "Resistance"):
+                sl = item_label.lower()
+                if sl in ("fortitude", "reflex", "will"):
+                    out.append((sl, bonus_kind, amt))
+                else:
+                    out.append(("saves", bonus_kind, amt))
+            elif ts == "SkillBonus":
+                if item_label.lower() == "all":
+                    out.append(("skills_all", bonus_kind, amt))
+                elif item_label:
+                    out.append((f"skill_{item_label.lower()}", bonus_kind, amt))
+            elif ts == "Fortification":
+                out.append(("fortification", bonus_kind, amt))
+            elif ts in ("ACBonus", "ArmorBonus", "ArmorClass"):
+                out.append(("ac", bonus_kind, amt))
+            elif ts in ("DodgeBonus", "Dodge"):
+                out.append(("ac", "dodge", amt))
+                out.append(("dodge", "dodge", amt))
+            elif ts in ("SpellPower", "Potency"):
+                out.append(("spellpower", bonus_kind, amt))
+            elif ts in _SPELLPOWER_MAP:
+                out.append((_SPELLPOWER_MAP[ts], bonus_kind, amt))
+            elif ts in ("SpellDC", "SpellFocusMastery", "SchoolFocusNumber"):
+                out.append(("spell_dc", bonus_kind, amt))
+            elif ts in ("Weapon_Attack", "Accuracy"):
+                out.append(("attack", bonus_kind, amt))
+            elif ts in ("Weapon_Damage", "Deadly"):
+                out.append(("damage", bonus_kind, amt))
+            elif ts == "Weapon_AttackAndDamage":
+                out.append(("attack", bonus_kind, amt))
+                out.append(("damage", bonus_kind, amt))
+            elif ts == "DRBypass":
+                val_str = str(eff.get("Value") or "").strip()
+                if val_str:
+                    bypasses.append(val_str)
+    return out, bypasses
 
 
 def _as_list(val: Any) -> list[Any]:
@@ -377,17 +497,21 @@ def lookup_item_rules(name: str, db_path: Optional[Path] = None) -> Optional[Ite
     max_dex_raw = attrs.get("MaximumDexBonus")
     max_dex = int(float(max_dex_raw)) if max_dex_raw is not None and str(max_dex_raw).lstrip("-").isdigit() else None
     buffs: list[tuple[str, str, int]] = []
+    procs: list[tuple[str, int, int]] = []
+    energy_res: list[tuple[str, int]] = []
     for b in _as_list(attrs.get("Buff")):
         if not isinstance(b, dict):
             continue
-        btype_name = str(b.get("Type") or "")
-        bonus_kind = str(b.get("Bonus") or "enhancement").lower()
-        try:
-            val = int(float(b.get("Value1", 0) or 0))
-        except (TypeError, ValueError):
-            val = 0
+        btype_name = str(b.get("Type") or "").strip()
+        bonus_kind = str(b.get("BonusType") or b.get("Bonus") or "enhancement").strip().lower()
+        target_label = str(b.get("Item") or b.get("Description1") or "").strip()
+        val = _parse_int_safe(b.get("Value1"), 0)
         if btype_name == "WeaponEnchantment":
             enh = max(enh, val)
+        elif btype_name == "ArmorEnchantment":
+            armor_b = armor_b + val if val > 0 else armor_b
+        elif btype_name == "ShieldEnchantment":
+            shield_b = shield_b + val if val > 0 else shield_b
         elif btype_name in ("ArmorBonus", "ArmorClass"):
             if bonus_kind == "natural":
                 buffs.append(("natural", "natural", val))
@@ -397,16 +521,58 @@ def lookup_item_rules(name: str, db_path: Optional[Path] = None) -> Optional[Ite
                 armor_b = max(armor_b, val)
         elif btype_name == "NaturalArmor":
             buffs.append(("natural", "natural", val))
-        elif btype_name == "Deflection":
+        elif btype_name in ("Deflection", "Protection"):
             buffs.append(("deflection", "deflection", val))
+        elif btype_name == "Dodge":
+            buffs.append(("ac", "dodge", val))
+            buffs.append(("dodge", "dodge", val))
+        elif btype_name == "PhysicalSheltering":
+            buffs.append(("prr", bonus_kind, val))
+        elif btype_name == "MagicalSheltering":
+            buffs.append(("mrr", bonus_kind, val))
+        elif btype_name == "Sheltering":
+            buffs.append(("prr", bonus_kind, val))
+            buffs.append(("mrr", bonus_kind, val))
+        elif btype_name == "Fortification":
+            buffs.append(("fortification", bonus_kind, val))
         elif btype_name == "AbilityBonus":
-            ab = str(b.get("Item") or "").strip().lower()[:3]
-            if ab in ("str", "dex", "con", "int", "wis", "cha"):
+            ab = _ABILITY_MAP.get(target_label.lower())
+            if ab:
                 buffs.append((ab, bonus_kind or "enhancement", val))
         elif btype_name in ("SaveBonus", "Resistance"):
             buffs.append(("saves", bonus_kind or "resistance", val))
-        elif btype_name == "SpellPower":
-            buffs.append(("spell_power", bonus_kind or "equipment", val))
+        elif btype_name == "FortitudeSave":
+            buffs.append(("fortitude", bonus_kind or "resistance", val))
+        elif btype_name == "ReflexSave":
+            buffs.append(("reflex", bonus_kind or "resistance", val))
+        elif btype_name == "WillSave":
+            buffs.append(("will", bonus_kind or "resistance", val))
+        elif btype_name == "Accuracy":
+            buffs.append(("attack", bonus_kind or "competence", val))
+        elif btype_name == "Deadly":
+            buffs.append(("damage", bonus_kind or "competence", val))
+        elif btype_name == "Seeker":
+            buffs.append(("crit_confirm", bonus_kind or "enhancement", val))
+        elif btype_name in ("FalseLife", "Vitality"):
+            buffs.append(("hp", bonus_kind or "enhancement", val))
+        elif btype_name in ("WizardryNumber", "Power"):
+            buffs.append(("sp", bonus_kind or "enhancement", val))
+        elif btype_name in _SPELLPOWER_MAP:
+            buffs.append((_SPELLPOWER_MAP[btype_name], bonus_kind or "equipment", val))
+        elif btype_name in ("SpellFocusMastery", "SchoolFocusNumber"):
+            buffs.append(("spell_dc", bonus_kind or "equipment", val))
+        elif btype_name == "EnergyResistance":
+            elem = target_label.lower()
+            if elem and val > 0:
+                energy_res.append((elem, val))
+        else:
+            bt_low = btype_name.lower()
+            for pat, dtype, sides in _ELEMENTAL_PROC_PATTERNS:
+                m = re.match(pat, bt_low)
+                if m:
+                    dice_n = int(m.group(1)) if m.group(1) else max(1, val or 1)
+                    procs.append((dtype, dice_n, sides))
+                    break
 
     return ItemRules(
         name=str(attrs.get("Name") or name),
@@ -424,7 +590,271 @@ def lookup_item_rules(name: str, db_path: Optional[Path] = None) -> Optional[Ite
         dr_bypass=tuple(str(x) for x in _as_list(attrs.get("DRBypass"))),
         min_level=int(float(attrs.get("MinLevel", 1) or 1)),
         buffs=tuple(buffs),
+        elemental_procs=tuple(procs),
+        energy_resist=tuple(energy_res),
     )
+
+
+# ---------------------------------------------------------------------------
+# Augments, Patron Favor Tiers, Multiclassing & Past Lives
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class AugmentRules:
+    name: str
+    slot_type: str
+    min_level: int
+    bonuses: tuple[tuple[str, str, int], ...] = ()
+    dr_bypass: tuple[str, ...] = ()
+    description: str = ""
+
+
+def lookup_augment_rules(query: str, db_path: Optional[Path] = None) -> Optional[AugmentRules]:
+    """Look up an augment from SQLite `game_entities` (`category='augment'`, 2,206 rows)."""
+    q = (query or "").strip().lower()
+    if not q:
+        return None
+    augs = _load_category("augment", db_path)
+    attrs = augs.get(q)
+    if attrs is None:
+        for k, v in augs.items():
+            if q in k:
+                attrs = v
+                break
+    if attrs is None:
+        return None
+    bonuses, bypasses = _parse_effect_entries(attrs.get("Effect"))
+    return AugmentRules(
+        name=str(attrs.get("Name") or query),
+        slot_type=str(attrs.get("Type") or "Colorless"),
+        min_level=_parse_int_safe(attrs.get("MinLevel"), 1),
+        bonuses=tuple(bonuses),
+        dr_bypass=tuple(bypasses),
+        description=str(attrs.get("Description") or attrs.get("_desc") or ""),
+    )
+
+
+@dataclass(frozen=True)
+class PatronInfo:
+    name: str
+    tiers: tuple[int, ...]
+    reward_feat: str = ""
+
+
+def load_patrons(db_path: Optional[Path] = None) -> dict[str, PatronInfo]:
+    """Load all 22 DDO patrons & their favor thresholds from SQLite `game_entities`."""
+    raw = _load_category("patron", db_path)
+    out: dict[str, PatronInfo] = {}
+    for attrs in raw.values():
+        nm = str(attrs.get("Name") or "").strip()
+        if not nm:
+            continue
+        t_str = str(attrs.get("FavorTiers") or "")
+        tiers = tuple(int(p) for p in t_str.split() if p.isdigit())
+        out[nm] = PatronInfo(name=nm, tiers=tiers, reward_feat=str(attrs.get("AssociatedFavorFeat") or ""))
+    return out
+
+
+_PATRON_TIER_BONUSES: dict[str, tuple[tuple[str, str, int], ...]] = {
+    "The Coin Lords": (("skill_haggle", "favor", 2),),
+    "House Kundarak": (("prr", "favor", 2),),
+    "House Jorasco": (("hp", "favor", 10),),
+    "House Phiarlan": (("reflex", "favor", 1), ("spellpower", "favor", 10)),
+    "House Deneith": (("hp", "favor", 10), ("prr", "favor", 2)),
+    "The Silver Flame": (("will", "favor", 1), ("mrr", "favor", 2)),
+    "The Twelve": (("sp", "favor", 20), ("spellpower", "favor", 10)),
+    "The Free Agents": (("saves", "favor", 1),),
+    "Agents of Argonnessen": (("hp", "favor", 10), ("saves", "favor", 1)),
+}
+
+TOTAL_FAVOR_MILESTONES: tuple[int, ...] = (100, 400, 1000, 1750, 3200)
+
+
+def patron_unlocked_tiers(
+    patron_favor: dict[str, int], db_path: Optional[Path] = None
+) -> list[tuple[str, int, int]]:
+    """Return `(patron_name, tier_num, threshold)` for every unlocked patron tier."""
+    patrons = load_patrons(db_path)
+    unlocked: list[tuple[str, int, int]] = []
+    for nm, val in (patron_favor or {}).items():
+        info = patrons.get(nm)
+        if info is None:
+            for pk, pv in patrons.items():
+                if pk.lower() == nm.lower():
+                    info = pv
+                    break
+        if info is None:
+            continue
+        for idx, thresh in enumerate(info.tiers, 1):
+            if int(val) >= thresh:
+                unlocked.append((info.name, idx, thresh))
+    return unlocked
+
+
+def patron_favor_bonuses(
+    patron_favor: dict[str, int], db_path: Optional[Path] = None
+) -> dict[str, list[tuple[str, int]]]:
+    """Aggregate passive stat bonuses unlocked by patron favor tiers and total favor milestones."""
+    out: dict[str, list[tuple[str, int]]] = {}
+    for pname, _tier, _thresh in patron_unlocked_tiers(patron_favor, db_path):
+        for stat, btype, val in _PATRON_TIER_BONUSES.get(pname, (("hp", "favor", 5),)):
+            out.setdefault(stat, []).append((btype, val))
+    total = sum(int(v) for v in (patron_favor or {}).values())
+    for ms in TOTAL_FAVOR_MILESTONES:
+        if total >= ms:
+            out.setdefault("hp", []).append(("untyped", 10))
+            if ms >= 1000:
+                out.setdefault("saves", []).append(("untyped", 1))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Multiclassing & Reincarnation / Past Lives
+# ---------------------------------------------------------------------------
+
+_BASE_CLASSES: tuple[str, ...] = (
+    "Alchemist", "Artificer", "Barbarian", "Bard", "Cleric", "Druid",
+    "Favored Soul", "Fighter", "Monk", "Paladin", "Ranger", "Rogue",
+    "Sorcerer", "Warlock", "Wizard",
+)
+
+VALID_CLASSES: dict[str, str] = {c.lower(): c for c in _BASE_CLASSES}
+for _arch in _ARCHETYPE_TO_BASE:
+    VALID_CLASSES[_arch.lower()] = _arch
+
+_FULL_BAB_CLASSES: frozenset[str] = frozenset({"Barbarian", "Fighter", "Paladin", "Ranger"})
+_HALF_BAB_CLASSES: frozenset[str] = frozenset({"Sorcerer", "Wizard"})
+
+_CASTING_ABILITY: dict[str, str] = {
+    "Wizard": "INT", "Artificer": "INT", "Alchemist": "INT",
+    "Cleric": "WIS", "Druid": "WIS", "Favored Soul": "WIS", "Ranger": "WIS", "Monk": "WIS",
+    "Sorcerer": "CHA", "Bard": "CHA", "Warlock": "CHA", "Paladin": "CHA",
+}
+
+
+def normalize_class_name(raw: str) -> Optional[str]:
+    q = re.sub(r"\s+", " ", (raw or "").strip()).lower()
+    if not q:
+        return None
+    if q in VALID_CLASSES:
+        return VALID_CLASSES[q]
+    for k, v in VALID_CLASSES.items():
+        if q in k:
+            return v
+    return None
+
+
+def multiclass_bab(class_levels: dict[str, int], total_level: int) -> int:
+    """DDO / D&D 3.5e multiclass Base Attack Bonus across up to 3 heroic classes + Epic levels."""
+    heroic_bab = 0
+    for cls_name, lvl in (class_levels or {}).items():
+        base = _ARCHETYPE_TO_BASE.get(cls_name, cls_name)
+        lv = max(0, min(20, int(lvl)))
+        if base in _FULL_BAB_CLASSES:
+            heroic_bab += lv
+        elif base in _HALF_BAB_CLASSES:
+            heroic_bab += lv // 2
+        else:
+            heroic_bab += (lv * 3) // 4
+    epic_bab = max(0, (max(1, int(total_level)) - 20 + 1) // 2)
+    return heroic_bab + epic_bab
+
+
+def multiclass_save_bonus(
+    class_levels: dict[str, int], save: str, total_level: int, db_path: Optional[Path] = None
+) -> int:
+    """Single-class delegates directly to `class_save_bonus`; multiclass sums per-class saves."""
+    active = [(c, int(l)) for c, l in (class_levels or {}).items() if int(l) > 0]
+    if len(active) == 1:
+        return class_save_bonus(active[0][0], save, total_level, db_path=db_path)
+    if not active:
+        return class_save_bonus("Fighter", save, total_level, db_path=db_path)
+    total = sum(class_save_bonus(c, save, min(20, l), db_path=db_path) for c, l in active)
+    epic_bonus = max(0, (max(1, int(total_level)) - 20) // 2)
+    return total + epic_bonus
+
+
+def multiclass_has_evasion(class_levels: dict[str, int]) -> bool:
+    return any(class_has_evasion(c, int(l)) for c, l in (class_levels or {}).items())
+
+
+def multiclass_divine_grace(class_levels: dict[str, int], cha_mod: int) -> int:
+    return max((divine_grace_bonus(c, int(l), cha_mod) for c, l in (class_levels or {}).items()), default=0)
+
+
+def multiclass_sneak_attack_dice(class_levels: dict[str, int]) -> int:
+    dice = 0
+    for c, l in (class_levels or {}).items():
+        if c in ("Rogue", "Dark Hunter") and int(l) > 0:
+            dice += sneak_attack_dice(c, int(l))
+    return max(1, dice)
+
+
+def multiclass_sp(
+    class_levels: dict[str, int],
+    abilities: dict[str, int],
+    total_level: int,
+    db_path: Optional[Path] = None,
+) -> int:
+    total = 0
+    for c, l in (class_levels or {}).items():
+        if int(l) <= 0:
+            continue
+        base = _ARCHETYPE_TO_BASE.get(c, c)
+        ab_key = _CASTING_ABILITY.get(base, "INT")
+        mod = (int(abilities.get(ab_key, 10)) - 10) // 2
+        total += class_sp_for_level(c, min(20, int(l)), casting_ability_mod=mod, db_path=db_path)
+    if total > 0 and total_level > 20:
+        total += (total_level - 20) * 45
+    return total
+
+
+def format_class_split(class_levels: dict[str, int], fallback_class: str, total_level: int) -> str:
+    active = [(c, int(l)) for c, l in (class_levels or {}).items() if int(l) > 0]
+    if not active:
+        return f"{fallback_class} {min(20, total_level)}" + (f" (+ Epic {total_level - 20})" if total_level > 20 else "")
+    text = " / ".join(f"{c} {l}" for c, l in sorted(active, key=lambda x: -x[1]))
+    if total_level > 20:
+        text += f" (+ Epic {total_level - 20})"
+    return text
+
+
+PAST_LIFE_PERKS: dict[str, tuple[tuple[str, str, int], ...]] = {
+    "barbarian": (("hp", "past_life", 10),),
+    "fighter": (("attack", "past_life", 1),),
+    "paladin": (("saves", "past_life", 1),),
+    "rogue": (("fort_bypass", "past_life", 5),),
+    "wizard": (("spell_dc", "past_life", 1),),
+    "sorcerer": (("sp", "past_life", 20),),
+    "cleric": (("will", "past_life", 1), ("spellpower_positive", "past_life", 10)),
+    "ranger": (("damage", "past_life", 2),),
+    "monk": (("damage", "past_life", 1),),
+    "bard": (("saves", "past_life", 1),),
+    "druid": (("hp", "past_life", 10),),
+    "artificer": (("sp", "past_life", 15),),
+    "alchemist": (("sp", "past_life", 15),),
+    "warlock": (("mrr", "past_life", 3),),
+    "favored soul": (("sp", "past_life", 20),),
+    "epic_martial": (("prr", "past_life", 3),),
+    "epic_arcane": (("sp", "past_life", 20), ("spellpower", "past_life", 10)),
+    "epic_divine": (("hp", "past_life", 10), ("prr", "past_life", 3)),
+    "epic_primal": (("hp", "past_life", 10),),
+}
+
+
+def compute_past_life_bonuses(past_lives: dict[str, int]) -> dict[str, list[tuple[str, int]]]:
+    """Compute passive stat bonuses from Heroic & Epic Past Life stacks (max 3 stacks each)."""
+    out: dict[str, list[tuple[str, int]]] = {}
+    for key, stacks_raw in (past_lives or {}).items():
+        stacks = max(0, min(3, int(stacks_raw)))
+        if stacks <= 0:
+            continue
+        low = key.strip().lower()
+        base = _ARCHETYPE_TO_BASE.get(key.strip(), "").lower()
+        perks = PAST_LIFE_PERKS.get(low) or PAST_LIFE_PERKS.get(base) or (("hp", "past_life", 5),)
+        for stat, _btype, val in perks:
+            out.setdefault(stat, []).append(("untyped", val * stacks))
+    return out
 
 
 @dataclass(frozen=True)
