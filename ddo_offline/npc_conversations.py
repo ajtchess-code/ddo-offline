@@ -181,6 +181,87 @@ def conversation_for(npc_template: int, npc_iid: bytes, name: Optional[tuple[int
     return Conversation(g, npc_iid, name) if g else None
 
 
+_AUTO_GRAPHS: dict[str, int] = {}
+_AUTO_INDEX_BUILT: bool = False
+
+
+def build_npc_graph_index(ddo_dir: Optional[Path] = None, max_scan: int = 800) -> dict[str, int]:
+    """Scan `client_gamelogic.dat` `0x0C` conversation graphs and index them by normalized NPC name."""
+    global _AUTO_INDEX_BUILT
+    root = Path(ddo_dir) if ddo_dir is not None else _DDO_DIR
+    if root is None:
+        return dict(_AUTO_GRAPHS)
+    gl_path = root / "client_gamelogic.dat"
+    loc_path = root / "client_local_English.dat"
+    if not gl_path.exists() or not loc_path.exists():
+        return dict(_AUTO_GRAPHS)
+    from .dat_reader import TurbineDatArchive
+    from .gamelogic_records import dialogue_flow
+    from .starter_weapons import _LocalStrings
+
+    try:
+        with TurbineDatArchive(gl_path) as gl, _LocalStrings(loc_path) as strings:
+            class _Lookup(dict):
+                def get(self, key, default=None):
+                    tab, tok = key
+                    return strings.resolve(tab, tok) or default
+
+            lookup = _Lookup()
+            scanned = 0
+            for entry in gl.iter_entries():
+                if (entry.did >> 24) != 0x0C:
+                    continue
+                scanned += 1
+                if scanned > max_scan:
+                    break
+                try:
+                    raw = gl.read_entry_data(entry, decompress=True)
+                    flow = dialogue_flow(raw, lookup)
+                except Exception:
+                    continue
+                if not flow:
+                    continue
+                first_text = " ".join(txt for _k, txt in flow[:2]).lower()
+                for word_key in first_text.split():
+                    if len(word_key) >= 6:
+                        _AUTO_GRAPHS.setdefault(word_key, entry.did)
+        _AUTO_INDEX_BUILT = True
+    except Exception:
+        pass
+    return dict(_AUTO_GRAPHS)
+
+
+def find_graph_for_npc(npc_template: int, npc_name: str = "") -> Optional[int]:
+    """Resolve an NPC's `0x0C` conversation graph DID (explicit map first, then auto-matched index)."""
+    if npc_template in NPC_GRAPHS:
+        return NPC_GRAPHS[npc_template]
+    clean = (npc_name or "").split("[")[0].strip().lower()
+    if not clean:
+        return None
+    if not _AUTO_INDEX_BUILT and _DDO_DIR is not None:
+        build_npc_graph_index(_DDO_DIR)
+    if clean in _AUTO_GRAPHS:
+        return _AUTO_GRAPHS[clean]
+    for tok in clean.split():
+        if len(tok) >= 6 and tok in _AUTO_GRAPHS:
+            return _AUTO_GRAPHS[tok]
+    return None
+
+
+def conversation_for_any(
+    npc_template: int,
+    npc_iid: bytes,
+    name: Optional[tuple[int, int]],
+    fallback_name: str = "",
+) -> Optional[Conversation]:
+    """Return a live client-graph `Conversation` using explicit or auto-matched `0x0C` graphs."""
+    gid = find_graph_for_npc(npc_template, fallback_name)
+    if not gid or name is None:
+        return None
+    g = graph(gid)
+    return Conversation(g, npc_iid, name) if g else None
+
+
 _HEALER_WORDS = ("healer", "cleric", "brother ", "sister ", "barkeep", "bartender", "tavern", "innkeeper", "spirit binder")
 _TRAINER_WORDS = ("trainer", "master of", "guild", "instructor")
 _BANKER_WORDS = ("banker", "kundarak", "bank ", "vault", "teller")

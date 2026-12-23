@@ -10,6 +10,7 @@ a complete playable run with zero manual chat commands.
 from __future__ import annotations
 
 import math
+import re
 import struct
 from typing import Any, Optional
 
@@ -44,6 +45,22 @@ DUNGEON_THEMES: dict[str, dict[str, Any]] = {
         "mobs": (("Iron Construct", MOB_MELEE_DID), ("Arcane Sentry", MOB_CASTER_DID)),
         "boss": ("Warforged Foreman", MOB_MELEE_DID),
     },
+    "hobgoblin": {
+        "mobs": (("Hobgoblin Soldier", MOB_MELEE_DID), ("Hobgoblin Witch Doctor", MOB_CASTER_DID)),
+        "boss": ("Hobgoblin Warlord", MOB_MELEE_DID),
+    },
+    "pirate": {
+        "mobs": (("Bloodtide Buccaneer", MOB_MELEE_DID), ("Pirate Swashbuckler", MOB_CASTER_DID)),
+        "boss": ("Captain Bloodtide", MOB_MELEE_DID),
+    },
+    "dragon": {
+        "mobs": (("Draconic Cultist", MOB_CASTER_DID), ("Fire Giant", MOB_MELEE_DID)),
+        "boss": ("Red Dragon Velah", MOB_MELEE_DID),
+    },
+    "vampire": {
+        "mobs": (("Vampire Spawn", MOB_MELEE_DID), ("Barovian Werewolf", MOB_MELEE_DID), ("Strahd Acolyte", MOB_CASTER_DID)),
+        "boss": ("Strahd's Lieutenant", MOB_CASTER_DID),
+    },
     "default": {
         "mobs": (("Bandit Marauder", MOB_MELEE_DID), ("Cultist Mage", MOB_CASTER_DID)),
         "boss": ("Dungeon Guardian", MOB_MELEE_DID),
@@ -54,15 +71,23 @@ DUNGEON_THEMES: dict[str, dict[str, Any]] = {
 def pick_dungeon_theme(area_name: str, quest_name: str = "") -> str:
     """Choose an authentic enemy theme for a dungeon from its area or quest name."""
     low = f"{area_name} {quest_name}".lower()
-    if any(w in low for w in ("sahuagin", "korthos", "redemption", "sacrifice", "misery", "grotto", "wave", "sea", "tidal")):
+    if any(w in low for w in ("sahuagin", "korthos", "redemption", "sacrifice", "misery", "grotto", "wave", "tidal")) or re.search(r"\bsea\b", low):
         return "sahuagin"
-    if any(w in low for w in ("crypt", "tomb", "rest", "necro", "doom", "undead", "catacomb", "delera", "ravenloft", "grave", "barrow")):
+    if any(w in low for w in ("ravenloft", "strahd", "barovia", "vampire", "castle")):
+        return "vampire"
+    if any(w in low for w in ("crypt", "tomb", "rest", "necro", "doom", "undead", "catacomb", "delera", "grave", "barrow")):
         return "undead"
-    if any(w in low for w in ("kobold", "waterworks", "sewer", "durk", "baudry", "smuggler", "shan", "mine", "gnash")):
+    if any(w in low for w in ("shan", "tangleroot", "splinterskull", "hobgoblin")):
+        return "hobgoblin"
+    if any(w in low for w in ("pirate", "three_barrel", "three-barrel", "cove", "bloodtide")):
+        return "pirate"
+    if any(w in low for w in ("vault_of_night", "vault of night", "gianthold", "dragon", "velah", "giant")):
+        return "dragon"
+    if any(w in low for w in ("kobold", "waterworks", "sewer", "durk", "baudry", "smuggler", "mine", "gnash")):
         return "kobold"
     if any(w in low for w in ("spider", "miller", "scorpion", "haverdasher", "web", "vermin", "nest", "cellar")):
         return "spider"
-    if any(w in low for w in ("warehouse", "information", "construct", "cannith", "forge", "clockwork", "golem")):
+    if any(w in low for w in ("warehouse", "information", "construct", "cannith", "forge", "clockwork", "golem", "sharn", "forged", "blades")):
         return "construct"
     return "default"
 

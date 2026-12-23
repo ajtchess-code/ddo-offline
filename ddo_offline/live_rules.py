@@ -60,7 +60,7 @@ ICONIC_RACES: frozenset[str] = frozenset({
     "Eladrin Chaosmancer",
 })
 
-STACKING_BONUS_TYPES: frozenset[str] = frozenset({"dodge", "untyped"})
+STACKING_BONUS_TYPES: frozenset[str] = frozenset({"dodge", "untyped", "stacking"})
 
 _ARCHETYPE_TO_BASE: dict[str, str] = {
     "Acolyte of the Skin": "Warlock",

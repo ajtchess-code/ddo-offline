@@ -173,12 +173,75 @@ def dispatch_say_command(
         say(f"[Feats] {fstr}")
     elif low.startswith(("!trainfeat ", "/trainfeat ")):
         fname = say_text.split(None, 1)[1].strip()
-        if fname and fname not in combat_st.trained_feats:
-            combat_st.trained_feats.append(fname)
-            handler._persist_character_meta(session, combat_st)
-            say(f"[Feats] Trained feat: {fname} ({len(combat_st.trained_feats)} total).")
+        ok, msg, pkts = combat_st.train_feat_validated(session, fname)
+        if pkts:
+            replies.extend(pkts)
         else:
-            say(f"[Feats] Already trained or invalid feat {fname!r}.")
+            say(msg)
+        if ok:
+            handler._persist_character_meta(session, combat_st)
+    elif low == "!stance" or low.startswith(("!stance ", "/stance ")):
+        from .feat_stance_engine import CURATED_STANCES
+
+        parts = say_text.split(None, 1)
+        if len(parts) < 2:
+            active = ", ".join(sorted(combat_st.active_stances)) or "none"
+            say(f"[Stance] Active: {active} | Available: {', '.join(CURATED_STANCES)}")
+        else:
+            ok, msg, pkts = combat_st.toggle_stance(session, parts[1].strip())
+            replies.extend(pkts) if pkts else say(msg)
+            if ok:
+                handler._persist_character_meta(session, combat_st)
+    elif low == "!filigree" or low.startswith(("!filigree ", "/filigree ")):
+        parts = say_text.split(None, 1)
+        arg = parts[1].strip() if len(parts) > 1 else "list"
+        if arg.lower() == "list":
+            from .gear_sets_engine import compute_filigree_bonuses
+
+            _bon, sets = compute_filigree_bonuses(combat_st.sentient_filigrees)
+            fstr = ", ".join(f"{'Rare ' if r else ''}{n}" for n, r in combat_st.sentient_filigrees) or "none"
+            say(f"[Filigree] ({len(combat_st.sentient_filigrees)}/10) {fstr} | Sets: {', '.join(sets) or 'none'}")
+        elif arg.lower() == "clear":
+            combat_st.sentient_filigrees.clear()
+            combat_st.recalculate_vitals()
+            handler._persist_character_meta(session, combat_st)
+            say("[Filigree] Cleared all sentient filigrees.")
+        else:
+            is_rare = arg.lower().startswith("rare ")
+            fq = arg[5:].strip() if is_rare else arg
+            ok, msg, pkts = combat_st.slot_filigree(session, fq, rare=is_rare)
+            replies.extend(pkts) if pkts else say(msg)
+            if ok:
+                handler._persist_character_meta(session, combat_st)
+    elif low in ("!sets", "/sets"):
+        from .gear_sets_engine import compute_filigree_bonuses, compute_named_set_bonuses
+
+        eq_names = [nm for _i, _d, nm in combat_st.equipped_slots.values() if nm]
+        _nb, nsets = compute_named_set_bonuses(eq_names) if eq_names else ([], [])
+        _fb, fsets = compute_filigree_bonuses(combat_st.sentient_filigrees) if combat_st.sentient_filigrees else ({}, [])
+        say(f"[Sets] Gear Sets: {', '.join(nsets) or 'none'} | Filigree Sets: {', '.join(fsets) or 'none'}")
+    elif low.startswith(("!craft ", "/craft ")):
+        toks = say_text.split()[1:]
+        if len(toks) < 3 or not toks[1].isdigit():
+            say("[Cannith Crafting] Usage: !craft <slot> <ml> <prefix> [suffix] [extra]")
+        else:
+            slot_k, ml_v = toks[0], int(toks[1])
+            pfx = toks[2]
+            sfx = toks[3] if len(toks) > 3 else ""
+            ext = toks[4] if len(toks) > 4 else ""
+            ok, msg, pkts = combat_st.craft_cannith_gear(session, slot_k, ml_v, pfx, sfx, ext)
+            replies.extend(pkts) if pkts else say(msg)
+            if ok:
+                handler._persist_character_meta(session, combat_st)
+                handler._persist_inventory(session, combat_st)
+    elif low in ("!doors", "/doors"):
+        from .world_portals import list_zone_doors
+
+        doors = list_zone_doors(combat_st.spawn_names, combat_st.zone_slug)
+        if not doors:
+            say(f"[Doors] No walk-up doors indexed in {combat_st.zone_slug}.")
+        else:
+            say("[Doors] " + " | ".join(f"{d['name']} -> {d['dest_slug']}" for d in doors[:10]))
     elif low in ("!iconic", "/iconic"):
         from .live_rules import EPIC_XP_TABLE, ICONIC_RACES
 
@@ -455,11 +518,66 @@ def dispatch_say_command(
                 replies.append(pack_combat_sub_objects(session, sort_subs[i : i + 8]))
             handler._persist_inventory(session, combat_st)
         say("[Inventory] Backpack sorted alphabetically.")
+    elif low in ("!spellbook", "/spellbook", "!spells", "/spells") or low.startswith(("!spellbook ", "/spellbook ", "!spells ", "/spells ")):
+        from .spellbook_engine import load_class_spellbook
+
+        arg = say_text.split(None, 1)[1].strip() if len(say_text.split(None, 1)) > 1 else ""
+        sb = combat_st.spellbook_dict()
+        if not sb["has_caster"]:
+            say(f"[Spellbook] {combat_st.class_split_display()} has no spellcasting classes.")
+        elif arg.isdigit():
+            want_lvl = int(arg)
+            for cname in sb["classes"]:
+                sc = load_class_spellbook(cname)
+                if sc is None:
+                    continue
+                at_lvl = [s.name for s in sc.spells if s.spell_level == want_lvl]
+                say(f"[{cname} Lv{want_lvl} Spells ({len(at_lvl)})] " + (", ".join(at_lvl[:16]) or "None"))
+        else:
+            swap_state = "READY (Hub/Shrine)" if combat_st.can_swap_spells() else "LOCKED (Rest at a Shrine or hub)"
+            say(f"[Spellbook] Swapping: {swap_state}")
+            for cname, info in sb["classes"].items():
+                slots_txt = ", ".join(f"L{k}:{v}" for k, v in info["slots"].items()) or "none"
+                prep_txt = ", ".join(info["prepared_spells"][:10]) or "none"
+                say(
+                    f"  {cname} (Lv{info['class_level']}, {info['casting_stat']} {info['casting_stat_score']}, DC {info['base_spell_dc']}+L) | "
+                    f"Slots [{slots_txt}] | Known {info['known_count']}/{info['total_class_spells']} | Prepared: {prep_txt}"
+                )
+    elif low.startswith(("!prepare ", "/prepare ")):
+        rest = say_text.split(None, 1)[1].strip()
+        if "|" in rest:
+            cls_q, sp_q = (p.strip() for p in rest.split("|", 1))
+        else:
+            cls_q, sp_q = None, rest
+        ok, msg, pkts = combat_st.prepare_spell(session, sp_q, class_name=cls_q)
+        replies.extend(pkts) if pkts else say(msg)
+        if ok:
+            handler._persist_character_meta(session, combat_st)
+    elif low.startswith(("!unprepare ", "/unprepare ")):
+        rest = say_text.split(None, 1)[1].strip()
+        if "|" in rest:
+            cls_q, sp_q = (p.strip() for p in rest.split("|", 1))
+        else:
+            cls_q, sp_q = None, rest
+        ok, msg, pkts = combat_st.unprepare_spell(session, sp_q, class_name=cls_q)
+        replies.extend(pkts) if pkts else say(msg)
+        if ok:
+            handler._persist_character_meta(session, combat_st)
+    elif low.startswith(("!scribe ", "/scribe ")):
+        rest = say_text.split(None, 1)[1].strip()
+        if "|" in rest:
+            cls_q, sp_q = (p.strip() for p in rest.split("|", 1))
+        else:
+            cls_q, sp_q = None, rest
+        ok, msg, pkts = combat_st.scribe_scroll(session, sp_q, class_name=cls_q)
+        replies.extend(pkts) if pkts else say(msg)
+        if ok:
+            handler._persist_character_meta(session, combat_st)
     elif low in ("!help", "/help"):
         say("[Offline] Character: !char | !stats | !saves | !skills | !trainskill | !feats | !trainfeat | !enh | !destiny | !reaper | !levelup [class] | !tr | !etr | !resetap | !iconic")
-        say("[Offline] Combat & Companions: !pa | !precision | !block | !sneak | !defensive | !meta | !cleave | !trip | !sunder | !stun | !buffs | !rest | !hire | !dismiss | !party | !healparty")
-        say("[Offline] Gear & Bank: !inv | !equip | !unequip | !augment | !sort | !loot | !bank | !sharedbank | !deposit | !withdraw | !sdeposit | !swithdraw | !shop | !buy | !sell | !repair")
-        say("[Offline] Quests & World: !difficulty | !quest | !startquest | !questlog | !favor | !reward | !claim | !populate | !bind | !places | !spawn | !tp <zone> | !zones")
+        say("[Offline] Spells & Combat: !spellbook [lvl] | !prepare | !unprepare | !scribe | !pa | !precision | !block | !stance | !sneak | !defensive | !meta | !cleave | !trip | !sunder | !stun | !buffs | !rest | !hire | !dismiss | !party | !healparty")
+        say("[Offline] Gear & Bank: !inv | !equip | !unequip | !augment | !filigree | !sets | !craft | !sort | !loot | !bank | !sharedbank | !deposit | !withdraw | !sdeposit | !swithdraw | !shop | !buy | !sell | !repair")
+        say("[Offline] Quests & World: !difficulty | !quest | !startquest | !questlog | !favor | !reward | !claim | !populate | !doors | !bind | !places | !spawn | !tp <zone> | !zones")
     elif low in ("!zones", "/zones"):
         say(
             "[Zones] !tp shore | grotto | korthos | heyton | storehouse | crystal | collaborator | sahuagin | "

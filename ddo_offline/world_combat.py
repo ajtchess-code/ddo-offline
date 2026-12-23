@@ -1149,6 +1149,14 @@ class LiveZoneCombatState:
     active_hireling: Optional[object] = None
     _applied_bonus_hp: int = 0
     _applied_bonus_sp: int = 0
+    # Feats, Stances, Sentient Filigrees, & Cannith Crafting
+    active_stances: set[str] = field(default_factory=set)
+    sentient_filigrees: list[tuple[str, bool]] = field(default_factory=list)
+    crafted_items: dict[str, dict] = field(default_factory=dict)
+    # Full Class Spellbooks & Shrine Swapping
+    known_spells: dict[str, list[str]] = field(default_factory=dict)
+    prepared_spells: dict[str, list[str]] = field(default_factory=dict)
+    shrine_swapping_ready: bool = False
 
     def alloc_effect_id(self) -> int:
         eid = self.next_effect_id
@@ -1651,17 +1659,26 @@ class LiveZoneCombatState:
         return iid, name, payout
 
     def _equipped_item_buffs(self) -> list[tuple[str, str, int]]:
-        """Collect `(stat, bonus_type, value)` bonuses from all equipped gear slots."""
+        """Collect `(stat, bonus_type, value)` bonuses from equipped gear, crafted gear, & named sets."""
+        from .gear_sets_engine import compute_named_set_bonuses
         from .live_rules import lookup_item_rules
 
         out: list[tuple[str, str, int]] = []
+        eq_names: list[str] = []
         for _slot_name, (_iid, _did, nm) in self.equipped_slots.items():
             if not nm:
                 continue
-            ir = lookup_item_rules(nm)
-            if ir is None:
+            eq_names.append(nm)
+            crafted = self.crafted_items.get(nm)
+            if crafted is not None:
+                out.extend((str(s), str(b), int(v)) for s, b, v in crafted.get("buffs", ()))
                 continue
-            out.extend(ir.buffs)
+            ir = lookup_item_rules(nm)
+            if ir is not None:
+                out.extend(ir.buffs)
+        if eq_names:
+            set_buffs, _active_sets = compute_named_set_bonuses(eq_names)
+            out.extend(set_buffs)
         return out
 
     def _class_levels_map(self) -> dict[str, int]:
@@ -1675,8 +1692,10 @@ class LiveZoneCombatState:
         return format_class_split(self._class_levels_map(), self.class_name, self.level)
 
     def _all_passive_bonuses(self) -> dict[str, list[tuple[str, int]]]:
-        """Merge gear, augments, enhancements/destinies, reaper trees, past lives, and patron favor."""
+        """Merge gear, named sets, augments, filigrees, feats, stances, enhancements/destinies, reaper, past lives, favor."""
         from .enhancement_engine import compute_enhancement_bonuses, compute_reaper_bonuses
+        from .feat_stance_engine import compute_feat_bonuses, compute_stance_bonuses
+        from .gear_sets_engine import compute_filigree_bonuses
         from .live_rules import compute_past_life_bonuses, lookup_augment_rules, patron_favor_bonuses
 
         out: dict[str, list[tuple[str, int]]] = {}
@@ -1688,11 +1707,15 @@ class LiveZoneCombatState:
                 if ar is not None:
                     for stat, btype, val in ar.bonuses:
                         out.setdefault(stat, []).append((btype, val))
+        fil_bon = compute_filigree_bonuses(self.sentient_filigrees)[0] if self.sentient_filigrees else {}
         for src in (
             compute_enhancement_bonuses(self.trained_enh_nodes) if self.trained_enh_nodes else {},
             compute_reaper_bonuses(self.trained_reaper_nodes) if self.trained_reaper_nodes else {},
             compute_past_life_bonuses(self.past_lives) if self.past_lives else {},
             patron_favor_bonuses(self.patron_favor) if self.patron_favor else {},
+            compute_feat_bonuses(self.trained_feats, self.level) if self.trained_feats else {},
+            compute_stance_bonuses(self.active_stances) if self.active_stances else {},
+            fil_bon,
         ):
             for stat, vals in src.items():
                 out.setdefault(stat, []).extend(vals)
@@ -1784,13 +1807,19 @@ class LiveZoneCombatState:
         return armor_b, shield_b, max_dex, wearing
 
     def saving_throw_bonus(self, kind: str, now: Optional[float] = None) -> int:
-        """Player Fortitude / Reflex / Will saving throw bonus using real class tables & Divine Grace."""
+        """Player Fortitude / Reflex / Will saving throw bonus using real class tables, feats & Divine Grace."""
+        from .feat_stance_engine import feat_combat_modifiers
         from .live_rules import multiclass_divine_grace, multiclass_save_bonus, stack_bonuses
 
         now = time.time() if now is None else now
         k = (kind or "fortitude").lower()
         ab_key = {"fortitude": "CON", "reflex": "DEX", "will": "WIS"}.get(k, "CON")
         ab_mod = (self.effective_ability(ab_key, now) - 10) // 2
+        fmods = feat_combat_modifiers(self.trained_feats) if self.trained_feats else {}
+        if k == "reflex" and fmods.get("insightful_reflexes"):
+            ab_mod = max(ab_mod, (self.effective_ability("INT", now) - 10) // 2)
+        if k == "will" and fmods.get("force_of_personality"):
+            ab_mod = max(ab_mod, (self.effective_ability("CHA", now) - 10) // 2)
         cmap = self._class_levels_map()
         base = multiclass_save_bonus(cmap, k, self.level)
         cha_mod = (self.effective_ability("CHA", now) - 10) // 2
@@ -2347,6 +2376,315 @@ class LiveZoneCombatState:
             build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq()),
         ]
         return True, msg, pkts
+
+    def train_feat_validated(self, session: TurbineSession, feat_query: str) -> tuple[bool, str, list[bytes]]:
+        """Train a feat from SQLite `game_entities` (370 feats) with prereq checks, applying real stats."""
+        from .feat_stance_engine import find_feat, validate_feat_prereqs
+        from .live_rules import multiclass_bab
+
+        q = (feat_query or "").strip()
+        if not q:
+            return False, "[Feats] Specify a feat name.", []
+        spec = find_feat(q)
+        if spec is None:
+            if q not in self.trained_feats:
+                self.trained_feats.append(q)
+                msg = f"[Feats] Trained feat: {q} ({len(self.trained_feats)} total)."
+                return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+            return False, f"[Feats] Already trained {q!r}.", []
+        bab = multiclass_bab(self._class_levels_map(), self.level)
+        ok, reason = validate_feat_prereqs(
+            spec, level=self.level, bab=bab, abilities=self.abilities, owned_feats=self.trained_feats
+        )
+        if not ok:
+            return False, f"[Feats] {reason}", []
+        self.trained_feats.append(spec.name)
+        self.recalculate_vitals()
+        msg = f"[Feats] Trained {spec.name}! (HP {self.max_hp}, SP {self.max_sp}, AC {self.effective_ac()}, Fort/Ref/Will +{self.saving_throw_bonus('fortitude')}/+{self.saving_throw_bonus('reflex')}/+{self.saving_throw_bonus('will')})"
+        subs = [
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_MAX_HIT_POINTS, encode_signed_int32_wire(self.max_hp)),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
+            build_server_chat_sub_object(self.next_chat_seq(), self.next_msg_seq(), msg),
+        ]
+        return True, msg, [pack_combat_sub_objects(session, subs)]
+
+    def toggle_stance(self, session: TurbineSession, stance_query: str) -> tuple[bool, str, list[bytes]]:
+        """Toggle an active DDO combat stance (Combat Expertise, Rage, Defensive Stance, etc.)."""
+        from .feat_stance_engine import find_stance
+
+        spec = find_stance(stance_query)
+        if spec is None:
+            return False, f"[Stance] Unknown stance {stance_query!r}.", []
+        key = spec.name.lower()
+        if key in self.active_stances:
+            self.active_stances.remove(key)
+            state_txt = "OFF"
+        else:
+            self.active_stances.add(key)
+            state_txt = "ON"
+        self.recalculate_vitals()
+        msg = (
+            f"[Stance] {spec.name}: {state_txt} ({spec.description}) | "
+            f"AC {self.effective_ac()}, PRR {self.effective_prr()}, HP {self.max_hp}"
+        )
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def slot_filigree(self, session: TurbineSession, filigree_query: str, *, rare: bool = False) -> tuple[bool, str, list[bytes]]:
+        """Slot a Sentient Weapon filigree (from 445 SQLite filigrees, max 10 slots)."""
+        from .gear_sets_engine import compute_filigree_bonuses, lookup_filigree
+
+        spec = lookup_filigree(filigree_query)
+        if spec is None:
+            return False, f"[Filigree] Could not find filigree {filigree_query!r}.", []
+        if len(self.sentient_filigrees) >= 10:
+            self.sentient_filigrees.pop(0)
+        self.sentient_filigrees.append((spec.name, bool(rare)))
+        self.recalculate_vitals()
+        _bon, sets = compute_filigree_bonuses(self.sentient_filigrees)
+        set_txt = f" | Active sets: {', '.join(sets)}" if sets else ""
+        msg = f"[Filigree] Slotted {'Rare ' if rare else ''}{spec.name} ({len(self.sentient_filigrees)}/10){set_txt}."
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def craft_cannith_gear(
+        self, session: TurbineSession, slot: str, ml: int, prefix: str, suffix: str = "", extra: str = ""
+    ) -> tuple[bool, str, list[bytes]]:
+        """Craft a Minimum-Level-scaled Cannith item, store it in backpack & equip it immediately."""
+        from .gear_sets_engine import craft_cannith_item
+
+        spec = craft_cannith_item(slot, ml, prefix, suffix, extra)
+        iid = struct.pack("<I", 0xB4F00000 + self.store_items_delivered + 1) + b"\x04\x00\x2a\x03"
+        self.store_items_delivered += 1
+        self.register_item(iid, spec.item_did, spec.name, price=max(50, spec.min_level * 40))
+        self.crafted_items[spec.name] = {
+            "buffs": [list(b) for b in spec.buffs],
+            "elemental_procs": [list(p) for p in spec.elemental_procs],
+            "slot": spec.slot,
+            "min_level": spec.min_level,
+        }
+        self.equipped_slots[spec.slot] = (iid, spec.item_did, spec.name)
+        if spec.slot == "weapon1":
+            self.weapon_name = spec.name
+            self.weapon_did = spec.item_did
+        self.recalculate_vitals()
+        msg = f"[Cannith Crafting] Crafted & equipped {spec.name} in [{spec.slot}]!"
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def can_swap_spells(self) -> bool:
+        """True when in a safe hub/tavern or right after resting at a Rest Shrine (until combat)."""
+        return catalog_zone_slug(self.zone_slug) in _SAFE_HUB_ZONES or bool(self.shrine_swapping_ready)
+
+    def _resolve_casting_class(self, class_name: Optional[str] = None) -> Optional[str]:
+        from .spellbook_engine import load_class_spellbook
+
+        if class_name:
+            sc = load_class_spellbook(class_name)
+            return sc.class_name if sc is not None else None
+        levels = self.class_levels or {self.class_name: self.level}
+        # Prefer primary class if it casts, else first casting class in multiclass split.
+        primary = load_class_spellbook(self.class_name)
+        if primary is not None and primary.class_name in levels:
+            return primary.class_name
+        for cname in levels:
+            sc = load_class_spellbook(cname)
+            if sc is not None:
+                return sc.class_name
+        return primary.class_name if primary is not None else None
+
+    def _ensure_known_spells(self, cls_name: str) -> list[str]:
+        from .spellbook_engine import default_known_spells
+
+        if cls_name not in self.known_spells or not self.known_spells[cls_name]:
+            clvl = int((self.class_levels or {self.class_name: self.level}).get(cls_name, self.level))
+            self.known_spells[cls_name] = default_known_spells(cls_name, clvl)
+        return self.known_spells[cls_name]
+
+    def spellbook_dict(self) -> dict:
+        from .spellbook_engine import spellbook_summary
+
+        levels = self.class_levels or {self.class_name: self.level}
+        abilities = {k: self.effective_ability(k) for k in ("STR", "DEX", "CON", "INT", "WIS", "CHA")}
+        return spellbook_summary(levels, abilities, self.known_spells, self.prepared_spells)
+
+    def prepare_spell(
+        self,
+        session: TurbineSession,
+        spell_query: str,
+        *,
+        class_name: Optional[str] = None,
+        force: bool = False,
+    ) -> tuple[bool, str, list[bytes]]:
+        from .spellbook_engine import (
+            find_class_spell,
+            is_scribing_caster,
+            load_class_spellbook,
+            spell_slots_for_class_level,
+        )
+
+        if not force and not self.can_swap_spells():
+            return False, "[Spellbook] You must be in a safe hub/tavern or rest at a Rest Shrine before swapping spells.", []
+        cls = self._resolve_casting_class(class_name)
+        if cls is None:
+            return False, f"[Spellbook] {class_name or self.class_name} is not a spellcasting class.", []
+        schema = load_class_spellbook(cls)
+        if schema is None:
+            return False, f"[Spellbook] No spell list found for {cls}.", []
+        sp = find_class_spell(cls, spell_query)
+        if sp is None:
+            return False, f"[Spellbook] Spell {spell_query!r} is not on the {cls} spell list.", []
+        clvl = int((self.class_levels or {self.class_name: self.level}).get(cls, self.level))
+        stat_score = self.effective_ability(schema.casting_stat)
+        slots = spell_slots_for_class_level(cls, clvl, stat_score)
+        if sp.spell_level not in slots:
+            req_stat = 10 + sp.spell_level
+            return (
+                False,
+                f"[Spellbook] Level {sp.spell_level} {cls} spell '{sp.name}' is locked "
+                f"(needs class slots and {schema.casting_stat} {req_stat}+; you have {stat_score}).",
+                [],
+            )
+        if is_scribing_caster(cls):
+            known = self._ensure_known_spells(cls)
+            if sp.name not in known and not sp.auto_granted:
+                return False, f"[Spellbook] '{sp.name}' is not in your {cls} spellbook yet. Use !scribe {sp.name} first.", []
+        prep = self.prepared_spells.setdefault(cls, [])
+        if sp.name in prep:
+            return False, f"[Spellbook] '{sp.name}' is already prepared for {cls}.", []
+        if sp.auto_granted:
+            prep.append(sp.name)
+            msg = f"[Spellbook] '{sp.name}' (Lv{sp.spell_level} {cls}) is auto-granted and ready!"
+            return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+        by_name = {s.name.lower(): s for s in schema.spells}
+        used = sum(
+            1
+            for nm in prep
+            if nm.lower() in by_name
+            and by_name[nm.lower()].spell_level == sp.spell_level
+            and not by_name[nm.lower()].auto_granted
+        )
+        cap = slots[sp.spell_level]
+        if used >= cap:
+            return (
+                False,
+                f"[Spellbook] No open Level {sp.spell_level} slots for {cls} ({used}/{cap} used). Use !unprepare <spell> first.",
+                [],
+            )
+        prep.append(sp.name)
+        msg = f"[Spellbook] Prepared '{sp.name}' (Lv{sp.spell_level} {cls}, {used + 1}/{cap} slots used)."
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def unprepare_spell(
+        self,
+        session: TurbineSession,
+        spell_query: str,
+        *,
+        class_name: Optional[str] = None,
+        force: bool = False,
+    ) -> tuple[bool, str, list[bytes]]:
+        if not force and not self.can_swap_spells():
+            return False, "[Spellbook] You must be in a safe hub/tavern or rest at a Rest Shrine before swapping spells.", []
+        cls = self._resolve_casting_class(class_name)
+        if cls is None:
+            return False, f"[Spellbook] {class_name or self.class_name} is not a spellcasting class.", []
+        prep = self.prepared_spells.get(cls) or []
+        ql = (spell_query or "").strip().lower()
+        idx = next((i for i, nm in enumerate(prep) if nm.lower() == ql), None)
+        if idx is None:
+            idx = next((i for i, nm in enumerate(prep) if ql and ql in nm.lower()), None)
+        if idx is None:
+            return False, f"[Spellbook] '{spell_query}' is not currently prepared for {cls}.", []
+        removed = prep.pop(idx)
+        msg = f"[Spellbook] Unprepared '{removed}' from {cls}."
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def scribe_scroll(
+        self,
+        session: TurbineSession,
+        spell_query: str,
+        *,
+        class_name: Optional[str] = None,
+    ) -> tuple[bool, str, list[bytes]]:
+        from .spellbook_engine import find_class_spell, is_scribing_caster
+
+        cls = self._resolve_casting_class(class_name)
+        if cls is None:
+            return False, f"[Spellbook] {class_name or self.class_name} is not a spellcasting class.", []
+        if not is_scribing_caster(cls):
+            return False, f"[Spellbook] {cls} does not scribe scrolls (only Wizard, Artificer, and Alchemist).", []
+        sp = find_class_spell(cls, spell_query)
+        if sp is None:
+            return False, f"[Spellbook] Spell {spell_query!r} is not on the {cls} spell list.", []
+        known = self._ensure_known_spells(cls)
+        if sp.name in known:
+            return False, f"[Spellbook] '{sp.name}' is already inscribed in your {cls} spellbook.", []
+        cost = 0 if sp.spell_level <= 1 else sp.spell_level * 25
+        if cost > 0 and self.gold < cost:
+            return False, f"[Spellbook] Need {cost} gp to scribe '{sp.name}' (you have {self.gold} gp).", []
+        if cost > 0:
+            self.gold -= cost
+        known.append(sp.name)
+        cost_note = f" (-{cost} gp)" if cost > 0 else " (free starter inscription)"
+        msg = f"[Spellbook] Inscribed '{sp.name}' (Lv{sp.spell_level}) into your {cls} spellbook{cost_note}!"
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def character_sheet_dict(self) -> dict:
+        """JSON-serializable live character snapshot for the Web Panel UI."""
+        from .enhancement_engine import epic_destiny_points, reaper_points_spent
+        from .gear_sets_engine import compute_filigree_bonuses, compute_named_set_bonuses
+        from .live_rules import patron_unlocked_tiers
+
+        eq_names = [nm for _i, _d, nm in self.equipped_slots.values() if nm]
+        _nb, named_sets = compute_named_set_bonuses(eq_names) if eq_names else ([], [])
+        _fb, fil_sets = compute_filigree_bonuses(self.sentient_filigrees) if self.sentient_filigrees else ({}, [])
+        h = self.active_hireling
+        return {
+            "name": self.player_name,
+            "zone": self.zone_slug,
+            "level": self.level,
+            "class_name": self.class_name,
+            "class_split": self.class_split_display(),
+            "class_levels": dict(self.class_levels),
+            "xp": self.xp,
+            "gold": self.gold,
+            "hp": self.hp,
+            "max_hp": self.max_hp,
+            "sp": self.sp,
+            "max_sp": self.max_sp,
+            "ac": self.effective_ac(),
+            "prr": self.effective_prr(),
+            "mrr": self.effective_mrr(),
+            "fortification": self.effective_fortification(),
+            "spell_power": self.effective_spell_power(),
+            "saves": {
+                "fortitude": self.saving_throw_bonus("fortitude"),
+                "reflex": self.saving_throw_bonus("reflex"),
+                "will": self.saving_throw_bonus("will"),
+            },
+            "abilities": {k: self.effective_ability(k) for k in ("STR", "DEX", "CON", "INT", "WIS", "CHA")},
+            "difficulty": self.difficulty,
+            "reaper_xp": self.reaper_xp,
+            "reaper_points": self.reaper_points,
+            "reaper_points_spent": reaper_points_spent(self.trained_reaper_nodes),
+            "reaper_nodes": dict(self.trained_reaper_nodes),
+            "enh_nodes": dict(self.trained_enh_nodes),
+            "ap_spent": self.ap_spent,
+            "destiny_points": epic_destiny_points(self.level),
+            "feats": list(self.trained_feats),
+            "stances": sorted(self.active_stances),
+            "equipped": {sl: nm for sl, (_i, _d, nm) in self.equipped_slots.items()},
+            "named_sets": named_sets,
+            "augments": {k: list(v) for k, v in self.slotted_augments.items()},
+            "filigrees": [{"name": n, "rare": r} for n, r in self.sentient_filigrees],
+            "filigree_sets": fil_sets,
+            "past_lives": dict(self.past_lives),
+            "patron_favor": dict(self.patron_favor),
+            "favor_tiers": [
+                {"patron": p, "tier": t, "threshold": th} for p, t, th in patron_unlocked_tiers(self.patron_favor)
+            ],
+            "wilderness_slayers": dict(self.wilderness_slayers),
+            "hireling": {"name": h.name, "role": h.role, "level": h.level} if h is not None else None,
+            "spellbook": self.spellbook_dict(),
+            "can_swap_spells": self.can_swap_spells(),
+        }
 
     def scale_xp(self, xp: int) -> int:
         """Experience after this account's PANEL XP rate (a positive award never rounds to nothing)."""
@@ -3442,6 +3780,10 @@ class LiveZoneCombatState:
         """Restore player HP & SP to full and send live S->C property deltas + chat message."""
         self.hp = self.max_hp
         self.sp = self.max_sp
+        swap_note = ""
+        if self._resolve_casting_class() is not None:
+            self.shrine_swapping_ready = True
+            swap_note = " Spellbook swapping unlocked until you enter combat."
         subs = [
             build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_SPELL_POINTS, encode_signed_int32_wire(self.sp)),
@@ -3449,7 +3791,7 @@ class LiveZoneCombatState:
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Shrine] Rested! HP restored to {self.hp}/{self.max_hp}, SP restored to {self.sp}/{self.max_sp}.",
+                f"[Shrine] Rested! HP restored to {self.hp}/{self.max_hp}, SP restored to {self.sp}/{self.max_sp}.{swap_note}",
             ),
         ]
         return [pack_combat_sub_objects(session, subs)]
@@ -3529,6 +3871,7 @@ class LiveZoneCombatState:
         return max(1, dmg + dmg_buff + self.weapon_enhancement)
 
     def _engage(self, mob: LiveMonster, now: float) -> None:
+        self.shrine_swapping_ready = False
         mob.last_player_hit_ts = now
         mob.returning = False
         if not mob.engaged:
@@ -4312,6 +4655,15 @@ class LiveZoneCombatState:
             )
             return [pack_combat_sub_objects(session, subs)]
 
+        from .feat_stance_engine import feat_combat_modifiers
+
+        fmods = feat_combat_modifiers(self.trained_feats) if self.trained_feats else {}
+        if fmods.get("crit_double"):
+            threat_span = max(1, 21 - crit_min)
+            crit_min = max(2, 21 - threat_span * 2)
+        if fmods.get("overwhelming_crit") and d20 >= 19:
+            crit_mult += 1
+
         eff_fort = max(0, mob.fortification - self.effective_fort_bypass())
         fort_blocked = False
         crit = False
@@ -4350,8 +4702,12 @@ class LiveZoneCombatState:
                     dr_note = f" [{blocked} DR/{mob.dr_bypass}]"
         dmg = rules.mitigate(dmg, mob.prr)
         proc_notes: list[str] = []
-        if ir is not None and ir.elemental_procs:
-            for pdtype, pd_num, pd_sides in ir.elemental_procs:
+        active_procs = list(ir.elemental_procs) if (ir is not None and ir.elemental_procs) else []
+        crafted_w = self.crafted_items.get(self.weapon_name)
+        if crafted_w:
+            active_procs.extend(tuple(p) for p in crafted_w.get("elemental_procs", ()))
+        if active_procs:
+            for pdtype, pd_num, pd_sides in active_procs:
                 if pdtype == "vampirism":
                     vheal = sum(r.randint(1, pd_sides) for _ in range(pd_num))
                     if self.hp < self.max_hp:
@@ -4389,9 +4745,12 @@ class LiveZoneCombatState:
         if not ranged and "weapon2" in self.equipped_slots and mob.hp > 0:
             w2_ir = lookup_item_rules(self.equipped_slots["weapon2"][2])
             if w2_ir is None or w2_ir.shield_bonus == 0:
+                twf_t = int(fmods.get("twf_tier", 0))
+                oh_pen = max(0, 2 - twf_t)
+                oh_scale = 0.5 + 0.25 * min(2, twf_t)
                 oh_roll = r.randint(1, 20)
-                if oh_roll == 20 or (oh_roll != 1 and oh_roll + atk - 2 >= mob_ac):
-                    oh_dmg = max(1, self._roll_weapon_damage(r, False, False) // 2)
+                if oh_roll == 20 or (oh_roll != 1 and oh_roll + atk - oh_pen >= mob_ac):
+                    oh_dmg = max(1, int(round(self._roll_weapon_damage(r, False, False) * oh_scale)))
                     mob.hp = max(0, mob.hp - oh_dmg)
                     subs.append(build_entity_prop_sub_object(
                         self.next_entity_seq(mob.iid), mob.iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(mob.hp)
@@ -4402,7 +4761,8 @@ class LiveZoneCombatState:
                     ))
         # Two-Handed Glancing Blow splash to up to 2 nearby enemies within 3.5m
         if two_handed and not ranged and mob.pos is not None:
-            splash = max(1, int(round(dmg * 0.3)))
+            g_mult = float(fmods.get("thf_glancing_mult", 0.0)) or 0.3
+            splash = max(1, int(round(dmg * g_mult)))
             splashed = 0
             for other in list(self.monsters.values()):
                 if not other.alive or other is mob or other.pos is None or splashed >= 2:
