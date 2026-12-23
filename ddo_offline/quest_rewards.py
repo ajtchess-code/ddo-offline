@@ -245,10 +245,12 @@ def build_quest_journal_subs(cs, quest: QuestSpec, status: int, completions: int
     """Emit character journal property updates (`Status`, `NumCompleted`) for `quest`."""
     from .world_combat import build_self_prop_sub_object, encode_signed_int32_wire
 
-    return [
-        build_self_prop_sub_object(cs.next_sub_seq(), quest.status_prop, encode_signed_int32_wire(status)),
-        build_self_prop_sub_object(cs.next_sub_seq(), quest.completed_prop, encode_signed_int32_wire(completions)),
-    ]
+    out: list[bytes] = []
+    if quest.status_prop:
+        out.append(build_self_prop_sub_object(cs.next_sub_seq(), quest.status_prop, encode_signed_int32_wire(status)))
+    if quest.completed_prop:
+        out.append(build_self_prop_sub_object(cs.next_sub_seq(), quest.completed_prop, encode_signed_int32_wire(completions)))
+    return out
 
 
 def build_quest_bestow_subs(cs, quest: QuestSpec, completions: int = 0) -> list[bytes]:
@@ -326,3 +328,71 @@ def build_quest_complete_subs(
     if container_iid and len(container_iid) >= 8:
         subs.append(build_rpc_sub_object(cs.next_chat_seq(), IFACE_QUEST_REWARD, METHOD_CLOSE_REWARD, container_iid[:8]))
     return subs
+
+
+DYNAMIC_QUEST_SPECS: dict[int, QuestSpec] = {}
+
+REWARD_NAME_TO_DID: dict[str, int] = {
+    "axe bane": 0x7000B7DB,
+    "bracers of assistance": 0x7000B7DE,
+    "spear bane": 0x7000B7D6,
+    "moldy quarterstaff": 0x7000B7E1,
+    "ember great axe": 0x7000B7F0,
+    "ember heavy mace": 0x7000B7EC,
+    "ember longsword": 0x7000B7F1,
+    "ember rapier": 0x7000B7E5,
+    "ember sickle": 0x7001B21E,
+    "soren's handwraps": 0x7000B7EA,
+    "eternal wand of burning hands": 0x7000B7C9,
+    "eternal wand of nimbus of light": 0x7000DA28,
+    "ember repeating light crossbow": 0x70014A4D,
+    "ember longbow": 0x70018CB0,
+    "potion of cure light wounds": 0x700033FA,
+    "potion of cure moderate wounds": 0x700033FA,
+}
+
+
+def lookup_quest_spec(quest_did: int) -> Optional[QuestSpec]:
+    """Resolve either a curated Korthos/Grotto quest or a dynamic reconstructed quest spec."""
+    return QUEST_BY_DID.get(int(quest_did)) or DYNAMIC_QUEST_SPECS.get(int(quest_did))
+
+
+def build_dynamic_quest_spec(recon_spec, *, db_path=None) -> QuestSpec:
+    """Map any `quest_engine.ReconstructedQuestSpec` to a native `QuestSpec` with real `0x70xxxxxx` rewards."""
+    import zlib
+    from .live_rules import lookup_random_loot
+
+    nm_low = (recon_spec.name or "").strip().lower()
+    for q in (*KORTHOS_QUESTS, GROTTO_QUEST):
+        if q.name.lower() == nm_low or q.dungeon_slug == recon_spec.zone_slug:
+            return q
+
+    quest_did = 0x70E00000 | (zlib.crc32(recon_spec.quest_key.encode("utf-8")) & 0xFFFFF)
+    if quest_did in DYNAMIC_QUEST_SPECS:
+        return DYNAMIC_QUEST_SPECS[quest_did]
+
+    choices: list[RewardChoice] = []
+    for rname in getattr(recon_spec, "reward_pool", ()):
+        did = REWARD_NAME_TO_DID.get(str(rname).strip().lower(), 0x7000B7DE)
+        choices.append(RewardChoice(item_did=did, name=str(rname), price=max(40, int(recon_spec.heroic_level) * 45)))
+    if not choices:
+        for item in lookup_random_loot(int(getattr(recon_spec, "heroic_level", 1)), count=3, db_path=db_path):
+            choices.append(RewardChoice(item_did=int(item.get("did", 0x7000B7DE)), name=str(item["name"]), price=int(item.get("price", 60))))
+    if not choices:
+        choices = [RewardChoice(0x7000B7F1, "Ember Longsword", 60), RewardChoice(0x7000B7DE, "Bracers of Assistance", 60)]
+
+    spec = QuestSpec(
+        quest_did=quest_did,
+        name=recon_spec.name,
+        bestower_did=0x7000B6B1,
+        bestower_name=recon_spec.giver_name,
+        dungeon_slug=recon_spec.zone_slug,
+        reward_override_did=0,
+        status_prop=0,
+        chapter_prop=0,
+        goal_prop=0,
+        completed_prop=0,
+        fallback_rewards=tuple(choices),
+    )
+    DYNAMIC_QUEST_SPECS[quest_did] = spec
+    return spec

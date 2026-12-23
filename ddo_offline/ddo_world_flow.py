@@ -1386,6 +1386,7 @@ def _renumber_entry_subchannels(
     entry: dict,
     combat_state: Optional[object],
     frag_0250_map: dict[int, int],
+    seq_0240_map: Optional[dict[int, int]] = None,
 ) -> dict:
     """Renumber ordered sub-channel sequence IDs (`02 40`, `02 50`, `04 40`, `04 00`) in a captured
     dialogue/quest entry so DDO's ordered channels execute them immediately without buffering!
@@ -1396,12 +1397,19 @@ def _renumber_entry_subchannels(
     for hh, dh in entry.get("pieces", []):
         h = bytearray(bytes.fromhex(hh))
         if len(h) >= 6 and h[:4] == b"\x02\x40\x01\x00":
-            struct.pack_into("<H", h, 4, combat_state.next_chat_seq())
+            orig_id = struct.unpack_from("<H", h, 4)[0]
+            if seq_0240_map is not None and orig_id in seq_0240_map:
+                struct.pack_into("<H", h, 4, seq_0240_map[orig_id])
+            else:
+                struct.pack_into("<H", h, 4, combat_state.next_chat_seq())
         elif len(h) >= 6 and h[:4] == b"\x02\x50\x01\x00":
             orig_id = struct.unpack_from("<H", h, 4)[0]
-            if orig_id not in frag_0250_map:
-                frag_0250_map[orig_id] = combat_state.next_chat_seq()
-            struct.pack_into("<H", h, 4, frag_0250_map[orig_id])
+            if seq_0240_map is not None and orig_id in seq_0240_map:
+                struct.pack_into("<H", h, 4, seq_0240_map[orig_id])
+            else:
+                if orig_id not in frag_0250_map:
+                    frag_0250_map[orig_id] = combat_state.next_chat_seq()
+                struct.pack_into("<H", h, 4, frag_0250_map[orig_id])
         elif len(h) >= 6 and h[:4] == b"\x04\x40\x01\x00":
             struct.pack_into("<H", h, 4, combat_state.next_sub_seq())
         elif len(h) >= 14 and h[:4] == b"\x04\x00\x01\x00":
@@ -1583,6 +1591,16 @@ def build_jeets_dialogue_step_packets(
                     ammo_icon_did = info.get("ammo_icon_did")
                 break
     frag_0250_map: dict[int, int] = {}
+    seq_0240_map: dict[int, int] = {}
+    if combat_state is not None:
+        orig_chat_seqs: set[int] = set()
+        for entry in steps[step]:
+            for hh, _dh in entry.get("pieces", []):
+                hb = bytes.fromhex(hh)
+                if len(hb) >= 6 and hb[:4] in (b"\x02\x40\x01\x00", b"\x02\x50\x01\x00"):
+                    orig_chat_seqs.add(struct.unpack_from("<H", hb, 4)[0])
+        for orig_s in sorted(orig_chat_seqs):
+            seq_0240_map[orig_s] = combat_state.next_chat_seq()
     pkts: list[bytes] = []
     for entry in steps[step]:
         if step == JEETS_WEAPON_GRANT_STEP and weapon_did is not None:
@@ -1595,7 +1613,7 @@ def build_jeets_dialogue_step_packets(
             )
             if not entry["pieces"]:
                 continue
-        renum = _renumber_entry_subchannels(entry, combat_state, frag_0250_map)
+        renum = _renumber_entry_subchannels(entry, combat_state, frag_0250_map, seq_0240_map=seq_0240_map)
         p = _repack_stream_entry(session, renum, transfer, filter_other_players=False)
         if p is not None:
             pkts.append(p)

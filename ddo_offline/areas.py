@@ -359,13 +359,22 @@ def prepare_area_zone(query: str) -> Optional[tuple[str, Area]]:
     area = find_area(catalog(), query)
     if area is None or _USER_DIR is None:
         return None
-    path = _USER_DIR / "area_zones" / f"{area.slug}.v2.json.gz"  # v2: with map-note NPCs
+    ver = "v2" if area.public else "v3"  # v3: non-public dungeons auto-populated with mobs/shrine/boss/chest
+    path = _USER_DIR / "area_zones" / f"{area.slug}.{ver}.json.gz"
     if not path.is_file():
         spot = spawn_point(cellmesh._READER, area) if cellmesh._READER is not None else None
+        region_for_pop = 1
+        rooms_for_pop = []
         if spot is not None:
             _region, room, x, y, z = spot
+            region_for_pop = _region
             tmpl_slug = TEMPLATE_DUNGEON
             new_word = landblock_word(area.block_x, area.block_y, dungeon=True)
+            if not area.public and cellmesh._READER is not None:
+                try:
+                    rooms_for_pop = cellmesh._READER.rooms(_region, new_word) or []
+                except Exception:
+                    rooms_for_pop = []
         else:
             out_spot = outdoor_spawn_point(area)
             if out_spot is None:
@@ -388,6 +397,14 @@ def prepare_area_zone(query: str) -> Optional[tuple[str, Area]]:
             (x, y, z + 0.5),
         )
         stream.extend(area_npc_entries(area))
+        if not area.public and rooms_for_pop:
+            from .dungeon_populator import build_dungeon_population_entries
+
+            stream.extend(
+                build_dungeon_population_entries(
+                    area, rooms_for_pop, region=region_for_pop, start_xyz=(x, y, z)
+                )
+            )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with gzip.open(path, "wt", encoding="utf-8") as fh:

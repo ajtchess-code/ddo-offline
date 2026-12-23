@@ -232,12 +232,22 @@ def coop_tick(sessions: Iterable, now: Optional[float] = None, data_dir: Path = 
                     create = [legacy]
                 vcs.entity_0300_seqs.pop(iid, None)  # a new object's movement channel starts at #0
                 subs.extend(create)
-                st = {"shown": True, "channel": channel, "pos": None, "sent": 0.0}
+                st = {"shown": True, "channel": channel, "pos": None, "sent": 0.0, "hp": None}
                 seen[iid] = st
             pos = _position(ocs)
             if pos != st["pos"] or now - st["sent"] >= POSITION_REFRESH_SEC:
                 subs.append(build_other_player_move(vcs, ocs, iid))
                 st["pos"], st["sent"] = pos, now
+            cur_hp = int(getattr(ocs, "hp", 0))
+            if st.get("hp") != cur_hp:
+                from .world_combat import PROP_HIT_POINTS_SHARED, build_entity_prop_sub_object, encode_signed_int32_wire
+
+                subs.append(
+                    build_entity_prop_sub_object(
+                        vcs.next_entity_seq(iid), iid, PROP_HIT_POINTS_SHARED, encode_signed_int32_wire(cur_hp)
+                    )
+                )
+                st["hp"] = cur_hp
         for iid, st in seen.items():
             if iid not in present and st["shown"]:
                 subs.append(build_remote_player_remove(st["channel"], 1, iid))
@@ -271,3 +281,159 @@ def relay_say_chat(sessions: Iterable, speaker, text: str) -> list[tuple]:
         cs = s.combat_state
         out.append((s.channel, s.endpoint, build_server_chat_packet(s, line, seq_u16=cs.next_chat_seq(), msg_counter=cs.next_msg_seq())))
     return out
+
+
+def relay_combat_action(sessions: Iterable, actor, description: str) -> list[tuple]:
+    """Broadcast a combat/spell action notice + facing update to teammates in the same zone."""
+    from .world_combat import build_server_chat_sub_object, pack_combat_sub_objects
+
+    if not _in_world(actor) or not description:
+        return []
+    actor_iid = bytes(actor.zone_transfer.char_iid[:8])
+    actor_name = str(actor.zone_transfer.char_name or "Adventurer")
+    zslug = actor.zone_transfer.zone_slug
+    out: list[tuple] = []
+    for s in sessions:
+        if s is actor or not _in_world(s) or s.zone_transfer.zone_slug != zslug:
+            continue
+        vcs = s.combat_state
+        subs = [
+            build_other_player_move(vcs, actor.combat_state, actor_iid),
+            build_server_chat_sub_object(
+                vcs.next_chat_seq(), vcs.next_msg_seq(), f"[Party] {actor_name} {description}"
+            ),
+        ]
+        out.append((s.channel, s.endpoint, pack_combat_sub_objects(s, subs)))
+    return out
+
+
+def share_party_kill(
+    sessions: Iterable,
+    killer,
+    monster_name: str,
+    xp_reward: int,
+    gold_reward: int,
+    *,
+    max_dist: float = 60.0,
+) -> list[tuple]:
+    """Share kill XP (`0x839F/0x44`), gold, and reconstructed quest progress across nearby party members."""
+    import math
+    from .protocol_ui_rpc import build_xp_popup_sub
+    from .world_combat import build_server_chat_sub_object, pack_combat_sub_objects
+
+    if not _in_world(killer):
+        return []
+    kcs = killer.combat_state
+    zslug = killer.zone_transfer.zone_slug
+    peers = [
+        s for s in sessions
+        if s is not killer
+        and _in_world(s)
+        and s.zone_transfer.zone_slug == zslug
+        and math.hypot(s.combat_state.pos_x - kcs.pos_x, s.combat_state.pos_y - kcs.pos_y) <= max_dist
+    ]
+    if not peers:
+        return []
+    share_gold = max(1, int(gold_reward) // (len(peers) + 1)) if gold_reward > 0 else 0
+    out: list[tuple] = []
+    for peer in peers:
+        pcs = peer.combat_state
+        xp_gain = pcs.scale_xp(max(0, int(xp_reward)))
+        pcs.xp += xp_gain
+        pcs.gold += share_gold
+        subs: list[bytes] = []
+        if xp_gain > 0:
+            subs.append(build_xp_popup_sub(pcs.next_chat_seq(), xp_gain))
+        lvl_note = " LEVEL UP!" if pcs.check_level_ups() else ""
+        subs.append(
+            build_server_chat_sub_object(
+                pcs.next_chat_seq(),
+                pcs.next_msg_seq(),
+                f"[Party] {killer.zone_transfer.char_name} slew {monster_name}! +{xp_gain} XP, +{share_gold} gp.{lvl_note}",
+            )
+        )
+        rq = getattr(peer, "reconstructed_quest", None)
+        if rq is not None and not rq.finished:
+            rev = rq.on_kill(monster_name)
+            if rev:
+                if rev.xp_awarded > 0:
+                    pcs.xp += pcs.scale_xp(rev.xp_awarded)
+                    pcs.check_level_ups()
+                    subs.append(build_xp_popup_sub(pcs.next_chat_seq(), rev.xp_awarded))
+                if rev.favor_awarded > 0 and rev.patron:
+                    pcs.patron_favor[rev.patron] = int(pcs.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                for ln in rev.messages:
+                    subs.append(build_server_chat_sub_object(pcs.next_chat_seq(), pcs.next_msg_seq(), ln))
+        out.append((peer.channel, peer.endpoint, pack_combat_sub_objects(peer, subs)))
+    return out
+
+
+def cast_party_heal(
+    sessions: Iterable,
+    caster,
+    heal_amount: int,
+    spell_label: str = "Cure Light Wounds",
+    target_iid: Optional[bytes] = None,
+    radius: float = 15.0,
+) -> tuple[list[tuple], list[str]]:
+    """Heal a targeted teammate or all injured party members within `radius` (full heal, no self-penalty)."""
+    import math
+    from .world_combat import (
+        PROP_HIT_POINTS,
+        build_self_prop_sub_object,
+        build_server_chat_sub_object,
+        encode_signed_int32_wire,
+        pack_combat_sub_objects,
+    )
+
+    if not _in_world(caster) or heal_amount <= 0:
+        return [], []
+    ccs = caster.combat_state
+    cname = str(caster.zone_transfer.char_name or "Ally")
+    zslug = caster.zone_transfer.zone_slug
+    out: list[tuple] = []
+    summaries: list[str] = []
+    tgt_key = bytes(target_iid[:8]) if target_iid and len(target_iid) >= 8 else b""
+    for peer in sessions:
+        if peer is caster or not _in_world(peer) or peer.zone_transfer.zone_slug != zslug:
+            continue
+        piid = bytes(peer.zone_transfer.char_iid[:8])
+        pcs = peer.combat_state
+        if pcs.hp >= pcs.max_hp or pcs.hp <= 0:
+            continue
+        dist = math.hypot(pcs.pos_x - ccs.pos_x, pcs.pos_y - ccs.pos_y)
+        if tgt_key and piid == tgt_key:
+            pass
+        elif tgt_key:
+            continue
+        elif dist > radius:
+            continue
+        gained = min(pcs.max_hp - pcs.hp, int(heal_amount))
+        pcs.hp += gained
+        subs = [
+            build_self_prop_sub_object(pcs.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(pcs.hp)),
+            build_server_chat_sub_object(
+                pcs.next_chat_seq(), pcs.next_msg_seq(),
+                f"[Party Heal] {cname}'s {spell_label} heals you for +{gained} HP! ({pcs.hp}/{pcs.max_hp})",
+            ),
+        ]
+        out.append((peer.channel, peer.endpoint, pack_combat_sub_objects(peer, subs)))
+        summaries.append(f"{peer.zone_transfer.char_name} (+{gained} HP)")
+    return out, summaries
+
+
+def party_status_lines(sessions: Iterable, viewer) -> list[str]:
+    """Return formatted status lines for all connected in-world players."""
+    players = [s for s in sessions if _in_world(s)]
+    if not players:
+        return ["[Party] No players currently in-world."]
+    lines = [f"[Party] Connected adventurers ({len(players)}):"]
+    for p in players:
+        cs = p.combat_state
+        nm = str(p.zone_transfer.char_name or "Adventurer")
+        mark = " (you)" if p is viewer else ""
+        split = cs.class_split_display() if hasattr(cs, "class_split_display") else f"{cs.class_name} {cs.level}"
+        lines.append(
+            f"  - {nm}{mark}: {split} | HP {cs.hp}/{cs.max_hp} | SP {cs.sp}/{cs.max_sp} | {p.zone_transfer.zone_slug}"
+        )
+    return lines

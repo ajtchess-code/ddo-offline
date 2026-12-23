@@ -874,18 +874,20 @@ class TurbineHandshakeHandler:
         """Open the client-graph conversation of the NPC `iid`, or run a live NPC service
         (vendor stock greeting, healer HP/SP restoration, or trainer advancement summary)."""
         from . import npc_conversations, templates
-        from .ddo_world_flow import is_shipwreck_shore_slug
+        from .ddo_world_flow import JEETS_SHIMIS_IID, is_shipwreck_shore_slug
         from .vendors import vendor_for
         from .world_combat import _stream_created_dids, build_server_chat_packet
         from .shore_escort import TALBRON_IID
 
+        if iid[:8] == JEETS_SHIMIS_IID and is_shipwreck_shore_slug(cs.zone_slug):
+            return []
         if iid == TALBRON_IID and is_shipwreck_shore_slug(cs.zone_slug):
             return self._talk_to_talbron(session, cs)
 
         did = _stream_created_dids(cs.zone_slug).get(bytes(iid))
         if not did:
             did = cs.spawn_names.get(bytes(iid)[:8], (0, ""))[0]
-        if not did:
+        if not did or (did == 0x7000B90A and is_shipwreck_shore_slug(cs.zone_slug)):
             return []
         if did in npc_conversations.NPC_GRAPHS:
             props = templates.template_properties(did) or {}
@@ -1023,8 +1025,91 @@ class TurbineHandshakeHandler:
                 "trained_skills": dict(getattr(cs, "trained_skills", {})),
                 "patron_favor": dict(getattr(cs, "patron_favor", {})),
                 "metamagic": sorted(getattr(cs, "metamagic", set())),
+                "class_levels": dict(getattr(cs, "class_levels", {})),
+                "trained_enh_nodes": dict(getattr(cs, "trained_enh_nodes", {})),
+                "trained_reaper_nodes": dict(getattr(cs, "trained_reaper_nodes", {})),
+                "slotted_augments": {k: list(v) for k, v in getattr(cs, "slotted_augments", {}).items()},
+                "past_lives": dict(getattr(cs, "past_lives", {})),
+                "wilderness_slayers": dict(getattr(cs, "wilderness_slayers", {})),
             },
         )
+
+    def _start_reconstructed_quest(
+        self, session: "TurbineSession", cs, spec, *, auto_populate: bool = True
+    ) -> list[bytes]:
+        """Start/bestow a reconstructed quest with native `0x83B5/0x73` RPC & auto-populate empty dungeons."""
+        from .ddo_login_flow import load_character_quests, save_character_quest
+        from .dungeon_populator import populate_combat_state_encounters
+        from .quest_engine import ReconstructedQuestRunner
+        from .quest_rewards import QUEST_STATUS_UNDERWAY, build_quest_bestow_subs
+        from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+        runner = ReconstructedQuestRunner(spec=spec, difficulty=cs.difficulty)
+        session.reconstructed_quest = runner
+        qspec = runner.to_reward_quest_spec()
+        out: list[bytes] = []
+        if session.zone_transfer is not None:
+            qrow = load_character_quests(session.zone_transfer.char_iid).get(qspec.quest_did)
+            comp = qrow["completions"] if qrow is not None else 0
+            save_character_quest(
+                session.zone_transfer.char_iid, qspec.quest_did, QUEST_STATUS_UNDERWAY, completions=comp, reward_claimed=0
+            )
+            out.append(pack_combat_sub_objects(session, build_quest_bestow_subs(cs, qspec, completions=comp)))
+        ev = runner.start_event()
+        for ln in ev.messages:
+            out.append(build_server_chat_packet(session, ln, seq_u16=cs.next_chat_seq(), msg_counter=cs.next_msg_seq()))
+        if auto_populate and not any(m.alive for m in cs.monsters.values()):
+            pop = populate_combat_state_encounters(
+                cs, theme_hint=spec.name, boss_name_override=runner.boss_keyword()
+            )
+            out.append(
+                build_server_chat_packet(
+                    session,
+                    f"[Dungeon] Auto-populated {len(pop['monsters'])} foe(s), boss '{pop['boss']}', shrine, lever, & treasure chest.",
+                    seq_u16=cs.next_chat_seq(),
+                    msg_counter=cs.next_msg_seq(),
+                )
+            )
+        return out
+
+    def _finish_reconstructed_quest_rewards(
+        self, session: "TurbineSession", cs, rq, rev
+    ) -> list[bytes]:
+        """Handle Patron Favor milestone unlocks and open the native `0x86F6/0x01` End-Reward Picker."""
+        from .ddo_login_flow import load_character_quests, save_character_quest
+        from .live_rules import patron_unlocked_tiers
+        from .quest_rewards import QUEST_STATUS_COMPLETED, build_reward_offer
+        from .world_combat import build_server_chat_packet, pack_combat_sub_objects
+
+        out: list[bytes] = []
+        if session.zone_transfer is None or not getattr(rev, "completed", False):
+            return out
+        char_iid = session.zone_transfer.char_iid
+        if rev.favor_awarded > 0 and rev.patron:
+            prev_tiers = set(patron_unlocked_tiers(cs.patron_favor))
+            cs.patron_favor[rev.patron] = int(cs.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+            new_tiers = set(patron_unlocked_tiers(cs.patron_favor)) - prev_tiers
+            for pn, tier_n, thresh in sorted(new_tiers):
+                out.append(
+                    build_server_chat_packet(
+                        session,
+                        f"[Favor Tier] Unlocked {pn} Tier {tier_n} ({thresh} favor)! Passive perk applied.",
+                        seq_u16=cs.next_chat_seq(),
+                        msg_counter=cs.next_msg_seq(),
+                    )
+                )
+            cs.recalculate_vitals()
+            self._persist_character_meta(session, cs)
+        qspec = rq.to_reward_quest_spec()
+        qrow = load_character_quests(char_iid).get(qspec.quest_did)
+        prev_comp = qrow["completions"] if qrow is not None else 0
+        save_character_quest(
+            char_iid, qspec.quest_did, QUEST_STATUS_COMPLETED, completions=prev_comp, reward_claimed=0
+        )
+        offer, r_subs = build_reward_offer(cs, qspec, char_iid, turbine_server_time())
+        session.pending_reward_offer = offer
+        out.append(pack_combat_sub_objects(session, r_subs))
+        return out
 
     def _restore_persisted_character_state(self, session: "TurbineSession", cs) -> list[bytes]:
         """Replay persisted SQLite inventory items, trained enhancements, character meta, and quest journal states on zone entry."""
@@ -1036,7 +1121,7 @@ class TurbineHandshakeHandler:
             load_character_meta,
             load_character_quests,
         )
-        from .quest_rewards import QUEST_BY_DID, build_quest_journal_subs
+        from .quest_rewards import lookup_quest_spec, build_quest_journal_subs
         from .store_delivery import build_store_delivery, store_item_iid
         from .world_combat import pack_combat_sub_objects
 
@@ -1054,6 +1139,19 @@ class TurbineHandshakeHandler:
             cs.trained_skills = dict(meta.get("trained_skills", cs.trained_skills))
             cs.patron_favor = dict(meta.get("patron_favor", cs.patron_favor))
             cs.metamagic = set(meta.get("metamagic", cs.metamagic))
+            if isinstance(meta.get("class_levels"), dict) and meta["class_levels"]:
+                cs.class_levels = {str(k): int(v) for k, v in meta["class_levels"].items()}
+            if isinstance(meta.get("trained_enh_nodes"), dict):
+                cs.trained_enh_nodes = {str(k): int(v) for k, v in meta["trained_enh_nodes"].items()}
+            if isinstance(meta.get("trained_reaper_nodes"), dict):
+                cs.trained_reaper_nodes = {str(k): int(v) for k, v in meta["trained_reaper_nodes"].items()}
+            if isinstance(meta.get("slotted_augments"), dict):
+                cs.slotted_augments = {str(k): list(v) for k, v in meta["slotted_augments"].items()}
+            if isinstance(meta.get("past_lives"), dict):
+                cs.past_lives = {str(k): int(v) for k, v in meta["past_lives"].items()}
+            if isinstance(meta.get("wilderness_slayers"), dict):
+                cs.wilderness_slayers = {str(k): int(v) for k, v in meta["wilderness_slayers"].items()}
+            cs.recalculate_vitals()
         subs: list[bytes] = []
 
         # Restore inventory objects before sending their equipment and appearance updates.
@@ -1090,7 +1188,7 @@ class TurbineHandshakeHandler:
 
         # 3) Restore saved quest journal states
         for qdid, qrow in load_character_quests(char_iid).items():
-            qspec = QUEST_BY_DID.get(qdid)
+            qspec = lookup_quest_spec(qdid)
             if qspec is not None:
                 subs.extend(build_quest_journal_subs(cs, qspec, qrow["status"], qrow["completions"]))
 
@@ -1713,9 +1811,14 @@ class TurbineHandshakeHandler:
                             kill_iid = cs_q.recent_kills.pop(0)
                             for qpkt in self._quest_emit(session, runner.on_kill(kill_iid.hex(), now)):
                                 out.append((session.channel, session.endpoint, qpkt))
+                            killed_mob = cs_q.monsters.get(kill_iid[:8])
+                            m_nm = (killed_mob.name if killed_mob is not None else "") or cs_q.spawn_names.get(kill_iid[:8], (0, ""))[1]
+                            if killed_mob is not None:
+                                from .coop_world import share_party_kill
+
+                                out.extend(share_party_kill(self.sessions_by_id.values(), session, m_nm, killed_mob.xp_reward, killed_mob.gold_reward))
                             rq = getattr(session, "reconstructed_quest", None)
                             if rq is not None and not rq.finished:
-                                m_nm = cs_q.spawn_names.get(kill_iid[:8], (0, ""))[1]
                                 rev = rq.on_kill(m_nm)
                                 if rev:
                                     from .protocol_ui_rpc import build_xp_popup_sub
@@ -1725,37 +1828,48 @@ class TurbineHandshakeHandler:
                                         cs_q.xp += cs_q.scale_xp(rev.xp_awarded)
                                         cs_q.check_level_ups()
                                         out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, [build_xp_popup_sub(cs_q.next_chat_seq(), rev.xp_awarded)])))
-                                    if rev.favor_awarded > 0 and rev.patron:
-                                        cs_q.patron_favor[rev.patron] = int(cs_q.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
-                                        self._persist_character_meta(session, cs_q)
                                     for ln in rev.messages:
                                         out.append((session.channel, session.endpoint, build_server_chat_packet(session, ln, seq_u16=cs_q.next_chat_seq(), msg_counter=cs_q.next_msg_seq())))
+                                    if rev.completed:
+                                        for rpkt in self._finish_reconstructed_quest_rewards(session, cs_q, rq, rev):
+                                            out.append((session.channel, session.endpoint, rpkt))
+                                    elif rev.favor_awarded > 0 and rev.patron:
+                                        cs_q.patron_favor[rev.patron] = int(cs_q.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                                        self._persist_character_meta(session, cs_q)
                         for qpkt in self._quest_emit(session, runner.poll(now)):
                             out.append((session.channel, session.endpoint, qpkt))
                     except Exception as exc:  # never let a script stall the server tick
                         if not self.quiet:
                             print(f"  [ZONE:QUEST] Script error: {exc!r}")
-                elif getattr(session, "reconstructed_quest", None) is not None and session.combat_state.recent_kills:
+                elif session.combat_state.recent_kills:
                     try:
+                        from .coop_world import share_party_kill
                         from .protocol_ui_rpc import build_xp_popup_sub
                         from .world_combat import build_server_chat_packet, pack_combat_sub_objects
 
                         cs_q = session.combat_state
-                        rq = session.reconstructed_quest
+                        rq = getattr(session, "reconstructed_quest", None)
                         while cs_q.recent_kills:
                             kill_iid = cs_q.recent_kills.pop(0)
-                            m_nm = cs_q.spawn_names.get(kill_iid[:8], (0, ""))[1]
-                            rev = rq.on_kill(m_nm)
-                            if rev:
-                                if rev.xp_awarded > 0:
-                                    cs_q.xp += cs_q.scale_xp(rev.xp_awarded)
-                                    cs_q.check_level_ups()
-                                    out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, [build_xp_popup_sub(cs_q.next_chat_seq(), rev.xp_awarded)])))
-                                if rev.favor_awarded > 0 and rev.patron:
-                                    cs_q.patron_favor[rev.patron] = int(cs_q.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
-                                    self._persist_character_meta(session, cs_q)
-                                for ln in rev.messages:
-                                    out.append((session.channel, session.endpoint, build_server_chat_packet(session, ln, seq_u16=cs_q.next_chat_seq(), msg_counter=cs_q.next_msg_seq())))
+                            killed_mob = cs_q.monsters.get(kill_iid[:8])
+                            m_nm = (killed_mob.name if killed_mob is not None else "") or cs_q.spawn_names.get(kill_iid[:8], (0, ""))[1]
+                            if killed_mob is not None:
+                                out.extend(share_party_kill(self.sessions_by_id.values(), session, m_nm, killed_mob.xp_reward, killed_mob.gold_reward))
+                            if rq is not None and not rq.finished:
+                                rev = rq.on_kill(m_nm)
+                                if rev:
+                                    if rev.xp_awarded > 0:
+                                        cs_q.xp += cs_q.scale_xp(rev.xp_awarded)
+                                        cs_q.check_level_ups()
+                                        out.append((session.channel, session.endpoint, pack_combat_sub_objects(session, [build_xp_popup_sub(cs_q.next_chat_seq(), rev.xp_awarded)])))
+                                    for ln in rev.messages:
+                                        out.append((session.channel, session.endpoint, build_server_chat_packet(session, ln, seq_u16=cs_q.next_chat_seq(), msg_counter=cs_q.next_msg_seq())))
+                                    if rev.completed:
+                                        for rpkt in self._finish_reconstructed_quest_rewards(session, cs_q, rq, rev):
+                                            out.append((session.channel, session.endpoint, rpkt))
+                                    elif rev.favor_awarded > 0 and rev.patron:
+                                        cs_q.patron_favor[rev.patron] = int(cs_q.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                                        self._persist_character_meta(session, cs_q)
                     except Exception as exc:
                         if not self.quiet:
                             print(f"  [ZONE:QUEST] Reconstructed quest error: {exc!r}")
@@ -2280,6 +2394,27 @@ class TurbineHandshakeHandler:
                                 )
                             replies.append(sync_pkt)
                             replies.extend(self._restore_persisted_character_state(session, session.combat_state))
+                            # Zero-command automatic dungeon population & quest start for non-hub dungeons
+                            if (
+                                session.quest_runner is None
+                                and getattr(session, "reconstructed_quest", None) is None
+                                and session.zone_transfer is not None
+                            ):
+                                from .ddo_world_flow import catalog_zone_slug as _cat_z, is_shipwreck_shore_slug as _is_shore
+                                from .dungeon_populator import populate_combat_state_encounters
+                                from .quest_engine import _HUB_ZONE_SKIP, quest_for_zone
+
+                                zc = _cat_z(session.zone_transfer.zone_slug)
+                                if zc not in _HUB_ZONE_SKIP and not _is_shore(zc):
+                                    auto_q = quest_for_zone(session.zone_transfer.zone_slug)
+                                    if auto_q is not None:
+                                        replies.extend(
+                                            self._start_reconstructed_quest(session, session.combat_state, auto_q, auto_populate=True)
+                                        )
+                                    elif not any(m.alive for m in session.combat_state.monsters.values()):
+                                        populate_combat_state_encounters(
+                                            session.combat_state, theme_hint=session.zone_transfer.zone_slug
+                                        )
 
                         # 2) Interactive gameplay hooks on `:9001` (Movement, Portals, Combat, Spells, Jeets, !tp/!rest)
                         if (shdr.action[3] & 0x04) and len(spayload) > cursor:
@@ -2420,8 +2555,11 @@ class TurbineHandshakeHandler:
                                     replies.extend(self._quest_emit(session, q_ev))
                                 if combat_st is not None and session.zone_transfer is not None:
                                     u_name = combat_st.spawn_names.get(used_iid[:8], (0, ""))[1]
-                                    if "chest" in (u_name or "").lower() and combat_st.zone_slug != "the_grotto_dungeon":
+                                    u_low = (u_name or "").lower()
+                                    if "chest" in u_low and combat_st.zone_slug != "the_grotto_dungeon":
                                         replies.extend(combat_st.open_dynamic_chest(session, session.zone_transfer.char_iid, used_iid))
+                                    elif "shrine" in u_low and combat_st.zone_slug != "the_grotto_dungeon":
+                                        replies.extend(combat_st.build_rest_packets(session))
                                     rq = getattr(session, "reconstructed_quest", None)
                                     if rq is not None and not rq.finished and u_name:
                                         rev = rq.on_interact(u_name)
@@ -2433,11 +2571,13 @@ class TurbineHandshakeHandler:
                                                 combat_st.xp += combat_st.scale_xp(rev.xp_awarded)
                                                 combat_st.check_level_ups()
                                                 replies.append(pack_combat_sub_objects(session, [build_xp_popup_sub(combat_st.next_chat_seq(), rev.xp_awarded)]))
-                                            if rev.favor_awarded > 0 and rev.patron:
-                                                combat_st.patron_favor[rev.patron] = int(combat_st.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
-                                                self._persist_character_meta(session, combat_st)
                                             for ln in rev.messages:
                                                 replies.append(build_server_chat_packet(session, ln, seq_u16=combat_st.next_chat_seq(), msg_counter=combat_st.next_msg_seq()))
+                                            if rev.completed:
+                                                replies.extend(self._finish_reconstructed_quest_rewards(session, combat_st, rq, rev))
+                                            elif rev.favor_awarded > 0 and rev.patron:
+                                                combat_st.patron_favor[rev.patron] = int(combat_st.patron_favor.get(rev.patron, 0)) + rev.favor_awarded
+                                                self._persist_character_meta(session, combat_st)
 
                             chest_take = False
                             if combat_st is not None and combat_st.zone_slug == "the_grotto_dungeon":
@@ -2488,7 +2628,7 @@ class TurbineHandshakeHandler:
                                 b"\x5a\x75\x1c\x35\x00\x70" in sub_body
                                 and _is_jeets_iid(session.active_target_iid)
                             )
-                            if (
+                            jeets_interact_attempt = (
                                 not portal_triggered
                                 and not dlg_click_present
                                 and session.zone_transfer is not None
@@ -2504,16 +2644,22 @@ class TurbineHandshakeHandler:
                                     or _is_jeets_iid(used_iid)
                                     or talk_action_on_jeets
                                 )
-                                and (now_ts - session.jeets_last_talk_time) >= 1.5
-                            ):
+                            )
+                            if jeets_interact_attempt:
+                                # Block fallthrough into generic `_start_npc_conversation` even during the
+                                # double-click cooldown so Jeets' native dialogue is never overwritten.
                                 jeets_triggered = True
+                            if jeets_interact_attempt and (now_ts - session.jeets_last_talk_time) >= 1.5:
                                 session.jeets_last_talk_time = now_ts
                                 session.npc_conversation = None
                                 session.last_talk_iid = JEETS_SHIMIS_IID
-                                talk_step = session.jeets_dialogue_step
-                                if talk_step >= 11:
+                                cur_step = session.jeets_dialogue_step
+                                if cur_step <= 3 or cur_step >= 11:
                                     talk_step = 0
-                                    session.jeets_dialogue_step = 0
+                                elif cur_step <= 6:
+                                    talk_step = 4
+                                else:
+                                    talk_step = 7
                                 j_pkts, _ = build_jeets_dialogue_step_packets(
                                     session,
                                     session.zone_transfer,
@@ -2904,6 +3050,9 @@ class TurbineHandshakeHandler:
                                 step = session.jeets_dialogue_step
                                 if step >= 11:
                                     step = 0
+                                if step == 8 and choice_idx == -1:
+                                    # "Actually, do you have another weapon I can try out?" -> reopen weapon menu.
+                                    step = 5
                                 weapon_did = None
                                 ammo_did = None
                                 if step == JEETS_WEAPON_GRANT_STEP:
@@ -3031,12 +3180,36 @@ class TurbineHandshakeHandler:
                                         f"  [ZONE:CAST] Spell/Feat activation did=0x{ability_did:08X} flag={ability_flag}"
                                     )
                                 if combat_st is not None and session.zone_transfer is not None:
+                                    from .coop_world import cast_party_heal
+                                    from .spells import spell_info as _sinfo
+
                                     cast_pkts = combat_st.handle_spell_cast(
                                         session,
                                         player_iid=session.zone_transfer.char_iid,
                                         ability_did=ability_did,
                                         target_iid=session.active_target_iid,
                                     )
+                                    sp_meta = _sinfo(ability_did, combat_st.class_did)
+                                    if sp_meta is not None and not sp_meta.harmful and any(w in sp_meta.name.lower() for w in ("cure", "heal", "reconstruct", "repair")):
+                                        h_amt = max(12, 10 + combat_st.level * 5)
+                                        is_mass = "mass" in sp_meta.name.lower()
+                                        p_pkts, p_sum = cast_party_heal(
+                                            self.sessions_by_id.values(),
+                                            session,
+                                            h_amt,
+                                            spell_label=sp_meta.name,
+                                            target_iid=None if is_mass else (session.active_target_iid or None),
+                                        )
+                                        if p_pkts:
+                                            self.coop_outbound.extend(p_pkts)
+                                            replies.append(
+                                                build_server_chat_packet(
+                                                    session,
+                                                    f"[Party Heal] {sp_meta.name} healed: {', '.join(p_sum)}.",
+                                                    seq_u16=combat_st.next_chat_seq(),
+                                                    msg_counter=combat_st.next_msg_seq(),
+                                                )
+                                            )
                                     if cast_pkts:
                                         update_roster_progress(
                                             session.zone_transfer.char_iid,

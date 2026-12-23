@@ -1139,6 +1139,16 @@ class LiveZoneCombatState:
     # Physical / magical resistance ratings against monster attacks and spells.
     prr: int = 0
     mrr: int = 0
+    # Multiclassing, Enhancement/Destiny/Reaper trees, Augments, Past Lives, Wilderness Slayers & Hireling
+    class_levels: dict[str, int] = field(default_factory=dict)
+    trained_enh_nodes: dict[str, int] = field(default_factory=dict)
+    trained_reaper_nodes: dict[str, int] = field(default_factory=dict)
+    slotted_augments: dict[str, list[str]] = field(default_factory=dict)
+    past_lives: dict[str, int] = field(default_factory=dict)
+    wilderness_slayers: dict[str, int] = field(default_factory=dict)
+    active_hireling: Optional[object] = None
+    _applied_bonus_hp: int = 0
+    _applied_bonus_sp: int = 0
 
     def alloc_effect_id(self) -> int:
         eid = self.next_effect_id
@@ -1645,7 +1655,7 @@ class LiveZoneCombatState:
         from .live_rules import lookup_item_rules
 
         out: list[tuple[str, str, int]] = []
-        for slot_name, (_iid, _did, nm) in self.equipped_slots.items():
+        for _slot_name, (_iid, _did, nm) in self.equipped_slots.items():
             if not nm:
                 continue
             ir = lookup_item_rules(nm)
@@ -1653,6 +1663,105 @@ class LiveZoneCombatState:
                 continue
             out.extend(ir.buffs)
         return out
+
+    def _class_levels_map(self) -> dict[str, int]:
+        if self.class_levels:
+            return {c: int(l) for c, l in self.class_levels.items() if int(l) > 0}
+        return {self.class_name: min(20, max(1, int(self.level)))}
+
+    def class_split_display(self) -> str:
+        from .live_rules import format_class_split
+
+        return format_class_split(self._class_levels_map(), self.class_name, self.level)
+
+    def _all_passive_bonuses(self) -> dict[str, list[tuple[str, int]]]:
+        """Merge gear, augments, enhancements/destinies, reaper trees, past lives, and patron favor."""
+        from .enhancement_engine import compute_enhancement_bonuses, compute_reaper_bonuses
+        from .live_rules import compute_past_life_bonuses, lookup_augment_rules, patron_favor_bonuses
+
+        out: dict[str, list[tuple[str, int]]] = {}
+        for stat, btype, val in self._equipped_item_buffs():
+            out.setdefault(stat, []).append((btype, val))
+        for _slot_k, aug_names in (self.slotted_augments or {}).items():
+            for anm in aug_names:
+                ar = lookup_augment_rules(anm)
+                if ar is not None:
+                    for stat, btype, val in ar.bonuses:
+                        out.setdefault(stat, []).append((btype, val))
+        for src in (
+            compute_enhancement_bonuses(self.trained_enh_nodes) if self.trained_enh_nodes else {},
+            compute_reaper_bonuses(self.trained_reaper_nodes) if self.trained_reaper_nodes else {},
+            compute_past_life_bonuses(self.past_lives) if self.past_lives else {},
+            patron_favor_bonuses(self.patron_favor) if self.patron_favor else {},
+        ):
+            for stat, vals in src.items():
+                out.setdefault(stat, []).extend(vals)
+        return out
+
+    def effective_prr(self) -> int:
+        from .live_rules import stack_bonuses
+
+        passive = self._all_passive_bonuses()
+        return max(0, int(self.prr) + stack_bonuses(passive.get("prr", ())))
+
+    def effective_mrr(self) -> int:
+        from .live_rules import stack_bonuses
+
+        passive = self._all_passive_bonuses()
+        return max(0, int(self.mrr) + stack_bonuses(passive.get("mrr", ())))
+
+    def effective_fortification(self) -> int:
+        from .live_rules import stack_bonuses
+
+        passive = self._all_passive_bonuses()
+        return max(0, stack_bonuses(passive.get("fortification", ())))
+
+    def effective_spell_power(self, element: str = "") -> int:
+        from .live_rules import stack_bonuses
+
+        passive = self._all_passive_bonuses()
+        bonuses = list(passive.get("spellpower", ())) + list(passive.get("spell_power", ()))
+        if element:
+            bonuses.extend(passive.get(f"spellpower_{element.lower()}", ()))
+        return max(0, stack_bonuses(bonuses))
+
+    def effective_fort_bypass(self) -> int:
+        from .live_rules import stack_bonuses
+
+        passive = self._all_passive_bonuses()
+        return max(0, (25 if self.precision_active else 0) + stack_bonuses(passive.get("fort_bypass", ())))
+
+    def effective_dr_bypasses(self) -> set[str]:
+        from .live_rules import lookup_augment_rules, lookup_item_rules
+
+        ir = lookup_item_rules(self.weapon_name)
+        bypasses = {b.lower() for b in (ir.dr_bypass if ir else ())}
+        if self.weapon_enhancement > 0:
+            bypasses.add("magic")
+        for _sk, augs in (self.slotted_augments or {}).items():
+            for anm in augs:
+                ar = lookup_augment_rules(anm)
+                if ar is not None:
+                    bypasses.update(b.lower() for b in ar.dr_bypass)
+        return bypasses
+
+    def recalculate_vitals(self) -> None:
+        """Apply exact delta of passive HP/SP bonuses from gear, enhancements, reaper, augments, favor, past lives."""
+        from .live_rules import stack_bonuses
+
+        passive = self._all_passive_bonuses()
+        new_hp = stack_bonuses(passive.get("hp", ()))
+        new_sp = stack_bonuses(passive.get("sp", ()))
+        dhp = new_hp - self._applied_bonus_hp
+        dsp = new_sp - self._applied_bonus_sp
+        if dhp:
+            self.max_hp = max(self.level, self.max_hp + dhp)
+            self.hp = max(1 if self.life_state == LIFE_ALIVE else 0, min(self.max_hp, self.hp + max(0, dhp)))
+            self._applied_bonus_hp = new_hp
+        if dsp and (self.max_sp > 0 or new_sp > 0):
+            self.max_sp = max(0, self.max_sp + dsp)
+            self.sp = max(0, min(self.max_sp, self.sp + max(0, dsp)))
+            self._applied_bonus_sp = new_sp
 
     def _equipped_armor_and_shield(self) -> tuple[int, int, Optional[int], bool]:
         """Return `(armor_bonus, shield_bonus, max_dex_bonus, wearing_armor)` from equipped gear."""
@@ -1676,23 +1785,24 @@ class LiveZoneCombatState:
 
     def saving_throw_bonus(self, kind: str, now: Optional[float] = None) -> int:
         """Player Fortitude / Reflex / Will saving throw bonus using real class tables & Divine Grace."""
-        from .live_rules import class_save_bonus, divine_grace_bonus, stack_bonuses
+        from .live_rules import multiclass_divine_grace, multiclass_save_bonus, stack_bonuses
 
         now = time.time() if now is None else now
         k = (kind or "fortitude").lower()
         ab_key = {"fortitude": "CON", "reflex": "DEX", "will": "WIS"}.get(k, "CON")
         ab_mod = (self.effective_ability(ab_key, now) - 10) // 2
-        base = class_save_bonus(self.class_name, k, self.level)
+        cmap = self._class_levels_map()
+        base = multiclass_save_bonus(cmap, k, self.level)
         cha_mod = (self.effective_ability("CHA", now) - 10) // 2
-        grace = divine_grace_bonus(self.class_name, self.level, cha_mod)
+        grace = multiclass_divine_grace(cmap, cha_mod)
         typed_bonuses: list[tuple[str, int]] = [
             (b.bonus_type, b.bonus)
             for b in self.active_buffs.values()
             if b.stat in (k, "saves", "attack") and b.expires_at > now
         ]
-        for st, bt, val in self._equipped_item_buffs():
-            if st in (k, "saves"):
-                typed_bonuses.append((bt, val))
+        passive = self._all_passive_bonuses()
+        typed_bonuses.extend(passive.get(k, ()))
+        typed_bonuses.extend(passive.get("saves", ()))
         return rules.saving_throw(base, ab_mod, feat=grace, effect=stack_bonuses(typed_bonuses))
 
     def roll_saving_throw(
@@ -1707,13 +1817,16 @@ class LiveZoneCombatState:
         return passed, roll, total
 
     def spell_dc(self, spell_level: int = 1, now: Optional[float] = None) -> int:
+        from .live_rules import stack_bonuses
+
         now = time.time() if now is None else now
         cast_mod = max(
             (self.effective_ability("INT", now) - 10) // 2,
             (self.effective_ability("WIS", now) - 10) // 2,
             (self.effective_ability("CHA", now) - 10) // 2,
         )
-        return 10 + max(1, int(spell_level)) + max(0, cast_mod)
+        dc_bonus = stack_bonuses(self._all_passive_bonuses().get("spell_dc", ()))
+        return 10 + max(1, int(spell_level)) + max(0, cast_mod) + dc_bonus
 
     def level_up_summary(self) -> str:
         from .enhancements import total_action_points
@@ -1738,9 +1851,7 @@ class LiveZoneCombatState:
         bonuses: list[tuple[str, int]] = [
             (b.bonus_type, b.bonus) for b in self.active_buffs.values() if b.stat == low and b.expires_at > now
         ]
-        for st, bt, val in self._equipped_item_buffs():
-            if st == low:
-                bonuses.append((bt, val))
+        bonuses.extend(self._all_passive_bonuses().get(low, ()))
         return base + stack_bonuses(bonuses)
 
     def effective_ac(self, now: Optional[float] = None) -> int:
@@ -1752,9 +1863,9 @@ class LiveZoneCombatState:
         ac_bonuses: list[tuple[str, int]] = [
             (b.bonus_type, b.bonus) for b in self.active_buffs.values() if b.stat == "ac" and b.expires_at > now
         ]
-        for st, bt, val in self._equipped_item_buffs():
-            if st in ("natural", "deflection", "ac"):
-                ac_bonuses.append((bt, val))
+        passive = self._all_passive_bonuses()
+        for pk in ("natural", "deflection", "ac"):
+            ac_bonuses.extend(passive.get(pk, ()))
         buff_total = stack_bonuses(ac_bonuses)
         stance_ac = (2 if self.defensive_fighting else 0) + (2 if self.blocking_active else 0)
         if wearing or shield_b > 0:
@@ -2050,15 +2161,31 @@ class LiveZoneCombatState:
 
     # ------------------------------------------------------------------ levels & saved progress
 
-    def _gain_level(self) -> None:
-        """Advance one level (Heroic 1-20, Epic 21-30, Legendary 31-34)."""
-        from .live_rules import reaper_hp_bonus
+    def _gain_level(self, target_class: Optional[str] = None) -> tuple[bool, str]:
+        """Advance one level (Heroic 1-20 with up to 3 multiclasses, Epic 21-30, Legendary 31-34)."""
+        from .live_rules import normalize_class_name, reaper_hp_bonus
+
+        chosen_cls = self.class_name
+        if self.level < 20:
+            if not self.class_levels:
+                self.class_levels[self.class_name] = min(20, max(1, self.level))
+            if target_class:
+                norm = normalize_class_name(target_class)
+                if norm is None:
+                    return False, f"Unknown class '{target_class}'."
+                if norm not in self.class_levels and len(self.class_levels) >= 3:
+                    return False, f"DDO limits characters to 3 heroic classes ({', '.join(self.class_levels)})."
+                chosen_cls = norm
+            elif self.class_levels:
+                chosen_cls = max(self.class_levels, key=lambda c: self.class_levels[c])
+            self.class_levels[chosen_cls] = self.class_levels.get(chosen_cls, 0) + 1
 
         self.level += 1
         if self.level % 4 == 0:
             top_ab = max(self.abilities, key=lambda a: self.abilities[a])
             self.abilities[top_ab] += 1
-        hd = _HIT_DIE.get(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 8)
+        base_cls = _ARCHETYPE_BASE.get(chosen_cls, chosen_cls)
+        hd = _HIT_DIE.get(base_cls, 8)
         con_mod = (self.abilities["CON"] - 10) // 2
         gain = (10 + max(0, con_mod)) if self.level > 20 else max(1, hd // 2 + 1 + con_mod)
         # The client's max-HP rule never lets the total fall below the character level.
@@ -2066,19 +2193,160 @@ class LiveZoneCombatState:
             self.max_hp + gain, reaper=reaper_hp_bonus(self.reaper_points), level=self.level
         )
         self.hp = self.max_hp
-        if self.max_sp > 0:
+        caster_classes = {"Wizard", "Sorcerer", "Cleric", "Favored Soul", "Druid", "Bard", "Artificer", "Alchemist", "Warlock", "Paladin", "Ranger"}
+        if self.max_sp > 0 or base_cls in caster_classes:
             self.max_sp += 45 if self.level > 20 else 35
             self.sp = self.max_sp
+        return True, f"Advanced to Level {self.level} ({self.class_split_display()})!"
 
-    def check_level_ups(self) -> bool:
+    def check_level_ups(self, target_class: Optional[str] = None) -> bool:
         """Level up while XP meets DDO's Heroic (1-20), Epic (21-30), and Legendary (31-34) tables."""
         from .live_rules import EPIC_XP_TABLE, MAX_CHARACTER_LEVEL
 
         gained = False
         while self.level < MAX_CHARACTER_LEVEL and self.xp >= EPIC_XP_TABLE[self.level]:
-            self._gain_level()
+            ok, _msg = self._gain_level(target_class=target_class)
+            if not ok:
+                break
             gained = True
         return gained
+
+    def train_enhancement_node(
+        self, session: TurbineSession, tree_query: str, node_query: str
+    ) -> tuple[bool, str, list[bytes]]:
+        """Train one rank in a Heroic Enhancement or Epic Destiny tree node with real prereq checks."""
+        from .enhancement_engine import (
+            enhancement_tree_spent,
+            epic_destiny_points,
+            find_enhancement_node,
+            validate_enhancement_purchase,
+        )
+        from .enhancements import total_action_points
+
+        node = find_enhancement_node(tree_query, node_query)
+        if node is None:
+            return False, f"[Enh] Could not find enhancement '{node_query}' in tree '{tree_query or 'any'}'.", []
+        is_destiny = node.kind == "epic_destiny"
+        if is_destiny:
+            dp_total = epic_destiny_points(self.level)
+            dp_spent = sum(
+                int(r) for k, r in self.trained_enh_nodes.items()
+                if (find_enhancement_node(k.split("::", 1)[0], k.split("::", 1)[1]) or node).kind == "epic_destiny"
+            )
+            avail = max(0, dp_total - dp_spent)
+        else:
+            avail = max(0, total_action_points(self.level) - self.ap_spent)
+        t_spent = enhancement_tree_spent(node.tree, self.trained_enh_nodes)
+        ok, reason = validate_enhancement_purchase(
+            node, level=self.level, tree_spent=t_spent, owned_ranks=self.trained_enh_nodes, ap_available=avail
+        )
+        if not ok:
+            return False, f"[Enh] {reason}", []
+        key = f"{node.tree}::{node.internal_name}"
+        self.trained_enh_nodes[key] = int(self.trained_enh_nodes.get(key, 0)) + 1
+        if not is_destiny:
+            self.ap_spent += node.cost_per_rank
+        self.recalculate_vitals()
+        subs = [
+            *self._action_point_subs(),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_MAX_HIT_POINTS, encode_signed_int32_wire(self.max_hp)),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
+            build_server_chat_sub_object(
+                self.next_chat_seq(), self.next_msg_seq(),
+                f"[{'Destiny' if is_destiny else 'Enh'}] Trained {node.name} ({self.trained_enh_nodes[key]}/{node.max_ranks}) in {node.tree}! "
+                f"(HP {self.max_hp}, PRR {self.effective_prr()}, MRR {self.effective_mrr()}, SpellPow {self.effective_spell_power()})",
+            ),
+        ]
+        return True, f"Trained {node.name}", [pack_combat_sub_objects(session, subs)]
+
+    def train_reaper_node(self, session: TurbineSession, node_query: str) -> tuple[bool, str, list[bytes]]:
+        """Spend a Reaper Point in Grim Barricade, Dire Thaumaturge, or Dread Adversary."""
+        from .enhancement_engine import find_reaper_node, reaper_points_spent, validate_reaper_purchase
+
+        node = find_reaper_node(node_query)
+        if node is None:
+            return False, f"[Reaper] Unknown Reaper node '{node_query}'. Use !reaper trees to list nodes.", []
+        ok, reason = validate_reaper_purchase(
+            node, reaper_points_total=self.reaper_points, spent_nodes=self.trained_reaper_nodes
+        )
+        if not ok:
+            return False, f"[Reaper] {reason}", []
+        nid = f"{node.tree}::{node.key}"
+        self.trained_reaper_nodes[nid] = int(self.trained_reaper_nodes.get(nid, 0)) + 1
+        self.recalculate_vitals()
+        avail = max(0, self.reaper_points - reaper_points_spent(self.trained_reaper_nodes))
+        subs = [
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_MAX_HIT_POINTS, encode_signed_int32_wire(self.max_hp)),
+            build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)),
+            build_server_chat_sub_object(
+                self.next_chat_seq(), self.next_msg_seq(),
+                f"[Reaper] Trained {node.name} ({self.trained_reaper_nodes[nid]}/{node.max_ranks}) — {node.description} ({avail} RP left).",
+            ),
+        ]
+        return True, node.name, [pack_combat_sub_objects(session, subs)]
+
+    def reset_reaper_trees(self, session: TurbineSession) -> list[bytes]:
+        self.trained_reaper_nodes.clear()
+        self.recalculate_vitals()
+        return [
+            build_server_chat_packet(
+                session,
+                f"[Reaper] Reset all Reaper trees ({self.reaper_points} RP available).",
+                seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq(),
+            )
+        ]
+
+    def slot_augment(self, session: TurbineSession, slot_key: str, augment_query: str) -> tuple[bool, str, list[bytes]]:
+        """Slot a SQLite `game_entities` augment into an equipped gear slot (max 2 per slot)."""
+        from .live_rules import lookup_augment_rules
+
+        sk = (slot_key or "weapon1").strip().lower()
+        ar = lookup_augment_rules(augment_query)
+        if ar is None:
+            return False, f"[Augment] Could not find augment '{augment_query}'.", []
+        cur = self.slotted_augments.setdefault(sk, [])
+        if len(cur) >= 2:
+            cur.pop(0)
+        cur.append(ar.name)
+        self.recalculate_vitals()
+        msg = f"[Augment] Slotted {ar.name} into [{sk}] ({ar.slot_type}, ML {ar.min_level})."
+        return True, msg, [build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq())]
+
+    def perform_reincarnation(self, session: TurbineSession, kind: str = "heroic") -> tuple[bool, str, list[bytes]]:
+        """Perform Heroic True Reincarnation (Lv20+) or Epic Reincarnation (Lv30+) for a Past Life feat."""
+        k = (kind or "heroic").strip().lower()
+        if k == "epic":
+            if self.level < 30:
+                return False, f"[Reincarnation] Epic Reincarnation requires Level 30 (currently {self.level}).", []
+            pl_key = "epic_martial" if _ARCHETYPE_BASE.get(self.class_name, self.class_name) in ("Fighter", "Barbarian", "Paladin", "Rogue", "Monk") else "epic_arcane"
+            self.past_lives[pl_key] = min(3, int(self.past_lives.get(pl_key, 0)) + 1)
+            self.level = 20
+            self.xp = 380_000
+        else:
+            if self.level < 20:
+                return False, f"[Reincarnation] Heroic True Reincarnation requires Level 20 (currently {self.level}).", []
+            cmap = self._class_levels_map()
+            dom_cls = max(cmap, key=lambda c: cmap[c])
+            pl_key = dom_cls.lower()
+            self.past_lives[pl_key] = min(3, int(self.past_lives.get(pl_key, 0)) + 1)
+            self.level = 1
+            self.xp = 0
+            self.class_levels = {self.class_name: 1}
+            self.trained_enh_nodes.clear()
+            self.ap_spent = 0
+            self.max_hp = max(20, _HIT_DIE.get(_ARCHETYPE_BASE.get(self.class_name, self.class_name), 8) + 14)
+        self.recalculate_vitals()
+        self.hp = self.max_hp
+        self.sp = self.max_sp
+        msg = (
+            f"[Reincarnation] Complete! Gained Past Life: {pl_key.replace('_', ' ').title()} "
+            f"(stacks: {self.past_lives[pl_key]}/3). Now Level {self.level}!"
+        )
+        pkts = [
+            self.build_player_stats_sync_packet(session),
+            build_server_chat_packet(session, msg, seq_u16=self.next_chat_seq(), msg_counter=self.next_msg_seq()),
+        ]
+        return True, msg, pkts
 
     def scale_xp(self, xp: int) -> int:
         """Experience after this account's PANEL XP rate (a positive award never rounds to nothing)."""
@@ -3219,14 +3487,20 @@ class LiveZoneCombatState:
         return 20, 2, ranged, self.weapon_two_handed
 
     def _attack_bonus_for(self, ranged: bool, now: Optional[float] = None) -> int:
-        """Class BAB + STR (melee) or DEX (ranged / Finesse) modifier + weapon enhancement + active attack buffs."""
+        """Class/multiclass BAB + STR (melee) or DEX (ranged / Finesse) + weapon enh + buffs/passive."""
+        from .live_rules import multiclass_bab, stack_bonuses
+
         ts = time.time() if now is None else now
         str_mod = (self.effective_ability("STR", ts) - 10) // 2
         dex_mod = (self.effective_ability("DEX", ts) - 10) // 2
         use_dex = ranged or self.weapon_did == 0x7000B8F4 or (self.weapon_finesse and dex_mod > str_mod)
         mod = dex_mod if use_dex else str_mod
-        base = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), self.level)
-        atk_buff = sum(b.bonus for b in self.active_buffs.values() if b.stat == "attack" and b.expires_at > ts)
+        base = multiclass_bab(self._class_levels_map(), self.level)
+        atk_bonuses: list[tuple[str, int]] = [
+            (b.bonus_type, b.bonus) for b in self.active_buffs.values() if b.stat == "attack" and b.expires_at > ts
+        ]
+        atk_bonuses.extend(self._all_passive_bonuses().get("attack", ()))
+        atk_buff = stack_bonuses(atk_bonuses)
         if use_dex:
             return base + mod + atk_buff + self.weapon_enhancement
         stance_pen = -2 if self.defensive_fighting else 0
@@ -3236,9 +3510,15 @@ class LiveZoneCombatState:
     def _roll_weapon_damage(
         self, r: random.Random, ranged: bool, two_handed: bool, now: Optional[float] = None
     ) -> int:
+        from .live_rules import stack_bonuses
+
         ts = time.time() if now is None else now
         str_mod = (self.effective_ability("STR", ts) - 10) // 2
-        dmg_buff = sum(b.bonus for b in self.active_buffs.values() if b.stat == "damage" and b.expires_at > ts)
+        dmg_bonuses: list[tuple[str, int]] = [
+            (b.bonus_type, b.bonus) for b in self.active_buffs.values() if b.stat == "damage" and b.expires_at > ts
+        ]
+        dmg_bonuses.extend(self._all_passive_bonuses().get("damage", ()))
+        dmg_buff = stack_bonuses(dmg_bonuses)
         ws = self._weapon_stats()
         if ws is not None and rules.dice_max(ws.dice) > 0:
             dmg = rules.roll_dice(ws.dice, r)
@@ -4032,7 +4312,7 @@ class LiveZoneCombatState:
             )
             return [pack_combat_sub_objects(session, subs)]
 
-        eff_fort = max(0, mob.fortification - (25 if self.precision_active else 0))
+        eff_fort = max(0, mob.fortification - self.effective_fort_bypass())
         fort_blocked = False
         crit = False
         if d20 >= crit_min:
@@ -4050,25 +4330,41 @@ class LiveZoneCombatState:
         if helpless:
             dmg = int(round(dmg * 1.5))
 
+        from .live_rules import multiclass_sneak_attack_dice
+
         sneak_bonus = 0
         if (was_sneaking or helpless) and not (eff_fort >= 100 and rng is None):
-            dice_n = sneak_attack_dice(self.class_name, self.level)
+            dice_n = multiclass_sneak_attack_dice(self._class_levels_map())
             if was_sneaking or dice_n > 1 or self.class_name in ("Rogue", "Dark Hunter"):
                 if eff_fort == 0 or r.randint(1, 100) > eff_fort:
                     sneak_bonus = sum(r.randint(1, 6) for _ in range(dice_n))
         dmg += sneak_bonus
         dr_note = ""
+        ir = lookup_item_rules(self.weapon_name)
         if mob.dr > 0:
-            ir = lookup_item_rules(self.weapon_name)
-            bypasses = {b.lower() for b in (ir.dr_bypass if ir else ())}
-            if self.weapon_enhancement > 0:
-                bypasses.add("magic")
+            bypasses = self.effective_dr_bypasses()
             if mob.dr_bypass.lower() not in bypasses:
                 blocked = min(mob.dr, max(0, dmg - 1))
                 dmg = max(1, dmg - blocked)
                 if blocked > 0:
                     dr_note = f" [{blocked} DR/{mob.dr_bypass}]"
         dmg = rules.mitigate(dmg, mob.prr)
+        proc_notes: list[str] = []
+        if ir is not None and ir.elemental_procs:
+            for pdtype, pd_num, pd_sides in ir.elemental_procs:
+                if pdtype == "vampirism":
+                    vheal = sum(r.randint(1, pd_sides) for _ in range(pd_num))
+                    if self.hp < self.max_hp:
+                        self.hp = min(self.max_hp, self.hp + vheal)
+                        subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_HIT_POINTS, encode_signed_int32_wire(self.hp)))
+                    proc_notes.append(f"+{vheal} drain")
+                elif pdtype not in mob.immunities:
+                    pdmg = sum(r.randint(1, pd_sides) for _ in range(pd_num))
+                    if pdtype in mob.vulnerabilities:
+                        pdmg = int(round(pdmg * 1.5))
+                    dmg += pdmg
+                    proc_notes.append(f"+{pdmg} {pdtype}")
+        proc_tag = f" [{' '.join(proc_notes)}]" if proc_notes else ""
         mob.hp = max(0, mob.hp - dmg)
         crit_tag = f" CRITICAL HIT (x{crit_mult})!" if crit else (" [Fortified]" if fort_blocked else "")
         helpless_tag = " [Helpless +50%]" if helpless else ""
@@ -4085,7 +4381,7 @@ class LiveZoneCombatState:
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
-                f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag}{helpless_tag}{sneak_tag}{dr_note} "
+                f"[Combat] You hit {mob.name} for {dmg} damage!{crit_tag}{helpless_tag}{sneak_tag}{proc_tag}{dr_note} "
                 f"({hit_text}, HP {mob.hp}/{mob.max_hp})",
             )
         )
@@ -4273,6 +4569,12 @@ class LiveZoneCombatState:
                 subs.extend(self._start_monster_action(mob, now, r))
         if was_fighting and not any(m.alive and m.engaged for m in self.monsters.values()):
             subs.append(build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"))
+
+        # Autonomous Hireling Companion AI
+        if self.active_hireling is not None and self.life_state == LIFE_ALIVE:
+            from .hireling import tick_hireling
+
+            subs.extend(tick_hireling(self, self.active_hireling, now, r))
 
         # Expire timed buffs cleanly
         for expired in self.prune_expired_buffs(now):
@@ -4684,9 +4986,13 @@ class LiveZoneCombatState:
         # Save DC: 10 + spell level + half the monster's level (its casting ability isn't decoded).
         dc = 10 + max(1, spell.level) + mob.level // 2
         passed, _roll, total = self.roll_saving_throw("reflex", dc, r, now)
-        if passed:
+        from .live_rules import multiclass_has_evasion
+
+        if passed and multiclass_has_evasion(self._class_levels_map()):
+            dmg = 0
+        elif passed:
             dmg //= 2
-        dmg = rules.mitigate(dmg, self.mrr)
+        dmg = rules.mitigate(dmg, self.effective_mrr())
         mob.spell_ready_ts = now + monster_ai.MONSTER_SPELL_COOLDOWN
         mob.last_player_hit_ts = max(mob.last_player_hit_ts, now)
         save_text = f"Reflex {'save' if passed else 'fail'} {total} vs DC {dc}"
@@ -4796,6 +5102,9 @@ class LiveZoneCombatState:
 
         def _scale_spell_dmg(val: int, tmob: Optional[LiveMonster] = None) -> tuple[int, str]:
             out = val
+            sp_pow = self.effective_spell_power(dmg_type)
+            if sp_pow > 0:
+                out = int(round(out * (100 + sp_pow) / 100.0))
             if "maximize" in self.metamagic:
                 out = int(round(out * 1.5))
             if "empower" in self.metamagic:
@@ -5050,6 +5359,19 @@ class LiveZoneCombatState:
         if self.check_level_ups():
             lvl_msg = f" LEVEL UP! Now Level {self.level} (Max HP {self.max_hp}, Max SP {self.max_sp})!"
 
+        slayer_note = ""
+        slayer_xp = 0
+        zslug = catalog_zone_slug(self.zone_slug)
+        if zslug not in _SAFE_HUB_ZONES and (zslug == "korthos_island" or (self.cell_id & 0xFF) == 0xDF):
+            scnt = int(self.wilderness_slayers.get(zslug, 0)) + 1
+            self.wilderness_slayers[zslug] = scnt
+            if scnt in (10, 25, 50, 100, 200):
+                slayer_xp = self.scale_xp(scnt * 15)
+                self.xp += slayer_xp
+                slayer_note = f" [Slayer Milestone: {scnt} kills! +{slayer_xp} XP]"
+                if self.check_level_ups():
+                    lvl_msg = f" LEVEL UP! Now Level {self.level} (Max HP {self.max_hp}, Max SP {self.max_sp})!"
+
         out = [
             build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_DEATH_LIFE_STATE, b"\x00\x03"),
             build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_DEATH_LIFE_STATE, b"\x00\x02"),
@@ -5058,12 +5380,12 @@ class LiveZoneCombatState:
             ),
             build_entity_prop_sub_object(self.next_entity_seq(mob.iid), mob.iid, PROP_NPC_ENEMY, b"\x00" * 8),
             build_self_prop_sub_object(self.next_sub_seq(), PROP_IN_COMBAT, b"\x00"),
-            build_xp_popup_sub(self.next_chat_seq(), max(1, xp_gain)),
+            build_xp_popup_sub(self.next_chat_seq(), max(1, xp_gain + slayer_xp)),
             build_server_chat_sub_object(
                 self.next_chat_seq(),
                 self.next_msg_seq(),
                 f"[Victory] You slew {mob.name}! +{xp_gain} XP{reaper_note}, +{gold_gain} gp "
-                f"(Total XP {self.xp}, Kills {self.kills}).{lvl_msg}",
+                f"(Total XP {self.xp}, Kills {self.kills}).{slayer_note}{lvl_msg}",
             ),
         ]
         if lvl_msg:
@@ -5100,7 +5422,7 @@ class LiveZoneCombatState:
             m_dmg = r.randint(1, max(1, mob.damage_max))
         if mob.blood_frenzy and mob.hp < mob.max_hp // 2:
             m_dmg += 2
-        m_dmg = rules.mitigate(m_dmg, self.prr)
+        m_dmg = rules.mitigate(m_dmg, self.effective_prr())
         block_note = ""
         if self.blocking_active:
             bab = _base_attack_bonus(_ARCHETYPE_BASE.get(self.class_name, self.class_name), self.level)
